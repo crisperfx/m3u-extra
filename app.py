@@ -99,6 +99,19 @@ YOUTUBE_AUDIO_SUFFIXES = {
     ".flac",
 }
 YOUTUBE_MEDIA_SUFFIXES = VIDEO_SUFFIXES | YOUTUBE_AUDIO_SUFFIXES
+YOUTUBE_SUBTITLE_SUFFIXES = {
+    ".vtt",
+    ".srt",
+    ".ass",
+    ".ssa",
+    ".lrc",
+    ".srv1",
+    ".srv2",
+    ".srv3",
+    ".ttml",
+    ".dfxp",
+    ".json3",
+}
 
 
 def log_file_path(job_id):
@@ -2101,6 +2114,32 @@ class YoutubeJob(Job):
                 return True
         return False
 
+    def cleanup_subtitle_files(self):
+        if self.youtube.get("subtitles", "none") == "none":
+            return 0
+        try:
+            directory = Path(self.save_dir)
+        except TypeError:
+            return 0
+        if not directory.is_dir():
+            return 0
+        base = str(self.save_name or "")
+        threshold = (self.started or 0) - 2
+        removed = 0
+        for path in directory.rglob("*"):
+            if path.suffix.lower() not in YOUTUBE_SUBTITLE_SUFFIXES:
+                continue
+            if base and not path.name.startswith(base + "."):
+                continue
+            try:
+                if path.stat().st_mtime < threshold:
+                    continue
+                path.unlink()
+            except OSError:
+                continue
+            removed += 1
+        return removed
+
     def observe_youtube(self, raw):
         line = ANSI_PATTERN.sub("", raw).strip()
         if not line:
@@ -2182,6 +2221,11 @@ class YoutubeJob(Job):
                 self.output.put(("log", message))
                 self.returncode = 1
             if self.returncode == 0 and self.status != "cancelled":
+                removed = self.cleanup_subtitle_files()
+                if removed:
+                    message = f"[webserver] {removed} ondertitelbestand(en) opgeruimd na insluiten\n"
+                    self.append_log(message)
+                    self.output.put(("log", message))
                 try:
                     apply_effective_resolution(self)
                 except Exception as exc:

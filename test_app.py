@@ -724,6 +724,29 @@ class YouTubeTests(unittest.TestCase):
             (Path(directory) / "Test Video.mkv").write_bytes(b"video")
             self.assertTrue(job.has_media_output())
 
+    def test_youtube_cleanup_removes_embedded_subtitle_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            job = app_module.YoutubeJob(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                ["yt-dlp"],
+                "Test Video",
+                {"subtitles": "embed"},
+                Path(directory),
+                "Test Video",
+                None,
+            )
+            job.started = 0
+            sidecar = Path(directory) / "Test Video.nl.vtt"
+            unrelated = Path(directory) / "Other.nl.vtt"
+            video = Path(directory) / "Test Video.mkv"
+            sidecar.write_bytes(b"subs")
+            unrelated.write_bytes(b"subs")
+            video.write_bytes(b"video")
+            self.assertEqual(job.cleanup_subtitle_files(), 1)
+            self.assertFalse(sidecar.exists())
+            self.assertTrue(unrelated.exists())
+            self.assertTrue(video.exists())
+
     def test_youtube_job_info(self):
         job = app_module.YoutubeJob(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
