@@ -79,6 +79,43 @@ body {
 .narrow { max-width: 620px; }
 .top-link { padding: 6px 12px; font-size: 11px; }
 
+.tabs {
+  display: flex;
+  gap: 8px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(6, 10, 20, .5);
+  width: fit-content;
+}
+.tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  padding: 9px 18px;
+  font: 600 13px/1 inherit;
+  cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s;
+}
+.tab:hover { color: var(--text); background: rgba(148, 163, 184, .08); }
+.tab.active {
+  color: #060b18;
+  border-color: transparent;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
+
+.youtube-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.youtube-field { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+.youtube-field.wide { grid-column: 1 / -1; }
+.youtube-field .text-box { color: var(--text); }
+.youtube-field select.text-box { cursor: pointer; }
+
 .text-box {
   width: 100%; background: rgba(6, 10, 20, .75); color: var(--text);
   border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
@@ -325,6 +362,9 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
   .columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .toolbar { gap: 8px; }
   .toolbar .btn { flex: 1 1 45%; min-height: 44px; }
+  .youtube-form { grid-template-columns: minmax(0, 1fr); }
+  .tabs { width: 100%; }
+  .tab { flex: 1 1 0; padding: 10px 12px; }
   .switch { margin-left: 0; width: 100%; }
   .status-strip { flex-wrap: wrap; gap: 8px; }
   .phase { min-width: 0; width: 100%; }

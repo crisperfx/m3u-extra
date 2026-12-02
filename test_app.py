@@ -610,6 +610,152 @@ class TitleMetadataTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--save-name") + 1], "The Loner (2026)")
 
 
+class YouTubeTests(unittest.TestCase):
+    def test_normalize_youtube_urls(self):
+        expected = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        for value in (
+            "https://youtu.be/dQw4w9WgXcQ",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10",
+            "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://music.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "https://www.youtube.com/live/dQw4w9WgXcQ",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+        ):
+            self.assertEqual(app_module.normalize_youtube_url(value), expected)
+
+    def test_normalize_youtube_url_rejects_non_video(self):
+        for value in (
+            "https://example.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube.com/playlist?list=PL123",
+            "ftp://youtu.be/dQw4w9WgXcQ",
+        ):
+            with self.assertRaises(ValueError):
+                app_module.normalize_youtube_url(value)
+
+    def test_youtube_format_selector(self):
+        self.assertEqual(
+            app_module.youtube_format_selector("1080"),
+            "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        )
+        self.assertEqual(app_module.youtube_format_selector("audio"), "bestaudio/best")
+        self.assertEqual(
+            app_module.youtube_format_selector("unknown"),
+            "bestvideo*+bestaudio/best",
+        )
+
+    def test_build_youtube_job(self):
+        with (
+            mock.patch.object(app_module, "load_settings", return_value={}),
+            mock.patch.object(
+                app_module, "youtube_oembed_title", return_value="Test Video"
+            ),
+        ):
+            data = app_module.build_youtube_job(
+                "https://youtu.be/dQw4w9WgXcQ",
+                quality="1080",
+                audio="all",
+                subtitles="embed",
+            )
+        self.assertEqual(data["title"], "Test Video")
+        self.assertEqual(data["save_name"], "Test Video")
+        self.assertEqual(data["save_dir"], app_module.DOWNLOAD_DIR)
+        argv = data["argv"]
+        self.assertEqual(
+            argv[argv.index("-f") + 1],
+            "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+        )
+        self.assertIn("--audio-multistreams", argv)
+        self.assertEqual(argv[argv.index("--sub-langs") + 1], "nl.*,en.*")
+        self.assertEqual(argv[-1], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+    def test_build_youtube_job_escapes_percent_in_title(self):
+        with mock.patch.object(app_module, "load_settings", return_value={}):
+            data = app_module.build_youtube_job(
+                "https://youtu.be/dQw4w9WgXcQ", title="100% Test"
+            )
+        output = data["argv"][data["argv"].index("--output") + 1]
+        self.assertIn("100%% Test.%(ext)s", output)
+
+    def test_youtube_job_info(self):
+        job = app_module.YoutubeJob(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ["yt-dlp", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
+            "Test Video",
+            {"quality": "1080", "audio": "best", "subtitles": "none", "container": "mkv"},
+            app_module.DOWNLOAD_DIR,
+            "Test Video",
+            None,
+        )
+        info = job.info()
+        self.assertEqual(info["kind"], "youtube")
+        self.assertEqual(info["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertEqual(info["youtube"]["quality"], "1080")
+        self.assertFalse(info["needs_stream_selection"])
+
+    def test_create_youtube_job_endpoint(self):
+        with mock.patch.object(app_module, "enqueue_youtube_job") as enqueue:
+            enqueue.return_value.info.return_value = {"id": "abc", "kind": "youtube"}
+            response = app_module.app.test_client().post(
+                "/api/youtube/jobs",
+                json={
+                    "url": "https://youtu.be/dQw4w9WgXcQ",
+                    "title": "Test",
+                    "quality": "720",
+                    "queue": True,
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json()["kind"], "youtube")
+        self.assertEqual(enqueue.call_args.kwargs["quality"], "720")
+        self.assertTrue(enqueue.call_args.kwargs["queue"])
+
+    def test_extension_submit_youtube(self):
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_youtube_job") as enqueue,
+        ):
+            enqueue.return_value.id = "abc"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "youtube",
+                    "youtube": {
+                        "url": "https://youtu.be/dQw4w9WgXcQ",
+                        "title": "Test Video",
+                        "quality": "1080",
+                        "subtitles": "all",
+                    },
+                    "meta": {"title": "Ignored"},
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json(), {"ok": True, "id": "abc", "kind": "youtube"})
+        self.assertEqual(
+            enqueue.call_args.args[0], "https://youtu.be/dQw4w9WgXcQ"
+        )
+        self.assertEqual(enqueue.call_args.kwargs["title"], "Test Video")
+        self.assertEqual(enqueue.call_args.kwargs["subtitles"], "all")
+
+    def test_edit_streams_rejects_youtube_job(self):
+        job = app_module.YoutubeJob(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ["yt-dlp"],
+            "Test Video",
+            {},
+            app_module.DOWNLOAD_DIR,
+            "Test Video",
+            None,
+        )
+        job.status = "running"
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().post(
+                f"/api/jobs/{job.id}/streams", json={"video": "lang=nld"}
+            )
+        self.assertEqual(response.status_code, 400)
+
+
 class SettingsAndQueueTests(unittest.TestCase):
     def test_settings_endpoints(self):
         with tempfile.TemporaryDirectory() as directory:

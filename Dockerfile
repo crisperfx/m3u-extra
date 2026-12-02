@@ -37,12 +37,13 @@ FROM python:3.12-slim
 ARG BENTO4_VERSION=1-6-0-641
 
 LABEL org.opencontainers.image.source="https://github.com/crisperfx/m3u-extra" \
-      org.opencontainers.image.description="Webinterface voor N_m3u8DL-RE downloads"
+      org.opencontainers.image.description="Webinterface voor N_m3u8DL-RE en YouTube-downloads"
 
 ENV PYTHONUNBUFFERED=1 \
     DOWNLOAD_DIR=/downloads \
     SETTINGS_DIR=/settings \
     NDL_BINARY=/usr/local/bin/N_m3u8DL-RE \
+    YOUTUBE_DL_BINARY=/usr/local/bin/yt-dlp \
     FFMPEG_BINARY=/usr/bin/ffmpeg \
     MP4DECRYPT_BINARY=/usr/local/bin/mp4decrypt
 

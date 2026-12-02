@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import uuid
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -16,10 +17,16 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.2.41"
+APP_VERSION = "1.3.0"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
+YOUTUBE_DL_BINARY = (
+    os.environ.get("YOUTUBE_DL_BINARY")
+    or shutil.which("yt-dlp")
+    or shutil.which("youtube-dl")
+    or "yt-dlp"
+)
 FFMPEG_BINARY = os.environ.get("FFMPEG_BINARY") or shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE_BINARY = (
     os.environ.get("FFPROBE_BINARY")
@@ -65,6 +72,22 @@ DV_VIDEO_DROP_FILTER = "codecs=^(dvh1|dvhe|dva1|dvav)"
 DV_STREAM_CODEC_PATTERN = re.compile(r"\b(dvh1|dvhe|dva1|dvav)\b", re.I)
 NON_DV_STREAM_CODEC_PATTERN = re.compile(r"\b(avc1|avc3|hvc1|hev1|vp09|av01)\b", re.I)
 STREAM_BITRATE_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*Kbps", re.I)
+YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+}
+YOUTUBE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+YOUTUBE_QUALITIES = {"best", "2160", "1440", "1080", "720", "480", "360", "audio"}
+YOUTUBE_AUDIO_MODES = {"best", "all"}
+YOUTUBE_SUBTITLE_MODES = {"none", "embed", "all"}
+YOUTUBE_CONTAINERS = {"mkv", "mp4"}
+YOUTUBE_PROGRESS_PATTERN = re.compile(r"\[download\]\s+(\d{1,3}(?:\.\d+)?)%")
+YOUTUBE_TITLE_SUFFIX_PATTERN = re.compile(r"\s*[-|]\s*YouTube(?:\s+Music)?\s*$", re.I)
 
 
 def log_file_path(job_id):
@@ -1528,9 +1551,165 @@ def parse_command(raw, title_override=None):
     return argv
 
 
+def normalize_youtube_url(value):
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Vul een YouTube-URL in")
+    try:
+        parsed = urlparse(raw)
+    except ValueError as exc:
+        raise ValueError("Ongeldige YouTube-URL") from exc
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Gebruik http:// of https://")
+    host = (parsed.hostname or "").lower()
+    if host not in YOUTUBE_HOSTS:
+        raise ValueError("Alleen YouTube-video's worden ondersteund")
+    parts = [part for part in parsed.path.split("/") if part]
+    video_id = ""
+    if host == "youtu.be":
+        video_id = parts[0] if parts else ""
+    elif parts and parts[0] in {"shorts", "embed", "live", "v"} and len(parts) > 1:
+        video_id = parts[1]
+    else:
+        video_id = dict(parse_qsl(parsed.query)).get("v", "")
+    if not video_id:
+        video_id = dict(parse_qsl(parsed.query)).get("v", "")
+    if not YOUTUBE_ID_PATTERN.fullmatch(video_id):
+        raise ValueError("Geen geldige YouTube-video gevonden")
+    return f"https://www.youtube.com/watch?v={video_id}"
+
+
+def youtube_video_id(url):
+    try:
+        return dict(parse_qsl(urlparse(url).query)).get("v", "")
+    except ValueError:
+        return ""
+
+
+def youtube_oembed_title(url, timeout=8):
+    endpoint = "https://www.youtube.com/oembed?" + urlencode(
+        {"url": url, "format": "json"}
+    )
+    request = urllib.request.Request(
+        endpoint, headers={"User-Agent": f"CrisperfxStreamStudio/{APP_VERSION}"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8", errors="replace"))
+    except (OSError, ValueError, urllib.error.URLError):
+        return ""
+    return safe_name(data.get("title"), limit=120)
+
+
+def youtube_title(url, title=None):
+    cleaned = safe_name(title, limit=120) if title else ""
+    if cleaned:
+        return cleaned
+    cleaned = youtube_oembed_title(url)
+    if cleaned:
+        return cleaned
+    video_id = youtube_video_id(url)
+    return f"YouTube {video_id}".strip()
+
+
+def youtube_format_selector(quality):
+    quality = str(quality or "best").strip().lower()
+    if quality not in YOUTUBE_QUALITIES:
+        quality = "best"
+    if quality == "audio":
+        return "bestaudio/best"
+    if quality == "best":
+        return "bestvideo*+bestaudio/best"
+    return (
+        f"bestvideo[height<={quality}]+bestaudio/best[height<={quality}]/best"
+    )
+
+
+def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="none", container="mkv"):
+    url = normalize_youtube_url(url)
+    quality = str(quality or "best").strip().lower()
+    audio = str(audio or "best").strip().lower()
+    subtitles = str(subtitles or "none").strip().lower()
+    container = str(container or "mkv").strip().lower()
+    if quality not in YOUTUBE_QUALITIES:
+        raise ValueError("Ongeldige videokwaliteit")
+    if audio not in YOUTUBE_AUDIO_MODES:
+        raise ValueError("Ongeldige audiokeuze")
+    if subtitles not in YOUTUBE_SUBTITLE_MODES:
+        raise ValueError("Ongeldige ondertitelkeuze")
+    if container not in YOUTUBE_CONTAINERS:
+        raise ValueError("Ongeldige container")
+    title = youtube_title(url, title)
+    settings = load_settings()
+    uploader = clean_tag(settings.get("uploader_tag"))
+    base_name = safe_name(title, limit=120)
+    save_name = append_name_tags(base_name, [uploader] if uploader else [])
+    use_folder = (
+        settings.get("folder_series")
+        if base_name and is_series_title(base_name)
+        else settings.get("folder_movies")
+    )
+    if use_folder and base_name:
+        folder_name = safe_name(
+            append_name_tags(base_name, folder_tags(settings)), limit=80
+        )
+        save_dir = DOWNLOAD_DIR / folder_name
+    else:
+        save_dir = DOWNLOAD_DIR
+    save_dir.mkdir(parents=True, exist_ok=True)
+    output_path = save_dir / safe_name(save_name or base_name or "download", limit=120)
+    output_template = str(output_path).replace("%", "%%") + ".%(ext)s"
+    argv = [
+        YOUTUBE_DL_BINARY,
+        "--no-playlist",
+        "--newline",
+        "--no-color",
+        "-f",
+        youtube_format_selector(quality),
+        "--merge-output-format",
+        container,
+        "--output",
+        output_template,
+    ]
+    if audio == "all":
+        argv.append("--audio-multistreams")
+    if subtitles == "embed":
+        argv += [
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            "nl.*,en.*",
+            "--embed-subs",
+        ]
+    elif subtitles == "all":
+        argv += [
+            "--write-subs",
+            "--write-auto-subs",
+            "--all-subs",
+            "--embed-subs",
+        ]
+    argv.append(url)
+    options = {
+        "quality": quality,
+        "audio": audio,
+        "subtitles": subtitles,
+        "container": container,
+    }
+    return {
+        "url": url,
+        "title": title,
+        "options": options,
+        "argv": argv,
+        "save_dir": save_dir,
+        "save_name": output_path.name,
+        "folder_name": save_dir.name if save_dir != DOWNLOAD_DIR else None,
+    }
+
+
 class Job:
     def __init__(self, command, argv, title_override=None, probe_streams=False):
         self.id = uuid.uuid4().hex[:12]
+        self.kind = "ndl"
         self.command = command
         self.title = extract_title(argv)
         self.argv = argv
@@ -1565,6 +1744,7 @@ class Job:
     def info(self):
         return {
             "id": self.id,
+            "kind": self.kind,
             "command": self.command,
             "title": self.title,
             "status": self.status,
@@ -1858,6 +2038,127 @@ class Job:
         return True
 
 
+class YoutubeJob(Job):
+    def __init__(self, url, argv, title, options, save_dir, save_name, folder_name):
+        super().__init__(shlex.join(argv), argv, title_override=title)
+        self.kind = "youtube"
+        self.url = url
+        self.youtube = dict(options)
+        self.title = title
+        self.title_override = title
+        self.save_dir = save_dir
+        self.save_name = save_name
+        self.folder_name = folder_name
+        self.needs_stream_selection = False
+        self.key_kids = {}
+        self.manifest_kids = {}
+
+    def info(self):
+        data = super().info()
+        data["kind"] = "youtube"
+        data["url"] = self.url
+        data["youtube"] = dict(self.youtube)
+        data["needs_stream_selection"] = False
+        return data
+
+    def observe_youtube(self, raw):
+        line = ANSI_PATTERN.sub("", raw).strip()
+        if not line:
+            return
+        changed = False
+        match = YOUTUBE_PROGRESS_PATTERN.search(line)
+        if match:
+            progress = min(100, max(0, int(float(match.group(1)))))
+            if self.phase != "downloading":
+                self.phase = "downloading"
+                changed = True
+            if self.progress != progress:
+                self.progress = progress
+                changed = True
+        elif line.startswith(("[Merger]", "[ExtractAudio]", "[VideoConvertor]", "[FixupM3u8]", "[EmbedSubtitle]", "[Metadata]")):
+            if self.phase != "muxing":
+                self.phase = "muxing"
+                changed = True
+        elif line.startswith("[download]") and "Destination:" in line:
+            if self.phase != "downloading":
+                self.phase = "downloading"
+                changed = True
+        if self.detail != line[-200:]:
+            self.detail = line[-200:]
+            changed = True
+        if changed:
+            self.output.put(("status", self.info()))
+
+    def _run(self):
+        self.started = time.time()
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["TERM"] = "xterm"
+        try:
+            self.proc = subprocess.Popen(
+                self.argv,
+                cwd=str(DOWNLOAD_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                bufsize=1,
+                env=env,
+            )
+            if self.proc.stdout is not None and hasattr(self.proc.stdout, "fileno"):
+                while True:
+                    data = os.read(self.proc.stdout.fileno(), 8192)
+                    if not data:
+                        break
+                    text = data.decode("utf-8", errors="replace")
+                    for line in re.split(r"[\r\n]+", ANSI_PATTERN.sub("", text)):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        self.observe_youtube(line)
+                        if YOUTUBE_PROGRESS_PATTERN.search(line):
+                            continue
+                        self.append_log(line + "\n")
+                        self.output.put(("log", line + "\n"))
+            elif self.proc.stdout is not None:
+                for line in self.proc.stdout:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    self.observe_youtube(line)
+                    if YOUTUBE_PROGRESS_PATTERN.search(line):
+                        continue
+                    self.append_log(line + "\n")
+                    self.output.put(("log", line + "\n"))
+            self.returncode = self.proc.wait()
+            if self.returncode == 0 and self.status != "cancelled":
+                try:
+                    apply_effective_resolution(self)
+                except Exception as exc:
+                    message = f"[webserver] resolutie-tag niet toegepast: {exc}\n"
+                    self.append_log(message)
+                    self.output.put(("log", message))
+            with _jobs_lock:
+                if self.status != "cancelled":
+                    self.status = "done" if self.returncode == 0 else "failed"
+                    self.finish_phase()
+        except Exception as exc:
+            message = f"[webserver] {type(exc).__name__}: {exc}\n"
+            self.append_log(message)
+            self.output.put(("log", message))
+            with _jobs_lock:
+                if self.status != "cancelled":
+                    self.status = "failed"
+                    self.finish_phase()
+        finally:
+            self.finished = time.time()
+            self.close_log()
+            if self.status in ("done", "failed", "cancelled"):
+                write_archived_info(self)
+            self.output.put(("end", None))
+            pump_queue_once()
+
+
 class ArchivedJob:
     def __init__(self, info):
         self.info_data = info
@@ -1938,6 +2239,7 @@ def health():
         {
             "ok": True,
             "binary": NDL_BINARY,
+            "youtube_binary": YOUTUBE_DL_BINARY,
             "download_dir": str(DOWNLOAD_DIR),
             "max_concurrent": MAX_CONCURRENT,
         }
@@ -1974,6 +2276,48 @@ def enqueue_job(command, argv, queue=None, title_override=None, probe_now=None):
     return job
 
 
+def enqueue_youtube_job(
+    url,
+    title=None,
+    quality="best",
+    audio="best",
+    subtitles="none",
+    container="mkv",
+    queue=None,
+):
+    data = build_youtube_job(
+        url,
+        title=title,
+        quality=quality,
+        audio=audio,
+        subtitles=subtitles,
+        container=container,
+    )
+    if queue is None:
+        queue = not bool(load_settings().get("auto_start", True))
+    with _jobs_lock:
+        if not queue:
+            active = sum(1 for item in _jobs.values() if item.status == "running")
+            if active >= MAX_CONCURRENT:
+                return None
+        job = YoutubeJob(
+            data["url"],
+            data["argv"],
+            data["title"],
+            data["options"],
+            data["save_dir"],
+            data["save_name"],
+            data["folder_name"],
+        )
+        if not queue:
+            job.status = "running"
+            job.phase = "initialiseren"
+        _jobs[job.id] = job
+    if not queue:
+        job.launch()
+    return job
+
+
 @app.post("/api/jobs")
 def create_job():
     data = request.get_json(silent=True) or {}
@@ -1996,12 +2340,67 @@ def create_job():
     return jsonify(job.info()), 201
 
 
+@app.post("/api/youtube/jobs")
+def create_youtube_job():
+    data = request.get_json(silent=True) or {}
+    try:
+        job = enqueue_youtube_job(
+            data.get("url"),
+            title=data.get("title"),
+            quality=data.get("quality", "best"),
+            audio=data.get("audio", "best"),
+            subtitles=data.get("subtitles", "none"),
+            container=data.get("container", "mkv"),
+            queue=None if data.get("queue") is None else bool(data.get("queue")),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if job is None:
+        return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+    return jsonify(job.info()), 201
+
+
+@app.get("/api/youtube/info")
+def youtube_info():
+    try:
+        url = normalize_youtube_url(request.args.get("url"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(
+        {
+            "url": url,
+            "video_id": youtube_video_id(url),
+            "title": youtube_oembed_title(url),
+        }
+    )
+
+
 @app.post("/api/extension/submit")
 def extension_submit():
     data = request.get_json(silent=True) or {}
     token = str(data.get("token", ""))
     if not EXT_TOKEN or token != EXT_TOKEN:
         return jsonify({"error": "Ongeldige token"}), 401
+
+    if str(data.get("kind", "")).lower() == "youtube":
+        youtube = data.get("youtube") if isinstance(data.get("youtube"), dict) else data
+        try:
+            job = enqueue_youtube_job(
+                youtube.get("url"),
+                title=youtube.get("title") or title_from_meta(data.get("meta")),
+                quality=youtube.get("quality", "best"),
+                audio=youtube.get("audio", "best"),
+                subtitles=youtube.get("subtitles", "none"),
+                container=youtube.get("container", "mkv"),
+                queue=None
+                if data.get("queue") is None
+                else bool(data.get("queue")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if job is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        return jsonify({"ok": True, "id": job.id, "kind": "youtube"}), 201
 
     command = str(data.get("command", ""))
     title_override = title_from_meta(data.get("meta"))
@@ -2186,6 +2585,8 @@ def start_queue():
 @app.post("/api/jobs/<job_id>/streams")
 def update_job_streams(job_id):
     job = get_live_job(job_id)
+    if getattr(job, "kind", "ndl") == "youtube":
+        return jsonify({"error": "YouTube-taken hebben geen streamselectie"}), 400
     data = request.get_json(silent=True) or {}
     try:
         if isinstance(data.get("tracks"), dict):
@@ -2216,6 +2617,24 @@ def retry_job(job_id):
     job = get_job(job_id)
     if job.status != "failed":
         return jsonify({"error": "Alleen gefaalde taken kunnen opnieuw"}), 409
+    info = job.info()
+    if info.get("kind") == "youtube":
+        youtube = info.get("youtube") or {}
+        try:
+            retried = enqueue_youtube_job(
+                info.get("url"),
+                title=info.get("title_override") or info.get("title"),
+                quality=youtube.get("quality", "best"),
+                audio=youtube.get("audio", "best"),
+                subtitles=youtube.get("subtitles", "none"),
+                container=youtube.get("container", "mkv"),
+                queue=False,
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if retried is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        return jsonify(retried.info()), 201
     try:
         argv = parse_command(job.command, title_override=job.title_override)
     except ValueError as exc:

@@ -230,6 +230,12 @@ h2 {
 .field-col { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .field-col .minilabel { margin: 0 0 2px; }
 
+.youtube-form { display: flex; flex-direction: column; gap: 6px; }
+.youtube-form .field-col { margin-top: 2px; }
+.youtube-form #youtube-action { width: 100%; }
+.youtube-form #youtube-status { min-height: 14px; margin: 0; color: var(--text-mute); }
+.youtube-form #youtube-status.error { color: var(--danger); }
+
 .toggle-row { gap: 8px; }
 .row-label { width: 54px; flex-shrink: 0; }
 .segmented-sm { width: auto; }

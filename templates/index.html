@@ -28,7 +28,12 @@
   </header>
 
   <main class="shell">
-    <section class="panel command-panel">
+    <div class="tabs" role="tablist" aria-label="Download engine">
+      <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">N_m3u8DL-RE</button>
+      <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">YouTube</button>
+    </div>
+
+    <section class="panel command-panel tab-panel" id="panel-ndl" role="tabpanel" aria-labelledby="tab-ndl">
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.newTask">Nieuwe taak</span>
@@ -47,6 +52,69 @@
       <details class="hint">
         <summary data-i18n="hint.title">Hoe werkt dit?</summary>
         <p data-i18n-html="hint.body">Plak het volledige commando. <code>N_m3u8DL-RE.exe</code> wordt automatisch door de Linux-versie vervangen. Bestanden komen in <code>/downloads/&lt;titel&gt;/</code> terecht. Gebruik <strong>Log ↗</strong> om het live logboek te openen; taken die via de extensie starten verschijnen hier vanzelf.</p>
+      </details>
+    </section>
+
+    <section class="panel command-panel tab-panel" id="panel-youtube" role="tabpanel" aria-labelledby="tab-youtube" hidden>
+      <div class="panel-head">
+        <div>
+          <span class="eyebrow" data-i18n="panel.newTask">Nieuwe taak</span>
+          <h2 data-i18n="panel.youtube">YouTube-download</h2>
+        </div>
+      </div>
+      <div class="youtube-form">
+        <label class="youtube-field wide">
+          <span data-i18n="youtube.url">YouTube-URL</span>
+          <input type="url" id="youtube-url" class="text-box" spellcheck="false" autocomplete="off" data-i18n-placeholder="youtube.urlPlaceholder" placeholder="https://www.youtube.com/watch?v=...">
+        </label>
+        <label class="youtube-field wide">
+          <span data-i18n="youtube.title">Titel</span>
+          <input type="text" id="youtube-title" class="text-box" maxlength="120" autocomplete="off" data-i18n-placeholder="youtube.titlePlaceholder" placeholder="Leeg laten voor de videotitel">
+        </label>
+        <label class="youtube-field">
+          <span data-i18n="youtube.quality">Resolutie</span>
+          <select id="youtube-quality" class="text-box">
+            <option value="best" data-i18n="youtube.best">Beste</option>
+            <option value="2160">2160p</option>
+            <option value="1440">1440p</option>
+            <option value="1080" selected>1080p</option>
+            <option value="720">720p</option>
+            <option value="480">480p</option>
+            <option value="360">360p</option>
+            <option value="audio" data-i18n="youtube.audioOnly">Alleen audio</option>
+          </select>
+        </label>
+        <label class="youtube-field">
+          <span data-i18n="youtube.container">Container</span>
+          <select id="youtube-container" class="text-box">
+            <option value="mkv" selected>MKV</option>
+            <option value="mp4">MP4</option>
+          </select>
+        </label>
+        <label class="youtube-field">
+          <span data-i18n="youtube.audio">Audio</span>
+          <select id="youtube-audio" class="text-box">
+            <option value="best" selected data-i18n="youtube.audioBest">Beste audiotrack</option>
+            <option value="all" data-i18n="youtube.audioAll">Alle audiotracks</option>
+          </select>
+        </label>
+        <label class="youtube-field">
+          <span data-i18n="youtube.subtitles">Ondertiteling</span>
+          <select id="youtube-subtitles" class="text-box">
+            <option value="none" selected data-i18n="youtube.subtitlesNone">Geen</option>
+            <option value="embed" data-i18n="youtube.subtitlesEmbed">Insluiten (NL/EN)</option>
+            <option value="all" data-i18n="youtube.subtitlesAll">Alle talen insluiten</option>
+          </select>
+        </label>
+      </div>
+      <div class="toolbar">
+        <button id="youtube-start" class="btn primary" data-i18n="action.start">Start download</button>
+        <button id="youtube-queueJob" class="btn subtle" data-i18n="action.queue">In wachtrij</button>
+      </div>
+      <p id="youtube-error" class="error"></p>
+      <details class="hint">
+        <summary data-i18n="youtube.hintTitle">Hoe werkt dit?</summary>
+        <p data-i18n="youtube.hintBody">Plak een YouTube-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag en wachtrij terecht als N_m3u8DL-RE.</p>
       </details>
     </section>
 

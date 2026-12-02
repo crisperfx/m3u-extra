@@ -3,14 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>WidevineProxy</title>
+    <title>Crisperfx StreamStudio</title>
     <link rel="stylesheet" href="popup.css">
 </head>
 <body>
 <div class="app">
     <header class="titlebar">
         <div class="titlebar-info">
-            <h1><a class="title-link" href="https://github.com/DevLARLEY/WidevineProxy2" target="_blank" rel="noopener noreferrer">WidevineProxy2</a><a class="byline" href="https://github.com/DevLARLEY" target="_blank" rel="noopener noreferrer">by DevLARLEY</a></h1>
+            <h1><a class="title-link" href="https://github.com/crisperfx/m3u-extra" target="_blank" rel="noopener noreferrer">Crisperfx StreamStudio</a><a class="byline" href="https://github.com/crisperfx" target="_blank" rel="noopener noreferrer">by Crisperfx</a></h1>
             <div class="version-stack">
                 <span class="version active" id="version">Active: …</span>
                 <span class="version scripts" id="versionScripts">Scripts: …</span>
@@ -23,7 +23,7 @@
                 <span class="dot"></span><span id="stateText">disabled</span>
             </div>
             <a class="state warn" id="outdatedWarn"
-               href="https://github.com/DevLARLEY/WidevineProxy2/releases/latest"
+               href="https://github.com/crisperfx/m3u-extra/releases/latest"
                target="_blank" rel="noopener noreferrer" title="A newer version is available" hidden>
                 ⚠ update
             </a>
@@ -161,6 +161,54 @@
             </div>
         </div>
     </section>
+    <section class="section" id="youtube-section" hidden>
+        <h2>YouTube</h2>
+        <div class="youtube-form">
+            <label class="field-col">
+                <span class="minilabel">Video URL</span>
+                <input type="text" class="text-box" id="youtube-url" readonly>
+            </label>
+            <label class="field-col">
+                <span class="minilabel">Title</span>
+                <input type="text" class="text-box" id="youtube-title" maxlength="120" autocomplete="off">
+            </label>
+            <div class="field-split">
+                <label class="field-col">
+                    <span class="minilabel">Quality</span>
+                    <select id="youtube-quality">
+                        <option value="best">Best</option>
+                        <option value="2160">2160p</option>
+                        <option value="1440">1440p</option>
+                        <option value="1080" selected>1080p</option>
+                        <option value="720">720p</option>
+                        <option value="480">480p</option>
+                        <option value="360">360p</option>
+                        <option value="audio">Audio only</option>
+                    </select>
+                </label>
+                <label class="field-col">
+                    <span class="minilabel">Subtitles</span>
+                    <select id="youtube-subtitles">
+                        <option value="none" selected>None</option>
+                        <option value="embed">Embed NL/EN</option>
+                        <option value="all">Embed all</option>
+                    </select>
+                </label>
+            </div>
+            <div class="opt-row toggle-row">
+                <span class="minilabel inline">All audio tracks</span>
+                <label class="switch">
+                    <input type="checkbox" id="youtube-all-audio">
+                    <span class="slider"></span>
+                </label>
+            </div>
+            <div class="opt-row">
+                <button type="button" id="youtube-action" class="kv-copy">copy+send</button>
+            </div>
+            <p class="minilabel" id="youtube-status"></p>
+        </div>
+    </section>
+
     <section class="section">
         <h2>Keys (past 5 min.)
             <button type="button" id="openHistory" class="head-btn">History</button>
@@ -171,5 +219,6 @@
     </section>
 </div>
 <script src="popup.min.js"></script>
+<script src="youtube.js"></script>
 </body>
 </html>

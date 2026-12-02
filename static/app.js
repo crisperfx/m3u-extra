@@ -14,6 +14,20 @@ const queueCount = document.getElementById('queue-count');
 const filesEl = document.getElementById('files');
 const fileCount = document.getElementById('file-count');
 const refreshFilesBtn = document.getElementById('refreshFiles');
+const tabButtons = Array.from(document.querySelectorAll('.tab'));
+const tabPanels = {
+  ndl: document.getElementById('panel-ndl'),
+  youtube: document.getElementById('panel-youtube')
+};
+const youtubeUrlEl = document.getElementById('youtube-url');
+const youtubeTitleEl = document.getElementById('youtube-title');
+const youtubeQualityEl = document.getElementById('youtube-quality');
+const youtubeContainerEl = document.getElementById('youtube-container');
+const youtubeAudioEl = document.getElementById('youtube-audio');
+const youtubeSubtitlesEl = document.getElementById('youtube-subtitles');
+const youtubeStartBtn = document.getElementById('youtube-start');
+const youtubeQueueBtn = document.getElementById('youtube-queueJob');
+const youtubeErrorEl = document.getElementById('youtube-error');
 
 const T = (key, vars) => (window.t ? window.t(key, vars) : key);
 const TP = value => (window.tp ? window.tp(value) : value);
@@ -109,7 +123,7 @@ function renderJobs(jobs) {
     };
     const title = document.createElement('span');
     title.className = 'job-title';
-    title.textContent = job.title || job.command;
+    title.textContent = job.kind === 'youtube' ? `YouTube · ${job.title || job.url}` : (job.title || job.command);
     title.title = job.command;
     const phase = document.createElement('span');
     phase.className = `job-phase chip ${statusClass(job)}`;
@@ -389,7 +403,7 @@ function renderQueue(jobs) {
     row.className = 'queue-row';
     const title = document.createElement('span');
     title.className = 'queue-title';
-    title.textContent = job.title || job.command;
+    title.textContent = job.kind === 'youtube' ? `YouTube · ${job.title || job.url}` : (job.title || job.command);
     title.title = job.command;
     const phase = document.createElement('span');
     phase.className = `job-phase chip ${statusClass(job)}`;
@@ -499,6 +513,81 @@ async function submitJob(queue) {
 
 startBtn.onclick = () => submitJob(false);
 queueBtn.onclick = () => submitJob(true);
+
+function showYoutubeError(message) {
+  if (youtubeErrorEl) youtubeErrorEl.textContent = message || '';
+}
+
+function switchTab(name) {
+  const target = name === 'youtube' ? 'youtube' : 'ndl';
+  tabButtons.forEach(button => {
+    const active = button.dataset.tab === target;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  Object.entries(tabPanels).forEach(([key, panel]) => {
+    if (panel) panel.hidden = key !== target;
+  });
+  try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
+}
+
+async function fillYoutubeTitle() {
+  const url = youtubeUrlEl.value.trim();
+  if (!url) return;
+  try {
+    const data = await api(`/api/youtube/info?url=${encodeURIComponent(url)}`);
+    if (data.url) youtubeUrlEl.value = data.url;
+    if (data.title && !youtubeTitleEl.value.trim()) youtubeTitleEl.value = data.title;
+    showYoutubeError('');
+  } catch (e) {
+    showYoutubeError(e.message);
+  }
+}
+
+async function submitYoutube(queue) {
+  showYoutubeError('');
+  const url = youtubeUrlEl.value.trim();
+  if (!url) { showYoutubeError(T('error.pasteYoutube')); return; }
+  youtubeStartBtn.disabled = true;
+  youtubeQueueBtn.disabled = true;
+  try {
+    await api('/api/youtube/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url,
+        title: youtubeTitleEl.value.trim(),
+        quality: youtubeQualityEl.value,
+        container: youtubeContainerEl.value,
+        audio: youtubeAudioEl.value,
+        subtitles: youtubeSubtitlesEl.value,
+        queue
+      })
+    });
+    await refreshJobs();
+    if (window.matchMedia('(max-width: 720px)').matches) {
+      jobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } catch (e) {
+    showYoutubeError(e.message);
+  } finally {
+    youtubeStartBtn.disabled = false;
+    youtubeQueueBtn.disabled = false;
+  }
+}
+
+tabButtons.forEach(button => {
+  button.onclick = () => switchTab(button.dataset.tab);
+});
+youtubeStartBtn.onclick = () => submitYoutube(false);
+youtubeQueueBtn.onclick = () => submitYoutube(true);
+youtubeUrlEl.addEventListener('blur', fillYoutubeTitle);
+youtubeUrlEl.addEventListener('change', fillYoutubeTitle);
+try {
+  switchTab(localStorage.getItem('streamstudio-tab') || 'ndl');
+} catch (e) {
+  switchTab('ndl');
+}
 
 startQueueBtn.onclick = async () => {
   startQueueBtn.disabled = true;

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | <img width="260" alt="Manual command entry" src="https://github.com/user-attachments/assets/48848608-4af6-465e-b2a6-09f3a81cbbc3" /><br><sub>Paste and run a full <code>N_m3u8DL-RE</code> command directly from the interface.</sub> | <img width="260" alt="Detailed progress per stream" src="https://github.com/user-attachments/assets/0f6164ab-7466-4814-a904-b1c7e218453c" /><br><sub>See the selected streams and progress for each job at a glance.</sub> | <img width="260" alt="Log and job details on one page" src="https://github.com/user-attachments/assets/74c969ed-b97f-4304-b444-9c66729ca292" /><br><sub>Follow the live log and job details together on one page.</sub> |
 
-A small web interface for `N_m3u8DL-RE`. Paste a copied download command, start the job and follow the progress and live log in your browser. The Docker image already includes `N_m3u8DL-RE`, `ffmpeg` and `mp4decrypt`, so nothing needs to be installed locally.
+A small web interface for `N_m3u8DL-RE` and `yt-dlp`. Paste a copied download command, start the job and follow the progress and live log in your browser. The Docker image already includes `N_m3u8DL-RE`, `yt-dlp`, `ffmpeg` and `mp4decrypt`, so nothing needs to be installed locally.
 
 ## Quick start
 
@@ -43,6 +43,7 @@ Files are stored in the folder you mount at `/downloads`.
 8. Use **Queue** to add a job without starting it. Queued jobs appear in both the queue list and the task list; **Start queue** fills the available slots up to `MAX_CONCURRENT` and keeps starting the next queued job whenever a slot frees, until the queue is empty.
 9. In **Options**, turn off **Start downloads immediately** to pause new submissions globally. They are queued instead of starting; **Start queue** remains the manual override.
 10. The Docker image bundles FFmpeg 9 and MKVToolNix. Dolby Vision (`dvh1`) downloads are muxed to MKV with `mkvmerge` instead of FFmpeg, which preserves the Dolby Vision metadata and the correct colours. Profile 5 still needs a Dolby Vision-capable player; VLC and Plex cannot apply that colour space. When the manifest also offers a normal `avc1`/`hvc1` video stream, the app drops the `dvh1` stream automatically so those players get correct colours without re-encoding. Turn this off in **Options** if you want to keep Dolby Vision for a supported TV or player.
+11. Open the **YouTube** tab to download a single YouTube video with `yt-dlp`. Paste a video URL, optionally adjust the title, quality, subtitles and audio tracks, then use **Start** or **Queue**.
 
 Active jobs live in the container memory. Finished jobs and their filtered logs are saved under `/downloads/.logs`, so a log can be reopened after the download finishes and even after a container restart. Settings live in `/settings/settings.json`, outside the downloads mount. **Clear history** deletes the saved logs but never the settings. Files remain on disk as long as the `/downloads` mount is correct.
 
@@ -58,6 +59,7 @@ Copy `.env.example` to `.env` when using Docker Compose. Fill in only what you n
 | `SETTINGS_DIR` | Folder for `settings.json` with the uploader tag, resolution, folder and auto-start settings | `/settings` |
 | `WEB_USER` and `WEB_PASSWORD` | Basic login. Leave both empty to disable login protection. | empty |
 | `EXT_TOKEN` | Secret token for the browser extension. Only needed if you want to start downloads from the extension. | empty |
+| `YOUTUBE_DL_BINARY` | Path to the `yt-dlp` binary. The Docker image sets this automatically; override it for a custom install. | `yt-dlp` on `PATH` |
 
 `SETTINGS_FILE` is still accepted if you need to override the exact settings-file path.
 
@@ -67,8 +69,8 @@ For the browser extension, set the server URL to the address you use to open the
 
 The modified extension is included in `extension/`:
 
-- `WidevineProxy2-1.2.44.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `WidevineProxy2-1.2.44.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.0.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.0.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
 The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 
@@ -86,6 +88,10 @@ Open the popup and click **Opties** (or right-click the extension and choose **O
 | **Knopactie** | `copy_only`, `send_only` or `copy_send` (default). Sending posts to `/api/extension/submit` with the token in the request body. |
 
 Click **Opslaan** after changing anything. Chrome asks for host permission for the server URL; accept it, otherwise sending will fail.
+
+### YouTube videos
+
+On a YouTube video page the popup shows a **YouTube** section. The video URL is filled in automatically and the title is taken from the page title, but you can change it before copying or sending. Choose a quality, optional subtitles (`NL`/`EN` or all available) and whether all audio tracks should be kept. The button copies a matching `yt-dlp` command and, depending on **Knopactie**, also sends the job to the YouTube queue. Use **Queue** in the web UI to start multiple videos later.
 
 ### Stream selection options
 
@@ -106,6 +112,7 @@ These settings build the `--select-video`, `--select-audio` and `--select-subtit
 - The popup shows `Now: <installed version>` with `Version Available: <live version>` underneath, plus **Reload** and **Update** buttons.
 - Manifest headers stay intact, including the full `index.mpd?...` URL and the original `Origin`, `Referer` and `User-Agent` headers.
 - Manifests without keys produce an empty `keys: []` entry, so no-key streams still generate a usable command.
+- On YouTube video pages, the popup can copy or send a `yt-dlp` command with title, quality, subtitle and audio options.
 
 ## Updates
 
