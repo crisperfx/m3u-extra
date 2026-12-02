@@ -36,6 +36,7 @@ FROM python:3.12-slim
 
 ARG BENTO4_VERSION=1-6-0-641
 ARG FFMPEG_URL=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-02-15-56/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz
+ARG DENO_VERSION=2.9.8
 
 LABEL org.opencontainers.image.source="https://github.com/crisperfx/m3u-extra" \
       org.opencontainers.image.description="Webinterface voor N_m3u8DL-RE en YouTube-downloads"
@@ -45,6 +46,7 @@ ENV PYTHONUNBUFFERED=1 \
     SETTINGS_DIR=/settings \
     NDL_BINARY=/usr/local/bin/N_m3u8DL-RE \
     YOUTUBE_DL_BINARY=/usr/local/bin/yt-dlp \
+    YOUTUBE_COOKIES_FILE=/settings/youtube-cookies.txt \
     FFMPEG_BINARY=/usr/bin/ffmpeg \
     MP4DECRYPT_BINARY=/usr/local/bin/mp4decrypt
 
@@ -61,6 +63,12 @@ RUN apt-get update \
   && ln -sf /usr/local/bin/ffprobe /usr/bin/ffprobe \
   && /usr/bin/ffmpeg -version \
   && rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-x86_64-unknown-linux-gnu.zip" -o /tmp/deno.zip \
+  && unzip -q /tmp/deno.zip -d /usr/local/bin \
+  && chmod 0755 /usr/local/bin/deno \
+  && rm -f /tmp/deno.zip \
+  && deno --version
 
 COPY --from=ndl-build /out/N_m3u8DL-RE /usr/local/bin/N_m3u8DL-RE
 

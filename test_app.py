@@ -677,6 +677,21 @@ class YouTubeTests(unittest.TestCase):
         output = data["argv"][data["argv"].index("--output") + 1]
         self.assertIn("100%% Test.%(ext)s", output)
 
+    def test_build_youtube_job_includes_cookies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cookies = Path(directory) / "cookies.txt"
+            cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            with (
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(app_module, "YOUTUBE_COOKIES_FILE", str(cookies)),
+            ):
+                data = app_module.build_youtube_job(
+                    "https://youtu.be/dQw4w9WgXcQ", title="Test"
+                )
+        self.assertEqual(
+            data["argv"][data["argv"].index("--cookies") + 1], str(cookies)
+        )
+
     def test_youtube_job_info(self):
         job = app_module.YoutubeJob(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -1555,10 +1570,13 @@ class StaticAssetTests(unittest.TestCase):
         root = Path(app_module.__file__).resolve().parent
         dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
         self.assertIn(
-            "ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz", dockerfile
+            "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz", dockerfile
         )
         self.assertIn("FFMPEG_BINARY=/usr/bin/ffmpeg", dockerfile)
         self.assertIn("mkvtoolnix", dockerfile)
+        self.assertIn("deno-x86_64-unknown-linux-gnu.zip", dockerfile)
+        requirements = root.joinpath("requirements.txt").read_text(encoding="utf-8")
+        self.assertIn("yt-dlp[default,curl-cffi]", requirements)
         source = Path(app_module.__file__).read_text(encoding="utf-8")
         self.assertIn("muxer=mkvmerge", source)
         self.assertIn("ln -sf /usr/local/bin/ffmpeg /usr/bin/ffmpeg", dockerfile)

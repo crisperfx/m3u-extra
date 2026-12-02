@@ -27,6 +27,7 @@ YOUTUBE_DL_BINARY = (
     or shutil.which("youtube-dl")
     or "yt-dlp"
 )
+YOUTUBE_COOKIES_FILE = os.environ.get("YOUTUBE_COOKIES_FILE", "").strip()
 FFMPEG_BINARY = os.environ.get("FFMPEG_BINARY") or shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE_BINARY = (
     os.environ.get("FFPROBE_BINARY")
@@ -1688,6 +1689,10 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
             "--all-subs",
             "--embed-subs",
         ]
+    if YOUTUBE_COOKIES_FILE:
+        cookies_file = Path(YOUTUBE_COOKIES_FILE)
+        if cookies_file.is_file():
+            argv += ["--cookies", str(cookies_file)]
     argv.append(url)
     options = {
         "quality": quality,
@@ -2240,6 +2245,9 @@ def health():
             "ok": True,
             "binary": NDL_BINARY,
             "youtube_binary": YOUTUBE_DL_BINARY,
+            "youtube_cookies": bool(
+                YOUTUBE_COOKIES_FILE and Path(YOUTUBE_COOKIES_FILE).is_file()
+            ),
             "download_dir": str(DOWNLOAD_DIR),
             "max_concurrent": MAX_CONCURRENT,
         }

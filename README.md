@@ -43,7 +43,7 @@ Files are stored in the folder you mount at `/downloads`.
 8. Use **Queue** to add a job without starting it. Queued jobs appear in both the queue list and the task list; **Start queue** fills the available slots up to `MAX_CONCURRENT` and keeps starting the next queued job whenever a slot frees, until the queue is empty.
 9. In **Options**, turn off **Start downloads immediately** to pause new submissions globally. They are queued instead of starting; **Start queue** remains the manual override.
 10. The Docker image bundles FFmpeg 9 and MKVToolNix. Dolby Vision (`dvh1`) downloads are muxed to MKV with `mkvmerge` instead of FFmpeg, which preserves the Dolby Vision metadata and the correct colours. Profile 5 still needs a Dolby Vision-capable player; VLC and Plex cannot apply that colour space. When the manifest also offers a normal `avc1`/`hvc1` video stream, the app drops the `dvh1` stream automatically so those players get correct colours without re-encoding. Turn this off in **Options** if you want to keep Dolby Vision for a supported TV or player.
-11. Open the **YouTube** tab to download a single YouTube video with `yt-dlp`. Paste a video URL, optionally adjust the title, quality, subtitles and audio tracks, then use **Start** or **Queue**.
+11. Open the **YouTube** tab to download a single YouTube video with `yt-dlp`. Paste a video URL, optionally adjust the title, quality, subtitles and audio tracks, then use **Start** or **Queue**. The image includes Deno and curl-cffi for yt-dlp's JavaScript runtime and impersonation support; if YouTube still rate-limits subtitles, place a Netscape-format `cookies.txt` at `/settings/youtube-cookies.txt`.
 
 Active jobs live in the container memory. Finished jobs and their filtered logs are saved under `/downloads/.logs`, so a log can be reopened after the download finishes and even after a container restart. Settings live in `/settings/settings.json`, outside the downloads mount. **Clear history** deletes the saved logs but never the settings. Files remain on disk as long as the `/downloads` mount is correct.
 
@@ -60,6 +60,7 @@ Copy `.env.example` to `.env` when using Docker Compose. Fill in only what you n
 | `WEB_USER` and `WEB_PASSWORD` | Basic login. Leave both empty to disable login protection. | empty |
 | `EXT_TOKEN` | Secret token for the browser extension. Only needed if you want to start downloads from the extension. | empty |
 | `YOUTUBE_DL_BINARY` | Path to the `yt-dlp` binary. The Docker image sets this automatically; override it for a custom install. | `yt-dlp` on `PATH` |
+| `YOUTUBE_COOKIES_FILE` | Optional Netscape-format cookies file for `yt-dlp`. Use it when YouTube returns `429 Too Many Requests` or requires a login. | `/settings/youtube-cookies.txt` |
 
 `SETTINGS_FILE` is still accepted if you need to override the exact settings-file path.
 
