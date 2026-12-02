@@ -114,7 +114,7 @@
       <p id="youtube-error" class="error"></p>
       <details class="hint">
         <summary data-i18n="youtube.hintTitle">Hoe werkt dit?</summary>
-        <p data-i18n="youtube.hintBody">Plak een YouTube-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag en wachtrij terecht als N_m3u8DL-RE.</p>
+        <p data-i18n="youtube.hintBody">Plak een YouTube-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag terecht en gebruiken een aparte YouTube-wachtrij.</p>
       </details>
     </section>
 
@@ -122,11 +122,22 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.queueHint">Wachtend</span>
-          <h2><span data-i18n="panel.queue">Wachtrij</span> <span id="queue-count" class="count"></span></h2>
+          <h2><span data-i18n="panel.ndlQueue">N_m3u8DL-RE wachtrij</span> <span id="queue-count" class="count"></span></h2>
         </div>
         <button id="startQueue" class="btn primary" data-i18n="action.startQueue">Wachtrij starten</button>
       </div>
       <ul id="queue" class="list compact-list"></ul>
+    </section>
+
+    <section class="panel queue-panel" id="youtubeQueuePanel" hidden>
+      <div class="panel-head">
+        <div>
+          <span class="eyebrow" data-i18n="panel.queueHint">Wachtend</span>
+          <h2><span data-i18n="panel.youtubeQueue">YouTube-wachtrij</span> <span id="youtube-queue-count" class="count"></span></h2>
+        </div>
+        <button id="youtube-startQueue" class="btn primary" data-i18n="action.startQueue">Wachtrij starten</button>
+      </div>
+      <ul id="youtube-queue" class="list compact-list"></ul>
     </section>
 
     <div class="columns">

@@ -89,6 +89,16 @@ YOUTUBE_SUBTITLE_MODES = {"none", "embed", "all"}
 YOUTUBE_CONTAINERS = {"mkv", "mp4"}
 YOUTUBE_PROGRESS_PATTERN = re.compile(r"\[download\]\s+(\d{1,3}(?:\.\d+)?)%")
 YOUTUBE_TITLE_SUFFIX_PATTERN = re.compile(r"\s*[-|]\s*YouTube(?:\s+Music)?\s*$", re.I)
+YOUTUBE_AUDIO_SUFFIXES = {
+    ".m4a",
+    ".opus",
+    ".mp3",
+    ".aac",
+    ".ogg",
+    ".oga",
+    ".flac",
+}
+YOUTUBE_MEDIA_SUFFIXES = VIDEO_SUFFIXES | YOUTUBE_AUDIO_SUFFIXES
 
 
 def log_file_path(job_id):
@@ -207,7 +217,7 @@ _jobs = {}
 _jobs_lock = threading.Lock()
 _settings_lock = threading.Lock()
 _queue_pump_lock = threading.Lock()
-_queue_pump_active = False
+_queue_pump_active = {"ndl": False, "youtube": False}
 
 BINARY_NAMES = {"N_m3u8DL-RE", "N_m3u8DL-RE.exe"}
 PHASE_PATTERNS = (
@@ -1689,6 +1699,8 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
             "--all-subs",
             "--embed-subs",
         ]
+    if subtitles != "none":
+        argv.append("--ignore-errors")
     if YOUTUBE_COOKIES_FILE:
         cookies_file = Path(YOUTUBE_COOKIES_FILE)
         if cookies_file.is_file():
@@ -2020,7 +2032,7 @@ class Job:
             if self.status in ("done", "failed", "cancelled"):
                 write_archived_info(self)
             self.output.put(("end", None))
-            pump_queue_once()
+            pump_queue_once(self.kind)
 
     def cancel(self):
         with _jobs_lock:
@@ -2039,7 +2051,7 @@ class Job:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         self.output.put(("end", None))
-        pump_queue_once()
+        pump_queue_once(self.kind)
         return True
 
 
@@ -2065,6 +2077,29 @@ class YoutubeJob(Job):
         data["youtube"] = dict(self.youtube)
         data["needs_stream_selection"] = False
         return data
+
+    def has_media_output(self):
+        try:
+            directory = Path(self.save_dir)
+        except TypeError:
+            return False
+        if not directory.is_dir():
+            return False
+        if str(self.youtube.get("quality", "best")).lower() == "audio":
+            suffixes = YOUTUBE_MEDIA_SUFFIXES
+        else:
+            suffixes = VIDEO_SUFFIXES
+        threshold = (self.started or 0) - 2
+        for path in directory.rglob("*"):
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if not stat.st_size or stat.st_mtime < threshold:
+                continue
+            if path.suffix.lower() in suffixes:
+                return True
+        return False
 
     def observe_youtube(self, raw):
         line = ANSI_PATTERN.sub("", raw).strip()
@@ -2136,6 +2171,16 @@ class YoutubeJob(Job):
                     self.append_log(line + "\n")
                     self.output.put(("log", line + "\n"))
             self.returncode = self.proc.wait()
+            if (
+                self.returncode == 0
+                and self.status != "cancelled"
+                and self.youtube.get("subtitles", "none") != "none"
+                and not self.has_media_output()
+            ):
+                message = "[webserver] geen mediabestand gedownload; ondertitelfout wordt als mislukt beschouwd\n"
+                self.append_log(message)
+                self.output.put(("log", message))
+                self.returncode = 1
             if self.returncode == 0 and self.status != "cancelled":
                 try:
                     apply_effective_resolution(self)
@@ -2161,7 +2206,7 @@ class YoutubeJob(Job):
             if self.status in ("done", "failed", "cancelled"):
                 write_archived_info(self)
             self.output.put(("end", None))
-            pump_queue_once()
+            pump_queue_once(self.kind)
 
 
 class ArchivedJob:
@@ -2254,6 +2299,26 @@ def health():
     )
 
 
+def job_kind(job):
+    return getattr(job, "kind", "ndl")
+
+
+def running_count(kind):
+    return sum(
+        1
+        for item in _jobs.values()
+        if job_kind(item) == kind and item.status == "running"
+    )
+
+
+def queued_count(kind):
+    return sum(
+        1
+        for item in _jobs.values()
+        if job_kind(item) == kind and item.status == "queued"
+    )
+
+
 def enqueue_job(command, argv, queue=None, title_override=None, probe_now=None):
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
@@ -2261,7 +2326,7 @@ def enqueue_job(command, argv, queue=None, title_override=None, probe_now=None):
         probe_now = queue
     with _jobs_lock:
         if not queue:
-            active = sum(1 for item in _jobs.values() if item.status == "running")
+            active = running_count("ndl")
             if active >= MAX_CONCURRENT:
                 return None
         job = Job(
@@ -2305,7 +2370,7 @@ def enqueue_youtube_job(
         queue = not bool(load_settings().get("auto_start", True))
     with _jobs_lock:
         if not queue:
-            active = sum(1 for item in _jobs.values() if item.status == "running")
+            active = running_count("youtube")
             if active >= MAX_CONCURRENT:
                 return None
         job = YoutubeJob(
@@ -2536,12 +2601,11 @@ def job_stream(job_id):
 
 
 def start_queued_job(job):
-    global _queue_pump_active
+    kind = job_kind(job)
     with _queue_pump_lock:
         with _jobs_lock:
-            active = sum(1 for item in _jobs.values() if item.status == "running")
-            if active >= MAX_CONCURRENT:
-                _queue_pump_active = True
+            if running_count(kind) >= MAX_CONCURRENT:
+                _queue_pump_active[kind] = True
                 return 0
             if job.status != "queued":
                 return 0
@@ -2551,43 +2615,49 @@ def start_queued_job(job):
     return 1
 
 
-def pump_queue_once():
-    global _queue_pump_active
+def pump_queue_once(kind="ndl"):
+    kind = kind if kind in _queue_pump_active else "ndl"
     to_start = []
     with _queue_pump_lock:
-        if not _queue_pump_active:
+        if not _queue_pump_active.get(kind, False):
             with _jobs_lock:
-                remaining = sum(
-                    1 for item in _jobs.values() if item.status == "queued"
-                )
+                remaining = queued_count(kind)
             return 0, remaining
         with _jobs_lock:
-            active = sum(1 for item in _jobs.values() if item.status == "running")
-            capacity = MAX_CONCURRENT - active
+            capacity = MAX_CONCURRENT - running_count(kind)
             if capacity > 0:
                 for job in _jobs.values():
                     if capacity <= 0:
                         break
-                    if job.status == "queued":
+                    if job_kind(job) == kind and job.status == "queued":
                         job.status = "running"
-                        job.phase = "initialisieren"
+                        job.phase = "initialiseren"
                         capacity -= 1
                         to_start.append(job)
-            remaining = sum(1 for item in _jobs.values() if item.status == "queued")
+            remaining = queued_count(kind)
             if remaining == 0:
-                _queue_pump_active = False
+                _queue_pump_active[kind] = False
     for job in to_start:
         job.launch()
     return len(to_start), remaining
 
 
+def start_queue_for(kind):
+    kind = kind if kind in _queue_pump_active else "ndl"
+    with _queue_pump_lock:
+        _queue_pump_active[kind] = True
+    started, remaining = pump_queue_once(kind)
+    return jsonify({"started": started, "remaining": remaining})
+
+
 @app.post("/api/jobs/queue/start")
 def start_queue():
-    global _queue_pump_active
-    with _queue_pump_lock:
-        _queue_pump_active = True
-    started, remaining = pump_queue_once()
-    return jsonify({"started": started, "remaining": remaining})
+    return start_queue_for("ndl")
+
+
+@app.post("/api/youtube/jobs/queue/start")
+def start_youtube_queue():
+    return start_queue_for("youtube")
 
 
 @app.post("/api/jobs/<job_id>/streams")

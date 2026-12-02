@@ -667,6 +667,7 @@ class YouTubeTests(unittest.TestCase):
         )
         self.assertIn("--audio-multistreams", argv)
         self.assertEqual(argv[argv.index("--sub-langs") + 1], "nl.*,en.*")
+        self.assertIn("--ignore-errors", argv)
         self.assertEqual(argv[-1], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
     def test_build_youtube_job_escapes_percent_in_title(self):
@@ -691,6 +692,37 @@ class YouTubeTests(unittest.TestCase):
         self.assertEqual(
             data["argv"][data["argv"].index("--cookies") + 1], str(cookies)
         )
+
+    def test_youtube_ignore_errors_only_with_subtitles(self):
+        with mock.patch.object(app_module, "load_settings", return_value={}):
+            without = app_module.build_youtube_job(
+                "https://youtu.be/dQw4w9WgXcQ", title="Test", subtitles="none"
+            )
+            with_subs = app_module.build_youtube_job(
+                "https://youtu.be/dQw4w9WgXcQ", title="Test", subtitles="all"
+            )
+        self.assertNotIn("--ignore-errors", without["argv"])
+        self.assertIn("--ignore-errors", with_subs["argv"])
+
+    def test_youtube_media_output_detection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            job = app_module.YoutubeJob(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                ["yt-dlp"],
+                "Test Video",
+                {"subtitles": "all"},
+                Path(directory),
+                "Test Video",
+                None,
+            )
+            job.started = 0
+            self.assertFalse(job.has_media_output())
+            (Path(directory) / "Test Video.webp").write_bytes(b"thumb")
+            self.assertFalse(job.has_media_output())
+            (Path(directory) / "Test Video.m4a").write_bytes(b"audio")
+            self.assertFalse(job.has_media_output())
+            (Path(directory) / "Test Video.mkv").write_bytes(b"video")
+            self.assertTrue(job.has_media_output())
 
     def test_youtube_job_info(self):
         job = app_module.YoutubeJob(
@@ -951,7 +983,7 @@ class SettingsAndQueueTests(unittest.TestCase):
                 return_value=dict(app_module.DEFAULT_SETTINGS),
             ),
             mock.patch.object(app_module.Job, "launch") as launch,
-            mock.patch.object(app_module, "_queue_pump_active", False),
+            mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
         ):
             client = app_module.app.test_client()
             saved = client.post(
@@ -1010,9 +1042,10 @@ class SettingsAndQueueTests(unittest.TestCase):
 
 class QueueDrainingTests(unittest.TestCase):
     class FakeJob:
-        def __init__(self, status):
+        def __init__(self, status, kind="ndl"):
             self.status = status
             self.phase = status
+            self.kind = kind
             self.launch = mock.Mock()
 
     def test_queue_keeps_filling_free_slots(self):
@@ -1026,7 +1059,7 @@ class QueueDrainingTests(unittest.TestCase):
                 "_jobs",
                 {"running": running, "first": first, "second": second, "third": third},
             ),
-            mock.patch.object(app_module, "_queue_pump_active", True),
+            mock.patch.object(app_module, "_queue_pump_active", {"ndl": True, "youtube": False}),
             mock.patch.object(app_module, "MAX_CONCURRENT", 2),
         ):
             started, remaining = app_module.pump_queue_once()
@@ -1045,19 +1078,56 @@ class QueueDrainingTests(unittest.TestCase):
             self.assertEqual(started, 1)
             self.assertEqual(remaining, 0)
             third.launch.assert_called_once()
-            self.assertFalse(app_module._queue_pump_active)
+            self.assertFalse(app_module._queue_pump_active["ndl"])
 
     def test_queue_pump_is_inactive_without_start(self):
         first = self.FakeJob("queued")
         with (
             mock.patch.object(app_module, "_jobs", {"first": first}),
-            mock.patch.object(app_module, "_queue_pump_active", False),
+            mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
             mock.patch.object(app_module, "MAX_CONCURRENT", 3),
         ):
             started, remaining = app_module.pump_queue_once()
         self.assertEqual(started, 0)
         self.assertEqual(remaining, 1)
         first.launch.assert_not_called()
+
+
+    def test_youtube_queue_only_starts_youtube_jobs(self):
+        ndl = self.FakeJob("queued", "ndl")
+        youtube = self.FakeJob("queued", "youtube")
+        with (
+            mock.patch.object(app_module, "_jobs", {"ndl": ndl, "youtube": youtube}),
+            mock.patch.object(
+                app_module,
+                "_queue_pump_active",
+                {"ndl": False, "youtube": False},
+            ),
+            mock.patch.object(app_module, "MAX_CONCURRENT", 1),
+        ):
+            response = app_module.app.test_client().post(
+                "/api/youtube/jobs/queue/start"
+            )
+        self.assertEqual(response.get_json()["started"], 1)
+        youtube.launch.assert_called_once()
+        ndl.launch.assert_not_called()
+
+    def test_ndl_queue_only_starts_ndl_jobs(self):
+        ndl = self.FakeJob("queued", "ndl")
+        youtube = self.FakeJob("queued", "youtube")
+        with (
+            mock.patch.object(app_module, "_jobs", {"ndl": ndl, "youtube": youtube}),
+            mock.patch.object(
+                app_module,
+                "_queue_pump_active",
+                {"ndl": False, "youtube": False},
+            ),
+            mock.patch.object(app_module, "MAX_CONCURRENT", 1),
+        ):
+            response = app_module.app.test_client().post("/api/jobs/queue/start")
+        self.assertEqual(response.get_json()["started"], 1)
+        ndl.launch.assert_called_once()
+        youtube.launch.assert_not_called()
 
 
 class JobStreamEditTests(unittest.TestCase):
@@ -1262,7 +1332,7 @@ class JobStreamEditTests(unittest.TestCase):
         with (
             mock.patch.object(app_module, "_jobs", {job.id: job}),
             mock.patch.object(app_module.Job, "launch") as launch,
-            mock.patch.object(app_module, "_queue_pump_active", False),
+            mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
         ):
             started = app_module.start_queued_job(job)
         self.assertEqual(started, 1)
@@ -1277,7 +1347,7 @@ class JobStreamEditTests(unittest.TestCase):
             mock.patch.object(app_module, "_jobs", {job.id: job, running.id: running}),
             mock.patch.object(app_module.Job, "launch") as launch,
             mock.patch.object(app_module, "MAX_CONCURRENT", 1),
-            mock.patch.object(app_module, "_queue_pump_active", False),
+            mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
         ):
             started = app_module.start_queued_job(job)
         self.assertEqual(started, 0)

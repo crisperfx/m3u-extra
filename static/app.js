@@ -11,6 +11,10 @@ const jobsEl = document.getElementById('jobs');
 const queueEl = document.getElementById('queue');
 const queuePanel = document.getElementById('queuePanel');
 const queueCount = document.getElementById('queue-count');
+const youtubeQueueEl = document.getElementById('youtube-queue');
+const youtubeQueuePanel = document.getElementById('youtubeQueuePanel');
+const youtubeQueueCount = document.getElementById('youtube-queue-count');
+const youtubeStartQueueBtn = document.getElementById('youtube-startQueue');
 const filesEl = document.getElementById('files');
 const fileCount = document.getElementById('file-count');
 const refreshFilesBtn = document.getElementById('refreshFiles');
@@ -391,11 +395,12 @@ function buildQueueEditor(job) {
   return wrap;
 }
 
-function renderQueue(jobs) {
-  const waiting = jobs.filter(job => job.status === 'queued' || job.status === 'needs_selection');
-  queuePanel.hidden = waiting.length === 0;
-  queueCount.textContent = waiting.length ? `(${waiting.length})` : '';
-  queueEl.innerHTML = '';
+function renderQueueList(jobs, kind, panel, listEl, countEl) {
+  const waiting = jobs.filter(job => (job.kind || 'ndl') === kind && (job.status === 'queued' || job.status === 'needs_selection'));
+  if (!panel || !listEl || !countEl) return;
+  panel.hidden = waiting.length === 0;
+  countEl.textContent = waiting.length ? `(${waiting.length})` : '';
+  listEl.innerHTML = '';
   for (const job of waiting) {
     const li = document.createElement('li');
     li.className = 'queue-item';
@@ -403,18 +408,11 @@ function renderQueue(jobs) {
     row.className = 'queue-row';
     const title = document.createElement('span');
     title.className = 'queue-title';
-    title.textContent = job.kind === 'youtube' ? `YouTube · ${job.title || job.url}` : (job.title || job.command);
+    title.textContent = kind === 'youtube' ? (job.title || job.url) : (job.title || job.command);
     title.title = job.command;
     const phase = document.createElement('span');
     phase.className = `job-phase chip ${statusClass(job)}`;
     phase.textContent = phaseLabel(job);
-    const editBtn = document.createElement('button');
-    editBtn.className = 'btn tiny subtle';
-    editBtn.textContent = T('action.editStreams');
-    editBtn.onclick = () => {
-      editingJobId = editingJobId === job.id ? null : job.id;
-      renderQueue(lastJobs);
-    };
     const removeBtn = document.createElement('button');
     removeBtn.className = 'btn tiny danger';
     removeBtn.textContent = T('action.removeQueue');
@@ -430,11 +428,27 @@ function renderQueue(jobs) {
         removeBtn.disabled = false;
       }
     };
-    row.append(title, phase, editBtn, removeBtn);
+    row.append(title, phase);
+    if (kind === 'ndl') {
+      const editBtn = document.createElement('button');
+      editBtn.className = 'btn tiny subtle';
+      editBtn.textContent = T('action.editStreams');
+      editBtn.onclick = () => {
+        editingJobId = editingJobId === job.id ? null : job.id;
+        renderQueue(lastJobs);
+      };
+      row.append(editBtn);
+    }
+    row.append(removeBtn);
     li.append(row);
-    if (editingJobId === job.id) li.append(buildQueueEditor(job));
-    queueEl.append(li);
+    if (kind === 'ndl' && editingJobId === job.id) li.append(buildQueueEditor(job));
+    listEl.append(li);
   }
+}
+
+function renderQueue(jobs) {
+  renderQueueList(jobs, 'ndl', queuePanel, queueEl, queueCount);
+  renderQueueList(jobs, 'youtube', youtubeQueuePanel, youtubeQueueEl, youtubeQueueCount);
 }
 
 function renderFiles(files) {
@@ -589,17 +603,22 @@ try {
   switchTab('ndl');
 }
 
-startQueueBtn.onclick = async () => {
-  startQueueBtn.disabled = true;
+async function startQueue(url, button) {
+  button.disabled = true;
   try {
-    await api('/api/jobs/queue/start', { method: 'POST' });
+    await api(url, { method: 'POST' });
     await refreshJobs();
   } catch (e) {
     showError(e.message);
   } finally {
-    startQueueBtn.disabled = false;
+    button.disabled = false;
   }
-};
+}
+
+startQueueBtn.onclick = () => startQueue('/api/jobs/queue/start', startQueueBtn);
+if (youtubeStartQueueBtn) {
+  youtubeStartQueueBtn.onclick = () => startQueue('/api/youtube/jobs/queue/start', youtubeStartQueueBtn);
+}
 
 stopBtn.onclick = async () => {
   if (!activeJobId) return;
