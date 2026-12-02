@@ -35,6 +35,7 @@ RUN wget -nv "https://codeload.github.com/nilaoda/N_m3u8DL-RE/tar.gz/${NDL_COMMI
 FROM python:3.12-slim
 
 ARG BENTO4_VERSION=1-6-0-641
+ARG FFMPEG_URL=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-02-15-56/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz
 
 LABEL org.opencontainers.image.source="https://github.com/crisperfx/m3u-extra" \
       org.opencontainers.image.description="Webinterface voor N_m3u8DL-RE en YouTube-downloads"
@@ -49,7 +50,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils mkvtoolnix libstdc++6 \
-  && curl -fsSL "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz" -o /tmp/ffmpeg.tar.xz \
+  && curl -fsSL "$FFMPEG_URL" -o /tmp/ffmpeg.tar.xz \
   && mkdir -p /tmp/ffmpeg \
   && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=2 \
   && test -x /tmp/ffmpeg/ffmpeg \
