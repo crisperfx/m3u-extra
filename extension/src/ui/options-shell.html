@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Crisperfx StreamStudio - Opties</title>
+    <style>
+        html, body { height: 100%; margin: 0; }
+        body { background: #0b1020; color: #e6edf7; font: 13px system-ui, sans-serif; }
+        #status { display: grid; height: 100%; place-items: center; margin: 0; color: #9aa7bd; }
+        #status[hidden] { display: none; }
+        #liveOptions { display: block; width: 100%; height: 100%; border: 0; }
+        #liveOptions[hidden] { display: none; }
+    </style>
+</head>
+<body>
+<p id="status">Opties laden…</p>
+<iframe id="liveOptions" title="Opties" hidden></iframe>
+<script src="options-shell.js"></script>
+</body>
+</html>

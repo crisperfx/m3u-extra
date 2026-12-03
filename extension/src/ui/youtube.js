@@ -13,10 +13,10 @@
   const KEYS = Object.keys(DEFAULTS);
   const YOUTUBE_PATTERN = /^https?:\/\/(?:(?:www|m|music)\.)?youtube\.com\/(?:watch\?|shorts\/|live\/|embed\/)|^https?:\/\/(?:www\.)?youtube-nocookie\.com\/embed\/|^https?:\/\/youtu\.be\//i;
   const section = document.getElementById("youtube-section");
-  const urlEl = document.getElementById("youtube-url");
-  const summaryEl = document.getElementById("youtube-summary");
+  const urlsEl = document.getElementById("youtube-urls");
   const actionEl = document.getElementById("youtube-action");
   const statusEl = document.getElementById("youtube-status");
+  let currentUrls = [];
   let currentTitle = "";
 
   function config() {
@@ -68,21 +68,9 @@
     return "bestvideo[height<=" + quality + "]+bestaudio/best[height<=" + quality + "]/best";
   }
 
-  function qualityLabel(quality) {
-    if (quality === "audio") return "Audio only";
-    if (quality === "best") return "Best";
-    return quality + "p";
-  }
-
-  function subtitleLabel(cfg) {
-    if (cfg.youtube_subtitles === "embed") return "Embed " + cfg.youtube_subtitle_langs;
-    if (cfg.youtube_subtitles === "all") return "Embed all languages";
-    return "None";
-  }
-
   function payload(cfg) {
     return {
-      url: urlEl.value.trim(),
+      url: currentUrls[0] || "",
       title: cleanTitle(currentTitle),
       quality: cfg.youtube_quality,
       audio: cfg.youtube_audio,
@@ -115,35 +103,26 @@
     return args.join(" ");
   }
 
-  function summaryRow(container, name, value) {
-    const row = document.createElement("div");
-    row.className = "youtube-summary-row";
-    const labelEl = document.createElement("span");
-    labelEl.className = "youtube-summary-label";
-    labelEl.textContent = name;
-    const valueEl = document.createElement("span");
-    valueEl.className = "youtube-summary-value";
-    valueEl.textContent = value;
-    row.append(labelEl, valueEl);
-    container.append(row);
-  }
-
-  function renderSummary(cfg) {
-    if (!summaryEl) return;
-    summaryEl.replaceChildren();
-    if (!urlEl.value.trim()) {
-      const empty = document.createElement("span");
-      empty.className = "youtube-summary-empty";
+  function renderUrls() {
+    if (!urlsEl) return;
+    urlsEl.replaceChildren();
+    if (!currentUrls.length) {
+      const empty = document.createElement("li");
+      empty.className = "youtube-urls-empty";
       empty.textContent = "Open a YouTube video to prepare a download.";
-      summaryEl.append(empty);
-    } else {
-      summaryRow(summaryEl, "Title", cleanTitle(currentTitle) || "Detected by server");
-      summaryRow(summaryEl, "Quality", qualityLabel(cfg.youtube_quality));
-      summaryRow(summaryEl, "Subtitles", subtitleLabel(cfg));
-      summaryRow(summaryEl, "Audio", cfg.youtube_audio === "all" ? "All tracks" : "Best track");
-      summaryRow(summaryEl, "Container", String(cfg.youtube_container || "mkv").toUpperCase());
+      urlsEl.append(empty);
+      return;
     }
-    actionEl.textContent = label(cfg.youtube_button_action);
+    for (const url of currentUrls) {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = url;
+      link.textContent = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      item.append(link);
+      urlsEl.append(item);
+    }
   }
 
   async function copyText(text) {
@@ -218,7 +197,9 @@
   }
 
   function refresh() {
-    return config().then(renderSummary);
+    return config().then((cfg) => {
+      actionEl.textContent = label(cfg.youtube_button_action);
+    });
   }
 
   function loadForTab(tab) {
@@ -226,10 +207,11 @@
       section.hidden = true;
       return;
     }
-    urlEl.value = tab.url;
+    currentUrls = [tab.url];
     currentTitle = cleanTitle(tab.title || "");
     section.hidden = false;
     setStatus("", false);
+    renderUrls();
     refresh();
   }
 

@@ -70,12 +70,12 @@ For the browser extension, set the server URL to the address you use to open the
 
 The modified extension is included in `extension/`:
 
-- `CrisperfxStreamStudio-1.3.1.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `CrisperfxStreamStudio-1.3.1.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.2.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.2.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
 The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 
-The popup shows the installed Chrome package as **Active**, the effective script version as **Scripts** (the cached live scripts, or the bundled scripts when no newer live scripts were applied), and the newest `extension/src` version from GitHub as **Version Available**. The **Update** button fetches the latest scripts from this GitHub repository, reloads the active page, and shows the fetched version in **Scripts** and briefly on the button, so no extension reinstall is needed for script changes. Chrome cannot replace its own popup/background from JavaScript, so package changes still require installing a new CRX. If GitHub is unreachable, **Version Available** shows `unknown` and the bundled scripts are used.
+The popup shows the installed Chrome package as **Active**, the effective script version as **Scripts** (the cached live scripts, or the bundled scripts when no newer live scripts were applied), and the newest `extension/src` version from GitHub as **Version Available**. The **Update** button fetches the latest scripts from this GitHub repository, reloads the active page, and shows the fetched version in **Scripts** and briefly on the button, so no extension reinstall is needed for script changes. It also fetches and caches the latest Options page (`ui/options.html`, CSS and JS), so new option fields appear when Options is opened. Chrome cannot replace its own popup/background from JavaScript, so package changes still require installing a new CRX. If GitHub is unreachable, **Version Available** shows `unknown` and the bundled scripts are used.
 
 ### What to fill in
 
@@ -110,7 +110,7 @@ These settings build the `--select-video`, `--select-audio` and `--select-subtit
 - Server URL and token are configurable and are never hardcoded.
 - The key button can copy, send or do both; its label changes to `copy`, `send` or `copy+send`.
 - Stream selectors and `for=best` are exposed in the options page instead of being fixed in the generated command.
-- The popup shows `Now: <installed version>` with `Version Available: <live version>` underneath, plus **Reload** and **Update** buttons.
+- The popup shows `Active`, `Scripts` and `Version Available` versions, plus **Reload** and **Update** buttons.
 - Manifest headers stay intact, including the full `index.mpd?...` URL and the original `Origin`, `Referer` and `User-Agent` headers.
 - Manifests without keys produce an empty `keys: []` entry, so no-key streams still generate a usable command.
 - On YouTube video pages, the popup can copy or send a `yt-dlp` command using the YouTube defaults configured in the extension options.

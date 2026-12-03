@@ -41,6 +41,7 @@ const TR = value => (window.tr ? window.tr(value) : value);
 
 let activeJobId = null;
 let lastJobs = [];
+let activeTab = 'ndl';
 let editingJobId = null;
 const queueDrafts = {};
 const collapsedJobs = new Set();
@@ -518,7 +519,7 @@ function buildYoutubeQueueEditor(job) {
 function renderQueueList(jobs, kind, panel, listEl, countEl) {
   const waiting = jobs.filter(job => (job.kind || 'ndl') === kind && (job.status === 'queued' || job.status === 'needs_selection'));
   if (!panel || !listEl || !countEl) return;
-  panel.hidden = waiting.length === 0;
+  panel.hidden = activeTab !== kind || waiting.length === 0;
   countEl.textContent = waiting.length ? `(${waiting.length})` : '';
   listEl.innerHTML = '';
   for (const job of waiting) {
@@ -654,6 +655,7 @@ function showYoutubeError(message) {
 
 function switchTab(name) {
   const target = name === 'youtube' ? 'youtube' : 'ndl';
+  activeTab = target;
   tabButtons.forEach(button => {
     const active = button.dataset.tab === target;
     button.classList.toggle('active', active);
@@ -663,6 +665,7 @@ function switchTab(name) {
     if (panel) panel.hidden = key !== target;
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
+  renderQueue(lastJobs);
 }
 
 async function fillYoutubeTitle() {

@@ -1498,6 +1498,66 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertNotEqual(response.get_json()["id"], job.id)
         launch.assert_called_once()
 
+    def test_retry_endpoint_queues_when_capacity_is_full(self):
+        failed = app_module.Job(
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd"',
+            ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+        )
+        failed.status = "failed"
+        running = app_module.Job(
+            'N_m3u8DL-RE.exe "https://example.com/running.mpd"',
+            ["N_m3u8DL-RE", "https://example.com/running.mpd"],
+        )
+        running.status = "running"
+        self.addCleanup(failed.close_log)
+        self.addCleanup(running.close_log)
+        with (
+            mock.patch.object(
+                app_module, "_jobs", {failed.id: failed, running.id: running}
+            ),
+            mock.patch.object(app_module.Job, "launch") as launch,
+            mock.patch.object(app_module, "MAX_CONCURRENT", 1),
+            mock.patch.object(
+                app_module, "_queue_pump_active", {"ndl": False, "youtube": False}
+            ),
+        ):
+            response = app_module.app.test_client().post(
+                f"/api/jobs/{failed.id}/retry"
+            )
+            self.assertEqual(response.status_code, 201)
+            retried = app_module._jobs[response.get_json()["id"]]
+            self.assertEqual(retried.status, "queued")
+            launch.assert_not_called()
+            running.status = "done"
+            started, remaining = app_module.pump_queue_once()
+        self.assertEqual(started, 1)
+        self.assertEqual(remaining, 0)
+        self.assertEqual(retried.status, "running")
+        launch.assert_called_once()
+
+    def test_start_queue_launches_needs_selection_job(self):
+        job = app_module.Job(
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd"',
+            ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+            probe_streams=True,
+        )
+        job.status = "needs_selection"
+        job.phase = "needsSelection"
+        job.needs_stream_selection = True
+        self.addCleanup(job.close_log)
+        with (
+            mock.patch.object(app_module, "_jobs", {job.id: job}),
+            mock.patch.object(app_module.Job, "launch") as launch,
+            mock.patch.object(
+                app_module, "_queue_pump_active", {"ndl": False, "youtube": False}
+            ),
+        ):
+            response = app_module.app.test_client().post("/api/jobs/queue/start")
+        self.assertEqual(response.get_json()["started"], 1)
+        self.assertEqual(job.status, "running")
+        self.assertFalse(job.needs_stream_selection)
+        launch.assert_called_once()
+
     def test_retry_endpoint_restarts_archived_failed_job(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
         job = app_module.Job(command, ["N_m3u8DL-RE", "https://example.com/index.mpd"])
@@ -1511,6 +1571,7 @@ class JobStreamEditTests(unittest.TestCase):
         with (
             mock.patch.object(app_module, "read_archived_info", return_value=info),
             mock.patch.object(app_module, "enqueue_job") as enqueue,
+            mock.patch.object(app_module, "activate_queue") as activate,
             mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
         ):
             enqueue.return_value.info.return_value = {"id": "new"}
@@ -1521,6 +1582,8 @@ class JobStreamEditTests(unittest.TestCase):
         argv = enqueue.call_args.args[1]
         self.assertEqual(argv[argv.index("--save-name") + 1], "The Odyssey (2026)")
         self.assertEqual(enqueue.call_args.kwargs["title_override"], "The Odyssey (2026)")
+        self.assertTrue(enqueue.call_args.kwargs["queue"])
+        activate.assert_called_once()
 
     def test_retry_endpoint_rejects_running_job(self):
         job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
@@ -1688,6 +1751,38 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("package changes still require installing a new CRX", readme)
         self.assertIn("**Version Available** shows `unknown`", readme)
 
+    def test_extension_live_options_ui_bridge(self):
+        root = Path(app_module.__file__).resolve().parent
+        manifest = json.loads(
+            root.joinpath("extension/src/manifest.json").read_text(encoding="utf-8")
+        )
+        shell = root.joinpath("extension/src/ui/options-shell.js").read_text(encoding="utf-8")
+        bridge = root.joinpath("extension/src/ui/options-live.js").read_text(encoding="utf-8")
+        background = root.joinpath("extension/src/library/background/live-ui.js").read_text(encoding="utf-8")
+        readme = root.joinpath("README.md").read_text(encoding="utf-8")
+        self.assertEqual(manifest["options_ui"]["page"], "ui/options-shell.html")
+        self.assertIn("ui/options-live.html", manifest["sandbox"]["pages"])
+        self.assertEqual(
+            manifest["background"]["service_worker"], "library/background/live.js"
+        )
+        self.assertIn("LIVE_OPTIONS_GET", shell)
+        self.assertIn("LIVE_OPTIONS_FETCH", shell)
+        self.assertIn("LIVE_OPTIONS_PERMISSIONS", shell)
+        self.assertIn("LIVE_OPTIONS_GET", bridge)
+        self.assertIn("LIVE_OPTIONS_PERMISSIONS", bridge)
+        self.assertIn("window.fetch = fetchProxy", bridge)
+        self.assertIn("ui/options.html", background)
+        self.assertIn("ui/options.css", background)
+        self.assertIn("ui/options.js", background)
+        self.assertIn("wp2LiveUi", background)
+        self.assertIn("Options page", readme)
+
+    def test_queue_panels_follow_active_tab(self):
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        self.assertIn("let activeTab = 'ndl';", js)
+        self.assertIn("activeTab = target;", js)
+        self.assertIn("panel.hidden = activeTab !== kind", js)
+
     def test_youtube_queue_editor_and_subtitle_langs_present(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         html = app_module.app.test_client().get("/").get_data(as_text=True)
@@ -1703,7 +1798,9 @@ class StaticAssetTests(unittest.TestCase):
         youtube = root.joinpath("extension/src/ui/youtube.js").read_text(encoding="utf-8")
         self.assertIn('youtube_quality: "1080"', options)
         self.assertIn('youtube_button_action: "copy_send"', options)
-        self.assertIn('id="youtube-summary"', popup)
+        self.assertIn('id="youtube-urls"', popup)
+        self.assertNotIn('id="youtube-summary"', popup)
+        self.assertNotIn('id="youtube-url"', popup)
         self.assertNotIn('id="youtube-quality"', popup)
         self.assertIn("cfg.youtube_subtitle_langs", youtube)
         self.assertIn("data.subtitle_langs", youtube)
@@ -1791,6 +1888,19 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("ln -sf /usr/local/bin/ffmpeg /usr/bin/ffmpeg", dockerfile)
         self.assertIn("/usr/bin/ffmpeg -version", dockerfile)
         self.assertNotIn("unzip ffmpeg libstdc++6", dockerfile)
+
+    def test_file_list_includes_mp4_and_audio_outputs(self):
+        with tempfile.TemporaryDirectory(dir=app_module.DOWNLOAD_DIR) as directory:
+            root = Path(directory)
+            for name in ("movie.mp4", "clip.mkv", "track.m4a"):
+                (root / name).write_bytes(b"x")
+            (root / "notes.txt").write_text("x", encoding="utf-8")
+            (root / ".hidden.mp4").write_bytes(b"x")
+            with mock.patch.object(app_module, "DOWNLOAD_DIR", root):
+                response = app_module.app.test_client().get("/api/files")
+        self.assertEqual(response.status_code, 200)
+        names = {item["name"] for item in response.get_json()}
+        self.assertEqual(names, {"movie.mp4", "clip.mkv", "track.m4a"})
 
 
 class DolbyVisionAvoidanceTests(unittest.TestCase):

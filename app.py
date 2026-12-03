@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2396,7 +2396,7 @@ def queued_count(kind):
     return sum(
         1
         for item in _jobs.values()
-        if job_kind(item) == kind and item.status == "queued"
+        if job_kind(item) == kind and item.status in ("queued", "needs_selection")
     )
 
 
@@ -2716,7 +2716,8 @@ def pump_queue_once(kind="ndl"):
                 for job in _jobs.values():
                     if capacity <= 0:
                         break
-                    if job_kind(job) == kind and job.status == "queued":
+                    if job_kind(job) == kind and job.status in ("queued", "needs_selection"):
+                        job.needs_stream_selection = False
                         job.status = "running"
                         job.phase = "initialiseren"
                         capacity -= 1
@@ -2729,11 +2730,15 @@ def pump_queue_once(kind="ndl"):
     return len(to_start), remaining
 
 
-def start_queue_for(kind):
+def activate_queue(kind):
     kind = kind if kind in _queue_pump_active else "ndl"
     with _queue_pump_lock:
         _queue_pump_active[kind] = True
-    started, remaining = pump_queue_once(kind)
+    return pump_queue_once(kind)
+
+
+def start_queue_for(kind):
+    started, remaining = activate_queue(kind)
     return jsonify({"started": started, "remaining": remaining})
 
 
@@ -2818,12 +2823,13 @@ def retry_job(job_id):
                     "subtitle_langs", DEFAULT_YOUTUBE_SUBTITLE_LANGS
                 ),
                 container=youtube.get("container", "mkv"),
-                queue=False,
+                queue=True,
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         if retried is None:
             return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        activate_queue(job_kind(retried))
         return jsonify(retried.info()), 201
     try:
         argv = parse_command(job.command, title_override=job.title_override)
@@ -2832,11 +2838,13 @@ def retry_job(job_id):
     retried = enqueue_job(
         job.command,
         argv,
-        queue=False,
+        queue=True,
         title_override=job.title_override,
+        probe_now=False,
     )
     if retried is None:
         return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+    activate_queue(job_kind(retried))
     return jsonify(retried.info()), 201
 
 
@@ -2854,7 +2862,7 @@ def list_files():
     for root, dirs, filenames in os.walk(DOWNLOAD_DIR):
         dirs[:] = [d for d in dirs if d not in HIDDEN_DIRS and not d.startswith(".")]
         for filename in filenames:
-            if filename.startswith(".") or Path(filename).suffix.lower() != ".mkv":
+            if filename.startswith(".") or Path(filename).suffix.lower() not in YOUTUBE_MEDIA_SUFFIXES:
                 continue
             path = Path(root) / filename
             try:
