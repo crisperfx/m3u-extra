@@ -49,7 +49,7 @@
                 </div>
             </div>
             <div class="opt-row">
-                <a href="#" id="openOptions" class="minilabel inline set-label" title="Server, token en knopactie">Opties</a>
+                <a href="#" id="openOptions" class="minilabel inline set-label" title="Server, token, YouTube en knopacties">Opties</a>
             </div>
             <div class="opt-row toggle-row">
                 <span class="minilabel inline set-label">Proxy mode</span>
@@ -168,40 +168,7 @@
                 <span class="minilabel">Video URL</span>
                 <input type="text" class="text-box" id="youtube-url" readonly>
             </label>
-            <label class="field-col">
-                <span class="minilabel">Title</span>
-                <input type="text" class="text-box" id="youtube-title" maxlength="120" autocomplete="off">
-            </label>
-            <div class="field-split">
-                <label class="field-col">
-                    <span class="minilabel">Quality</span>
-                    <select id="youtube-quality">
-                        <option value="best">Best</option>
-                        <option value="2160">2160p</option>
-                        <option value="1440">1440p</option>
-                        <option value="1080" selected>1080p</option>
-                        <option value="720">720p</option>
-                        <option value="480">480p</option>
-                        <option value="360">360p</option>
-                        <option value="audio">Audio only</option>
-                    </select>
-                </label>
-                <label class="field-col">
-                    <span class="minilabel">Subtitles</span>
-                    <select id="youtube-subtitles">
-                        <option value="none" selected>None</option>
-                        <option value="embed">Embed NL/EN</option>
-                        <option value="all">Embed all</option>
-                    </select>
-                </label>
-            </div>
-            <div class="opt-row toggle-row">
-                <span class="minilabel inline">All audio tracks</span>
-                <label class="switch">
-                    <input type="checkbox" id="youtube-all-audio">
-                    <span class="slider"></span>
-                </label>
-            </div>
+            <div class="youtube-summary" id="youtube-summary"></div>
             <div class="opt-row">
                 <button type="button" id="youtube-action" class="kv-copy">copy+send</button>
             </div>

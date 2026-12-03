@@ -2,29 +2,37 @@
   const DEFAULTS = {
     server_url: "",
     ext_token: "",
-    button_action: "copy_send"
+    button_action: "copy_send",
+    youtube_quality: "1080",
+    youtube_audio: "best",
+    youtube_subtitles: "none",
+    youtube_subtitle_langs: "nl.*,en.*",
+    youtube_container: "mkv",
+    youtube_button_action: "copy_send"
   };
+  const KEYS = Object.keys(DEFAULTS);
   const YOUTUBE_PATTERN = /^https?:\/\/(?:(?:www|m|music)\.)?youtube\.com\/(?:watch\?|shorts\/|live\/|embed\/)|^https?:\/\/(?:www\.)?youtube-nocookie\.com\/embed\/|^https?:\/\/youtu\.be\//i;
   const section = document.getElementById("youtube-section");
   const urlEl = document.getElementById("youtube-url");
-  const titleEl = document.getElementById("youtube-title");
-  const qualityEl = document.getElementById("youtube-quality");
-  const subtitlesEl = document.getElementById("youtube-subtitles");
-  const allAudioEl = document.getElementById("youtube-all-audio");
+  const summaryEl = document.getElementById("youtube-summary");
   const actionEl = document.getElementById("youtube-action");
   const statusEl = document.getElementById("youtube-status");
+  let currentTitle = "";
 
   function config() {
     return new Promise((resolve) => {
       try {
-        chrome.storage.sync.get(
-          ["server_url", "ext_token", "button_action"],
-          (values) => resolve({
-            server_url: String(values.server_url || "").replace(/\/+$/, ""),
-            ext_token: values.ext_token || "",
-            button_action: values.button_action || DEFAULTS.button_action
-          })
-        );
+        chrome.storage.sync.get(KEYS, (values) => resolve({
+          server_url: String(values.server_url || "").replace(/\/+$/, ""),
+          ext_token: values.ext_token || "",
+          button_action: values.button_action || DEFAULTS.button_action,
+          youtube_quality: values.youtube_quality || DEFAULTS.youtube_quality,
+          youtube_audio: values.youtube_audio || DEFAULTS.youtube_audio,
+          youtube_subtitles: values.youtube_subtitles || DEFAULTS.youtube_subtitles,
+          youtube_subtitle_langs: values.youtube_subtitle_langs || DEFAULTS.youtube_subtitle_langs,
+          youtube_container: values.youtube_container || DEFAULTS.youtube_container,
+          youtube_button_action: values.youtube_button_action || values.button_action || DEFAULTS.youtube_button_action
+        }));
       } catch (error) {
         resolve({ ...DEFAULTS });
       }
@@ -60,14 +68,27 @@
     return "bestvideo[height<=" + quality + "]+bestaudio/best[height<=" + quality + "]/best";
   }
 
-  function payload() {
+  function qualityLabel(quality) {
+    if (quality === "audio") return "Audio only";
+    if (quality === "best") return "Best";
+    return quality + "p";
+  }
+
+  function subtitleLabel(cfg) {
+    if (cfg.youtube_subtitles === "embed") return "Embed " + cfg.youtube_subtitle_langs;
+    if (cfg.youtube_subtitles === "all") return "Embed all languages";
+    return "None";
+  }
+
+  function payload(cfg) {
     return {
       url: urlEl.value.trim(),
-      title: cleanTitle(titleEl.value),
-      quality: qualityEl.value,
-      audio: allAudioEl.checked ? "all" : "best",
-      subtitles: subtitlesEl.value,
-      container: "mkv"
+      title: cleanTitle(currentTitle),
+      quality: cfg.youtube_quality,
+      audio: cfg.youtube_audio,
+      subtitles: cfg.youtube_subtitles,
+      subtitle_langs: cfg.youtube_subtitle_langs,
+      container: cfg.youtube_container
     };
   }
 
@@ -84,7 +105,7 @@
     ];
     if (data.audio === "all") args.push("--audio-multistreams");
     if (data.subtitles === "embed") {
-      args.push("--write-subs", "--write-auto-subs", "--sub-langs", "nl.*,en.*", "--embed-subs");
+      args.push("--write-subs", "--write-auto-subs", "--sub-langs", data.subtitle_langs, "--embed-subs");
     } else if (data.subtitles === "all") {
       args.push("--write-subs", "--write-auto-subs", "--all-subs", "--embed-subs");
     }
@@ -92,6 +113,37 @@
     args.push("--output", quote(outputBase + ".%(ext)s"));
     args.push(quote(data.url));
     return args.join(" ");
+  }
+
+  function summaryRow(container, name, value) {
+    const row = document.createElement("div");
+    row.className = "youtube-summary-row";
+    const labelEl = document.createElement("span");
+    labelEl.className = "youtube-summary-label";
+    labelEl.textContent = name;
+    const valueEl = document.createElement("span");
+    valueEl.className = "youtube-summary-value";
+    valueEl.textContent = value;
+    row.append(labelEl, valueEl);
+    container.append(row);
+  }
+
+  function renderSummary(cfg) {
+    if (!summaryEl) return;
+    summaryEl.replaceChildren();
+    if (!urlEl.value.trim()) {
+      const empty = document.createElement("span");
+      empty.className = "youtube-summary-empty";
+      empty.textContent = "Open a YouTube video to prepare a download.";
+      summaryEl.append(empty);
+    } else {
+      summaryRow(summaryEl, "Title", cleanTitle(currentTitle) || "Detected by server");
+      summaryRow(summaryEl, "Quality", qualityLabel(cfg.youtube_quality));
+      summaryRow(summaryEl, "Subtitles", subtitleLabel(cfg));
+      summaryRow(summaryEl, "Audio", cfg.youtube_audio === "all" ? "All tracks" : "Best track");
+      summaryRow(summaryEl, "Container", String(cfg.youtube_container || "mkv").toUpperCase());
+    }
+    actionEl.textContent = label(cfg.youtube_button_action);
   }
 
   async function copyText(text) {
@@ -122,17 +174,18 @@
 
   async function runAction() {
     const cfg = await config();
-    const data = payload();
+    const action = cfg.youtube_button_action;
+    const data = payload(cfg);
     if (!data.url) {
       setStatus("no YouTube video", true);
       return;
     }
     const parts = [];
     const text = command(data);
-    if (cfg.button_action === "copy_only" || cfg.button_action === "copy_send") {
+    if (action === "copy_only" || action === "copy_send") {
       parts.push((await copyText(text)) ? "copied" : "copy failed");
     }
-    if (cfg.button_action === "send_only" || cfg.button_action === "copy_send") {
+    if (action === "send_only" || action === "copy_send") {
       if (!cfg.server_url) {
         parts.push("server not configured");
       } else {
@@ -158,16 +211,14 @@
     actionEl.classList.add("copied");
     actionEl.disabled = true;
     setTimeout(() => {
-      actionEl.textContent = label(cfg.button_action);
+      actionEl.textContent = label(action);
       actionEl.classList.remove("copied");
       actionEl.disabled = false;
     }, 3000);
   }
 
-  function refreshLabel() {
-    config().then((cfg) => {
-      actionEl.textContent = label(cfg.button_action);
-    });
+  function refresh() {
+    return config().then(renderSummary);
   }
 
   function loadForTab(tab) {
@@ -176,17 +227,17 @@
       return;
     }
     urlEl.value = tab.url;
-    titleEl.value = cleanTitle(tab.title || "");
+    currentTitle = cleanTitle(tab.title || "");
     section.hidden = false;
     setStatus("", false);
-    refreshLabel();
+    refresh();
   }
 
   async function init() {
     if (!section || !actionEl) return;
     actionEl.addEventListener("click", runAction);
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "sync") refreshLabel();
+      if (area === "sync") refresh();
     });
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });

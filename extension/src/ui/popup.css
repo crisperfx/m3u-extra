@@ -232,6 +232,11 @@ h2 {
 
 .youtube-form { display: flex; flex-direction: column; gap: 6px; }
 .youtube-form .field-col { margin-top: 2px; }
+.youtube-summary { display: grid; gap: 4px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: rgba(6, 10, 20, .45); }
+.youtube-summary-row { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; }
+.youtube-summary-label { color: var(--text-mute); }
+.youtube-summary-value { text-align: right; word-break: break-word; }
+.youtube-summary-empty { color: var(--text-mute); font-size: 11px; }
 .youtube-form #youtube-action { width: 100%; }
 .youtube-form #youtube-status { min-height: 14px; margin: 0; color: var(--text-mute); }
 .youtube-form #youtube-status.error { color: var(--danger); }

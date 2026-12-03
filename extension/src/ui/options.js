@@ -2,6 +2,12 @@ const DEFAULTS = Object.freeze({
     server_url: "",
     ext_token: "",
     button_action: "copy_send",
+    youtube_quality: "1080",
+    youtube_audio: "best",
+    youtube_subtitles: "none",
+    youtube_subtitle_langs: "nl.*,en.*",
+    youtube_container: "mkv",
+    youtube_button_action: "copy_send",
     select_video: "res=^1280x:for=best",
     select_audio: "for=all",
     select_subtitle: "for=all"
@@ -218,6 +224,10 @@ function setSettings(values) {
     return new Promise((resolve) => chrome.storage.sync.set(values, resolve));
 }
 
+function updateYoutubeSubtitleLangs() {
+    byId("youtube_subtitle_langs_field").hidden = byId("youtube_subtitles").value !== "embed";
+}
+
 function buildControls() {
     const videoSelect = byId("select_video_preset");
     videoSelect.replaceChildren();
@@ -229,6 +239,7 @@ function buildControls() {
     });
     videoSelect.addEventListener("change", () => applyVideoPreset());
     byId("select_video").addEventListener("input", () => updateForModifier("select_video"));
+    byId("youtube_subtitles").addEventListener("change", updateYoutubeSubtitleLangs);
 
     LANG_KEYS.forEach((key) => {
         ["none", "all", "langs", "custom"].forEach((mode) => {
@@ -266,6 +277,13 @@ async function load() {
     byId("server_url").value = values.server_url || "";
     byId("ext_token").value = values.ext_token || "";
     byId("button_action").value = values.button_action || DEFAULTS.button_action;
+    byId("youtube_quality").value = values.youtube_quality || DEFAULTS.youtube_quality;
+    byId("youtube_audio").value = values.youtube_audio || DEFAULTS.youtube_audio;
+    byId("youtube_subtitles").value = values.youtube_subtitles || DEFAULTS.youtube_subtitles;
+    byId("youtube_subtitle_langs").value = values.youtube_subtitle_langs || DEFAULTS.youtube_subtitle_langs;
+    byId("youtube_container").value = values.youtube_container || DEFAULTS.youtube_container;
+    byId("youtube_button_action").value = values.youtube_button_action || DEFAULTS.youtube_button_action;
+    updateYoutubeSubtitleLangs();
     setSelection("select_video", values.select_video !== undefined ? values.select_video : DEFAULTS.select_video);
     setSelection("select_audio", values.select_audio !== undefined ? values.select_audio : DEFAULTS.select_audio);
     setSelection("select_subtitle", values.select_subtitle !== undefined ? values.select_subtitle : DEFAULTS.select_subtitle);
@@ -274,10 +292,20 @@ async function load() {
 
 function readForm() {
     const button_action = byId("button_action").value;
+    const youtube_button_action = byId("youtube_button_action").value;
     return {
-        server_url: normalizeServer(byId("server_url").value, button_action !== "copy_only"),
+        server_url: normalizeServer(
+            byId("server_url").value,
+            button_action !== "copy_only" || youtube_button_action !== "copy_only"
+        ),
         ext_token: byId("ext_token").value.trim(),
         button_action,
+        youtube_quality: byId("youtube_quality").value,
+        youtube_audio: byId("youtube_audio").value,
+        youtube_subtitles: byId("youtube_subtitles").value,
+        youtube_subtitle_langs: byId("youtube_subtitle_langs").value.trim() || DEFAULTS.youtube_subtitle_langs,
+        youtube_container: byId("youtube_container").value,
+        youtube_button_action,
         select_video: composeSelection("select_video"),
         select_audio: composeSelection("select_audio"),
         select_subtitle: composeSelection("select_subtitle")
@@ -321,6 +349,13 @@ function reset() {
     byId("server_url").value = "";
     byId("ext_token").value = "";
     byId("button_action").value = DEFAULTS.button_action;
+    byId("youtube_quality").value = DEFAULTS.youtube_quality;
+    byId("youtube_audio").value = DEFAULTS.youtube_audio;
+    byId("youtube_subtitles").value = DEFAULTS.youtube_subtitles;
+    byId("youtube_subtitle_langs").value = DEFAULTS.youtube_subtitle_langs;
+    byId("youtube_container").value = DEFAULTS.youtube_container;
+    byId("youtube_button_action").value = DEFAULTS.youtube_button_action;
+    updateYoutubeSubtitleLangs();
     setSelection("select_video", DEFAULTS.select_video);
     setSelection("select_audio", DEFAULTS.select_audio);
     setSelection("select_subtitle", DEFAULTS.select_subtitle);

@@ -102,9 +102,13 @@
           <span data-i18n="youtube.subtitles">Ondertiteling</span>
           <select id="youtube-subtitles" class="text-box">
             <option value="none" selected data-i18n="youtube.subtitlesNone">Geen</option>
-            <option value="embed" data-i18n="youtube.subtitlesEmbed">Insluiten (NL/EN)</option>
+            <option value="embed" data-i18n="youtube.subtitlesEmbed">Insluiten (talen)</option>
             <option value="all" data-i18n="youtube.subtitlesAll">Alle talen insluiten</option>
           </select>
+        </label>
+        <label class="youtube-field" id="youtube-subtitle-langs-field" hidden>
+          <span data-i18n="youtube.subtitleLangs">Talen</span>
+          <input id="youtube-subtitle-langs" class="text-box" type="text" value="nl.*,en.*" spellcheck="false" autocomplete="off">
         </label>
       </div>
       <div class="toolbar">

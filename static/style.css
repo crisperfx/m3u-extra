@@ -150,14 +150,16 @@ body {
 .queue-editor-title { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
 .queue-fields { display: grid; gap: 8px; }
 .queue-field { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
-.queue-field input {
+.queue-field input,
+.queue-field select {
   width: 100%; box-sizing: border-box; color: var(--text);
   background: rgba(6, 10, 20, .75); border: 1px solid var(--line);
   border-radius: 8px; padding: 7px 9px;
   font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
   outline: none;
 }
-.queue-field input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(124, 140, 255, .16); }
+.queue-field input:focus,
+.queue-field select:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(124, 140, 255, .16); }
 .queue-actions { display: flex; gap: 8px; margin-top: 10px; }
 .edit-hint { color: var(--muted); font-size: 11px; margin-bottom: 8px; }
 .track-quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }

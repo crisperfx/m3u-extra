@@ -37,6 +37,58 @@
     </section>
 
     <section class="section">
+        <h2>YouTube</h2>
+        <label class="field">
+            <span>Standaard resolutie</span>
+            <select id="youtube_quality">
+                <option value="best">Beste</option>
+                <option value="2160">2160p</option>
+                <option value="1440">1440p</option>
+                <option value="1080" selected>1080p</option>
+                <option value="720">720p</option>
+                <option value="480">480p</option>
+                <option value="360">360p</option>
+                <option value="audio">Alleen audio</option>
+            </select>
+        </label>
+        <label class="field">
+            <span>Ondertiteling</span>
+            <select id="youtube_subtitles">
+                <option value="none" selected>Geen</option>
+                <option value="embed">Insluiten (talen)</option>
+                <option value="all">Alle talen insluiten</option>
+            </select>
+        </label>
+        <label class="field" id="youtube_subtitle_langs_field" hidden>
+            <span>Ondertiteltalen</span>
+            <input type="text" id="youtube_subtitle_langs" value="nl.*,en.*" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="field">
+            <span>Audio</span>
+            <select id="youtube_audio">
+                <option value="best" selected>Beste audiotrack</option>
+                <option value="all">Alle audiotracks</option>
+            </select>
+        </label>
+        <label class="field">
+            <span>Container</span>
+            <select id="youtube_container">
+                <option value="mkv" selected>MKV</option>
+                <option value="mp4">MP4</option>
+            </select>
+        </label>
+        <label class="field">
+            <span>Knopactie YouTube</span>
+            <select id="youtube_button_action">
+                <option value="copy_only">Alleen kopiëren</option>
+                <option value="send_only">Alleen verzenden</option>
+                <option value="copy_send">Kopiëren + verzenden</option>
+            </select>
+        </label>
+        <p class="hint">De popup gebruikt deze standaardwaarden. Pas ze per taak aan in de YouTube-wachtrij van de app.</p>
+    </section>
+
+    <section class="section">
         <h2>Streamselectie</h2>
         <label class="field">
             <span>Video (<code>-sv</code>)</span>

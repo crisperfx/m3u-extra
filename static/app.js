@@ -29,6 +29,8 @@ const youtubeQualityEl = document.getElementById('youtube-quality');
 const youtubeContainerEl = document.getElementById('youtube-container');
 const youtubeAudioEl = document.getElementById('youtube-audio');
 const youtubeSubtitlesEl = document.getElementById('youtube-subtitles');
+const youtubeSubtitleLangsEl = document.getElementById('youtube-subtitle-langs');
+const youtubeSubtitleLangsField = document.getElementById('youtube-subtitle-langs-field');
 const youtubeStartBtn = document.getElementById('youtube-start');
 const youtubeQueueBtn = document.getElementById('youtube-queueJob');
 const youtubeErrorEl = document.getElementById('youtube-error');
@@ -395,6 +397,124 @@ function buildQueueEditor(job) {
   return wrap;
 }
 
+function buildYoutubeQueueEditor(job) {
+  const wrap = document.createElement('div');
+  wrap.className = 'queue-editor';
+  const heading = document.createElement('div');
+  heading.className = 'queue-editor-title';
+  heading.textContent = T('youtube.editOptions');
+  const hint = document.createElement('div');
+  hint.className = 'edit-hint';
+  hint.textContent = T('youtube.queueEditHint');
+  wrap.append(heading, hint);
+
+  const options = job.youtube || {};
+  const draft = {
+    title: job.title || '',
+    quality: options.quality || 'best',
+    audio: options.audio || 'best',
+    subtitles: options.subtitles || 'none',
+    subtitle_langs: options.subtitle_langs || 'nl.*,en.*',
+    container: options.container || 'mkv'
+  };
+  const fields = document.createElement('div');
+  fields.className = 'queue-fields';
+
+  function field(labelKey) {
+    const label = document.createElement('label');
+    label.className = 'queue-field';
+    const text = document.createElement('span');
+    text.textContent = T(labelKey);
+    label.append(text);
+    fields.append(label);
+    return label;
+  }
+
+  function addInput(labelKey, key) {
+    const label = field(labelKey);
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = draft[key];
+    input.oninput = () => { draft[key] = input.value; };
+    label.append(input);
+    return input;
+  }
+
+  function addSelect(labelKey, key, entries) {
+    const label = field(labelKey);
+    const select = document.createElement('select');
+    for (const [value, text] of entries) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = text;
+      select.append(option);
+    }
+    select.value = draft[key];
+    select.onchange = () => { draft[key] = select.value; };
+    label.append(select);
+    return select;
+  }
+
+  addInput('youtube.title', 'title');
+  addSelect('youtube.quality', 'quality', [
+    ['best', T('youtube.best')],
+    ['2160', '2160p'],
+    ['1440', '1440p'],
+    ['1080', '1080p'],
+    ['720', '720p'],
+    ['480', '480p'],
+    ['360', '360p'],
+    ['audio', T('youtube.audioOnly')]
+  ]);
+  addSelect('youtube.audio', 'audio', [
+    ['best', T('youtube.audioBest')],
+    ['all', T('youtube.audioAll')]
+  ]);
+  const subtitleSelect = addSelect('youtube.subtitles', 'subtitles', [
+    ['none', T('youtube.subtitlesNone')],
+    ['embed', T('youtube.subtitlesEmbed')],
+    ['all', T('youtube.subtitlesAll')]
+  ]);
+  const langsInput = addInput('youtube.subtitleLangs', 'subtitle_langs');
+  const langsField = langsInput.closest('.queue-field');
+  const syncLangs = () => { langsField.hidden = draft.subtitles !== 'embed'; };
+  subtitleSelect.addEventListener('change', syncLangs);
+  syncLangs();
+  addSelect('youtube.container', 'container', [['mkv', 'MKV'], ['mp4', 'MP4']]);
+  wrap.append(fields);
+
+  const actions = document.createElement('div');
+  actions.className = 'queue-actions';
+  const saveBtn = document.createElement('button');
+  saveBtn.className = 'btn tiny primary';
+  saveBtn.textContent = T('action.save');
+  saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    try {
+      await api(`/api/jobs/${job.id}/youtube`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(draft)
+      });
+      editingJobId = null;
+      await refreshJobs();
+    } catch (e) {
+      showError(e.message);
+      saveBtn.disabled = false;
+    }
+  };
+  const cancelBtn = document.createElement('button');
+  cancelBtn.className = 'btn tiny subtle';
+  cancelBtn.textContent = T('action.cancel');
+  cancelBtn.onclick = () => {
+    editingJobId = null;
+    renderQueue(lastJobs);
+  };
+  actions.append(saveBtn, cancelBtn);
+  wrap.append(actions);
+  return wrap;
+}
+
 function renderQueueList(jobs, kind, panel, listEl, countEl) {
   const waiting = jobs.filter(job => (job.kind || 'ndl') === kind && (job.status === 'queued' || job.status === 'needs_selection'));
   if (!panel || !listEl || !countEl) return;
@@ -429,19 +549,19 @@ function renderQueueList(jobs, kind, panel, listEl, countEl) {
       }
     };
     row.append(title, phase);
-    if (kind === 'ndl') {
-      const editBtn = document.createElement('button');
-      editBtn.className = 'btn tiny subtle';
-      editBtn.textContent = T('action.editStreams');
-      editBtn.onclick = () => {
-        editingJobId = editingJobId === job.id ? null : job.id;
-        renderQueue(lastJobs);
-      };
-      row.append(editBtn);
-    }
+    const editBtn = document.createElement('button');
+    editBtn.className = 'btn tiny subtle';
+    editBtn.textContent = kind === 'youtube' ? T('youtube.editAction') : T('action.editStreams');
+    editBtn.onclick = () => {
+      editingJobId = editingJobId === job.id ? null : job.id;
+      renderQueue(lastJobs);
+    };
+    row.append(editBtn);
     row.append(removeBtn);
     li.append(row);
-    if (kind === 'ndl' && editingJobId === job.id) li.append(buildQueueEditor(job));
+    if (editingJobId === job.id) {
+      li.append(kind === 'youtube' ? buildYoutubeQueueEditor(job) : buildQueueEditor(job));
+    }
     listEl.append(li);
   }
 }
@@ -558,6 +678,12 @@ async function fillYoutubeTitle() {
   }
 }
 
+function syncYoutubeSubtitleLangs() {
+  if (youtubeSubtitleLangsField) {
+    youtubeSubtitleLangsField.hidden = youtubeSubtitlesEl.value !== 'embed';
+  }
+}
+
 async function submitYoutube(queue) {
   showYoutubeError('');
   const url = youtubeUrlEl.value.trim();
@@ -575,6 +701,7 @@ async function submitYoutube(queue) {
         container: youtubeContainerEl.value,
         audio: youtubeAudioEl.value,
         subtitles: youtubeSubtitlesEl.value,
+        subtitle_langs: youtubeSubtitleLangsEl.value.trim(),
         queue
       })
     });
@@ -595,6 +722,8 @@ tabButtons.forEach(button => {
 });
 youtubeStartBtn.onclick = () => submitYoutube(false);
 youtubeQueueBtn.onclick = () => submitYoutube(true);
+youtubeSubtitlesEl.addEventListener('change', syncYoutubeSubtitleLangs);
+syncYoutubeSubtitleLangs();
 youtubeUrlEl.addEventListener('blur', fillYoutubeTitle);
 youtubeUrlEl.addEventListener('change', fillYoutubeTitle);
 try {

@@ -772,12 +772,14 @@ class YouTubeTests(unittest.TestCase):
                     "url": "https://youtu.be/dQw4w9WgXcQ",
                     "title": "Test",
                     "quality": "720",
+                    "subtitle_langs": "nl.*,de.*",
                     "queue": True,
                 },
             )
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.get_json()["kind"], "youtube")
         self.assertEqual(enqueue.call_args.kwargs["quality"], "720")
+        self.assertEqual(enqueue.call_args.kwargs["subtitle_langs"], "nl.*,de.*")
         self.assertTrue(enqueue.call_args.kwargs["queue"])
 
     def test_extension_submit_youtube(self):
@@ -796,6 +798,7 @@ class YouTubeTests(unittest.TestCase):
                         "title": "Test Video",
                         "quality": "1080",
                         "subtitles": "all",
+                        "subtitle_langs": "nl.*,de.*",
                     },
                     "meta": {"title": "Ignored"},
                 },
@@ -807,6 +810,99 @@ class YouTubeTests(unittest.TestCase):
         )
         self.assertEqual(enqueue.call_args.kwargs["title"], "Test Video")
         self.assertEqual(enqueue.call_args.kwargs["subtitles"], "all")
+        self.assertEqual(enqueue.call_args.kwargs["subtitle_langs"], "nl.*,de.*")
+
+    def test_build_youtube_job_custom_subtitle_langs(self):
+        with mock.patch.object(app_module, "load_settings", return_value={}):
+            data = app_module.build_youtube_job(
+                "https://youtu.be/dQw4w9WgXcQ",
+                title="Test",
+                subtitles="embed",
+                subtitle_langs="nl.*,en.*,de.*",
+            )
+        self.assertEqual(
+            data["argv"][data["argv"].index("--sub-langs") + 1],
+            "nl.*,en.*,de.*",
+        )
+        self.assertEqual(data["options"]["subtitle_langs"], "nl.*,en.*,de.*")
+
+    def test_normalize_youtube_subtitle_langs(self):
+        self.assertEqual(
+            app_module.normalize_youtube_subtitle_langs(" nl.* , en.* "),
+            "nl.*,en.*",
+        )
+        self.assertEqual(
+            app_module.normalize_youtube_subtitle_langs(""),
+            app_module.DEFAULT_YOUTUBE_SUBTITLE_LANGS,
+        )
+        with self.assertRaises(ValueError):
+            app_module.normalize_youtube_subtitle_langs("nl.*;rm -rf")
+
+    def test_youtube_job_update_options_only_when_queued(self):
+        with tempfile.TemporaryDirectory() as directory:
+            job = app_module.YoutubeJob(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                ["yt-dlp"],
+                "Test Video",
+                {"quality": "1080", "subtitles": "none"},
+                Path(directory),
+                "Test Video",
+                None,
+            )
+            job.status = "queued"
+            with mock.patch.object(app_module, "load_settings", return_value={}):
+                info = job.update_options(
+                    quality="720",
+                    subtitles="embed",
+                    subtitle_langs="nl.*,de.*",
+                )
+            self.assertEqual(info["youtube"]["quality"], "720")
+            self.assertEqual(info["youtube"]["subtitle_langs"], "nl.*,de.*")
+            self.assertEqual(
+                job.argv[job.argv.index("--sub-langs") + 1], "nl.*,de.*"
+            )
+            job.status = "running"
+            with (
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                self.assertRaises(RuntimeError),
+            ):
+                job.update_options(quality="480")
+
+    def test_update_youtube_job_endpoint(self):
+        job = app_module.YoutubeJob(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ["yt-dlp"],
+            "Test Video",
+            {"quality": "1080", "subtitles": "none"},
+            app_module.DOWNLOAD_DIR,
+            "Test Video",
+            None,
+        )
+        job.status = "queued"
+        with (
+            mock.patch.object(app_module, "_jobs", {job.id: job}),
+            mock.patch.object(app_module, "load_settings", return_value={}),
+        ):
+            response = app_module.app.test_client().post(
+                f"/api/jobs/{job.id}/youtube",
+                json={
+                    "quality": "720",
+                    "audio": "all",
+                    "subtitles": "embed",
+                    "subtitle_langs": "nl.*,en.*,de.*",
+                    "container": "mp4",
+                },
+            )
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["youtube"]["quality"], "720")
+        self.assertEqual(data["youtube"]["subtitle_langs"], "nl.*,en.*,de.*")
+        job.status = "running"
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().post(
+                f"/api/jobs/{job.id}/youtube", json={"quality": "480"}
+            )
+        self.assertEqual(response.status_code, 409)
 
     def test_edit_streams_rejects_youtube_job(self):
         job = app_module.YoutubeJob(
@@ -1591,6 +1687,26 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("effective script version as **Scripts**", readme)
         self.assertIn("package changes still require installing a new CRX", readme)
         self.assertIn("**Version Available** shows `unknown`", readme)
+
+    def test_youtube_queue_editor_and_subtitle_langs_present(self):
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        self.assertIn("buildYoutubeQueueEditor", js)
+        self.assertIn("/api/jobs/${job.id}/youtube", js)
+        self.assertIn("subtitle_langs", js)
+        self.assertIn('id="youtube-subtitle-langs"', html)
+
+    def test_extension_youtube_defaults_present(self):
+        root = Path(app_module.__file__).resolve().parent
+        options = root.joinpath("extension/src/ui/options.js").read_text(encoding="utf-8")
+        popup = root.joinpath("extension/src/ui/popup.html").read_text(encoding="utf-8")
+        youtube = root.joinpath("extension/src/ui/youtube.js").read_text(encoding="utf-8")
+        self.assertIn('youtube_quality: "1080"', options)
+        self.assertIn('youtube_button_action: "copy_send"', options)
+        self.assertIn('id="youtube-summary"', popup)
+        self.assertNotIn('id="youtube-quality"', popup)
+        self.assertIn("cfg.youtube_subtitle_langs", youtube)
+        self.assertIn("data.subtitle_langs", youtube)
 
     def test_probe_queue_ui_present(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")

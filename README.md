@@ -43,7 +43,7 @@ Files are stored in the folder you mount at `/downloads`.
 8. Use **Queue** to add a job without starting it. Queued jobs appear in both the queue list and the task list; **Start queue** fills the available slots up to `MAX_CONCURRENT` and keeps starting the next queued job whenever a slot frees, until the queue is empty. N_m3u8DL-RE and YouTube have separate queues and separate concurrency slots.
 9. In **Options**, turn off **Start downloads immediately** to pause new submissions globally. They are queued instead of starting; **Start queue** remains the manual override.
 10. The Docker image bundles FFmpeg 9 and MKVToolNix. Dolby Vision (`dvh1`) downloads are muxed to MKV with `mkvmerge` instead of FFmpeg, which preserves the Dolby Vision metadata and the correct colours. Profile 5 still needs a Dolby Vision-capable player; VLC and Plex cannot apply that colour space. When the manifest also offers a normal `avc1`/`hvc1` video stream, the app drops the `dvh1` stream automatically so those players get correct colours without re-encoding. Turn this off in **Options** if you want to keep Dolby Vision for a supported TV or player.
-11. Open the **YouTube** tab to download a single YouTube video with `yt-dlp`. Paste a video URL, optionally adjust the title, quality, subtitles and audio tracks, then use **Start** or **Queue**. The image includes Deno and curl-cffi for yt-dlp's JavaScript runtime and impersonation support; if YouTube still rate-limits subtitles, place a Netscape-format `cookies.txt` at `/settings/youtube-cookies.txt`. Subtitle failures are ignored when the video or audio download itself succeeds, and downloaded subtitle sidecars are removed after they are embedded.
+11. Open the **YouTube** tab to download a single YouTube video with `yt-dlp`. Paste a video URL, optionally adjust the title, quality, subtitle languages, subtitles and audio tracks, then use **Start** or **Queue**. Queued YouTube jobs can still be edited from the YouTube queue until they start. The image includes Deno and curl-cffi for yt-dlp's JavaScript runtime and impersonation support; if YouTube still rate-limits subtitles, place a Netscape-format `cookies.txt` at `/settings/youtube-cookies.txt`. Subtitle failures are ignored when the video or audio download itself succeeds, and downloaded subtitle sidecars are removed after they are embedded.
 
 Active jobs live in the container memory. Finished jobs and their filtered logs are saved under `/downloads/.logs`, so a log can be reopened after the download finishes and even after a container restart. Settings live in `/settings/settings.json`, outside the downloads mount. **Clear history** deletes the saved logs but never the settings. Files remain on disk as long as the `/downloads` mount is correct.
 
@@ -70,8 +70,8 @@ For the browser extension, set the server URL to the address you use to open the
 
 The modified extension is included in `extension/`:
 
-- `CrisperfxStreamStudio-1.3.0.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `CrisperfxStreamStudio-1.3.0.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.1.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.1.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
 The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 
@@ -92,7 +92,7 @@ Click **Opslaan** after changing anything. Chrome asks for host permission for t
 
 ### YouTube videos
 
-On a YouTube video page the popup shows a **YouTube** section. The video URL is filled in automatically and the title is taken from the page title, but you can change it before copying or sending. Choose a quality, optional subtitles (`NL`/`EN` or all available) and whether all audio tracks should be kept. The button copies a matching `yt-dlp` command and, depending on **Knopactie**, also sends the job to the YouTube queue. Use **Queue** in the web UI to start multiple videos later.
+On a YouTube video page the popup shows a **YouTube** section with the detected URL, title and the configured defaults. Set the YouTube quality, subtitle mode, subtitle languages, audio mode, container and button action once in **Opties**. The button copies a matching `yt-dlp` command and/or sends the job to the YouTube queue, depending on the YouTube button action. Use the YouTube queue in the web UI to edit waiting jobs or start multiple videos later.
 
 ### Stream selection options
 
@@ -113,7 +113,7 @@ These settings build the `--select-video`, `--select-audio` and `--select-subtit
 - The popup shows `Now: <installed version>` with `Version Available: <live version>` underneath, plus **Reload** and **Update** buttons.
 - Manifest headers stay intact, including the full `index.mpd?...` URL and the original `Origin`, `Referer` and `User-Agent` headers.
 - Manifests without keys produce an empty `keys: []` entry, so no-key streams still generate a usable command.
-- On YouTube video pages, the popup can copy or send a `yt-dlp` command with title, quality, subtitle and audio options.
+- On YouTube video pages, the popup can copy or send a `yt-dlp` command using the YouTube defaults configured in the extension options.
 
 ## Updates
 

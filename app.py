@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -87,6 +87,8 @@ YOUTUBE_QUALITIES = {"best", "2160", "1440", "1080", "720", "480", "360", "audio
 YOUTUBE_AUDIO_MODES = {"best", "all"}
 YOUTUBE_SUBTITLE_MODES = {"none", "embed", "all"}
 YOUTUBE_CONTAINERS = {"mkv", "mp4"}
+DEFAULT_YOUTUBE_SUBTITLE_LANGS = "nl.*,en.*"
+YOUTUBE_SUBTITLE_LANGS_PATTERN = re.compile(r"^[A-Za-z0-9_.*,\-]+$")
 YOUTUBE_PROGRESS_PATTERN = re.compile(r"\[download\]\s+(\d{1,3}(?:\.\d+)?)%")
 YOUTUBE_TITLE_SUFFIX_PATTERN = re.compile(r"\s*[-|]\s*YouTube(?:\s+Music)?\s*$", re.I)
 YOUTUBE_AUDIO_SUFFIXES = {
@@ -1610,6 +1612,15 @@ def youtube_video_id(url):
         return ""
 
 
+def normalize_youtube_subtitle_langs(value):
+    text = re.sub(r"\s+", "", str(value or ""))
+    if not text:
+        return DEFAULT_YOUTUBE_SUBTITLE_LANGS
+    if not YOUTUBE_SUBTITLE_LANGS_PATTERN.fullmatch(text):
+        raise ValueError("Ongeldige ondertiteltalen")
+    return text[:200]
+
+
 def youtube_oembed_title(url, timeout=8):
     endpoint = "https://www.youtube.com/oembed?" + urlencode(
         {"url": url, "format": "json"}
@@ -1649,7 +1660,7 @@ def youtube_format_selector(quality):
     )
 
 
-def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="none", container="mkv"):
+def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="none", subtitle_langs=DEFAULT_YOUTUBE_SUBTITLE_LANGS, container="mkv"):
     url = normalize_youtube_url(url)
     quality = str(quality or "best").strip().lower()
     audio = str(audio or "best").strip().lower()
@@ -1663,6 +1674,7 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
         raise ValueError("Ongeldige ondertitelkeuze")
     if container not in YOUTUBE_CONTAINERS:
         raise ValueError("Ongeldige container")
+    subtitle_langs = normalize_youtube_subtitle_langs(subtitle_langs)
     title = youtube_title(url, title)
     settings = load_settings()
     uploader = clean_tag(settings.get("uploader_tag"))
@@ -1702,7 +1714,7 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
             "--write-subs",
             "--write-auto-subs",
             "--sub-langs",
-            "nl.*,en.*",
+            subtitle_langs,
             "--embed-subs",
         ]
     elif subtitles == "all":
@@ -1723,6 +1735,7 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
         "quality": quality,
         "audio": audio,
         "subtitles": subtitles,
+        "subtitle_langs": subtitle_langs,
         "container": container,
     }
     return {
@@ -2091,6 +2104,30 @@ class YoutubeJob(Job):
         data["needs_stream_selection"] = False
         return data
 
+    def update_options(self, title=None, quality="best", audio="best", subtitles="none", subtitle_langs=DEFAULT_YOUTUBE_SUBTITLE_LANGS, container="mkv"):
+        data = build_youtube_job(
+            self.url,
+            title=title or self.title_override or self.title,
+            quality=quality,
+            audio=audio,
+            subtitles=subtitles,
+            subtitle_langs=subtitle_langs,
+            container=container,
+        )
+        with _jobs_lock:
+            if self.status != "queued":
+                raise RuntimeError("YouTube-opties zijn alleen aanpasbaar in de wachtrij")
+            self.argv = data["argv"]
+            self.command = shlex.join(data["argv"])
+            self.title = data["title"]
+            self.title_override = data["title"]
+            self.youtube = dict(data["options"])
+            self.save_dir = data["save_dir"]
+            self.save_name = data["save_name"]
+            self.folder_name = data["folder_name"]
+            self.needs_stream_selection = False
+        return self.info()
+
     def has_media_output(self):
         try:
             directory = Path(self.save_dir)
@@ -2399,6 +2436,7 @@ def enqueue_youtube_job(
     quality="best",
     audio="best",
     subtitles="none",
+    subtitle_langs=DEFAULT_YOUTUBE_SUBTITLE_LANGS,
     container="mkv",
     queue=None,
 ):
@@ -2408,6 +2446,7 @@ def enqueue_youtube_job(
         quality=quality,
         audio=audio,
         subtitles=subtitles,
+        subtitle_langs=subtitle_langs,
         container=container,
     )
     if queue is None:
@@ -2467,6 +2506,7 @@ def create_youtube_job():
             quality=data.get("quality", "best"),
             audio=data.get("audio", "best"),
             subtitles=data.get("subtitles", "none"),
+            subtitle_langs=data.get("subtitle_langs", DEFAULT_YOUTUBE_SUBTITLE_LANGS),
             container=data.get("container", "mkv"),
             queue=None if data.get("queue") is None else bool(data.get("queue")),
         )
@@ -2508,6 +2548,9 @@ def extension_submit():
                 quality=youtube.get("quality", "best"),
                 audio=youtube.get("audio", "best"),
                 subtitles=youtube.get("subtitles", "none"),
+                subtitle_langs=youtube.get(
+                    "subtitle_langs", DEFAULT_YOUTUBE_SUBTITLE_LANGS
+                ),
                 container=youtube.get("container", "mkv"),
                 queue=None
                 if data.get("queue") is None
@@ -2734,6 +2777,28 @@ def update_job_streams(job_id):
         return jsonify({"error": str(exc)}), 400
 
 
+@app.post("/api/jobs/<job_id>/youtube")
+def update_youtube_job(job_id):
+    job = get_live_job(job_id)
+    if job_kind(job) != "youtube":
+        return jsonify({"error": "Taak is geen YouTube-download"}), 400
+    data = request.get_json(silent=True) or {}
+    try:
+        info = job.update_options(
+            title=data.get("title"),
+            quality=data.get("quality", "best"),
+            audio=data.get("audio", "best"),
+            subtitles=data.get("subtitles", "none"),
+            subtitle_langs=data.get("subtitle_langs", DEFAULT_YOUTUBE_SUBTITLE_LANGS),
+            container=data.get("container", "mkv"),
+        )
+        return jsonify(info)
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
 @app.post("/api/jobs/<job_id>/retry")
 def retry_job(job_id):
     job = get_job(job_id)
@@ -2749,6 +2814,9 @@ def retry_job(job_id):
                 quality=youtube.get("quality", "best"),
                 audio=youtube.get("audio", "best"),
                 subtitles=youtube.get("subtitles", "none"),
+                subtitle_langs=youtube.get(
+                    "subtitle_langs", DEFAULT_YOUTUBE_SUBTITLE_LANGS
+                ),
                 container=youtube.get("container", "mkv"),
                 queue=False,
             )
