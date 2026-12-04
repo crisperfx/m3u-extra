@@ -70,8 +70,8 @@ For the browser extension, set the server URL to the address you use to open the
 
 The modified extension is included in `extension/`:
 
-- `CrisperfxStreamStudio-1.3.2.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `CrisperfxStreamStudio-1.3.2.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.3.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.3.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
 The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 

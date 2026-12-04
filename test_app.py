@@ -1694,6 +1694,10 @@ class StaticAssetTests(unittest.TestCase):
         self.assertRegex(html, rf"/static/style\.css\?v={version}-\d+")
         self.assertRegex(html, rf"/static/app\.js\?v={version}-\d+")
 
+    def test_index_shows_app_version(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        self.assertIn(f">v{app_module.APP_VERSION}<", html)
+
     def test_mobile_bottom_nav_css_present(self):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         self.assertIn("position: fixed", css)
