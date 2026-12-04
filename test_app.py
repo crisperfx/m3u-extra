@@ -1787,6 +1787,31 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("activeTab = target;", js)
         self.assertIn("panel.hidden = activeTab !== kind", js)
 
+    def test_task_lists_are_split_by_kind(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        for marker in (
+            'id="streamhubs-jobs"',
+            'id="streamhubs-job-count"',
+            'id="videohub-jobs"',
+            'id="videohub-job-count"',
+        ):
+            self.assertIn(marker, html)
+        self.assertIn("renderJobList(jobs, 'ndl', streamhubsJobsEl", js)
+        self.assertIn("renderJobList(jobs, 'youtube', videohubJobsEl", js)
+
+    def test_visible_app_uses_streamhubs_and_videohub_names(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        self.assertIn('data-i18n="tab.ndl">StreamHubs', html)
+        self.assertIn('data-i18n="tab.youtube">VideoHub', html)
+        self.assertIn("'tab.ndl': 'StreamHubs'", i18n)
+        self.assertIn("'tab.youtube': 'VideoHub'", i18n)
+        self.assertIn("'panel.ndlTasks': 'StreamHubs-taken'", i18n)
+        self.assertIn("'panel.youtubeTasks': 'VideoHub-taken'", i18n)
+        self.assertIn("`VideoHub · ${job.title || job.url}`", js)
+
     def test_youtube_queue_editor_and_subtitle_langs_present(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         html = app_module.app.test_client().get("/").get_data(as_text=True)

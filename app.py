@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.3"
+APP_VERSION = "1.3.4"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1580,16 +1580,16 @@ def parse_command(raw, title_override=None):
 def normalize_youtube_url(value):
     raw = str(value or "").strip()
     if not raw:
-        raise ValueError("Vul een YouTube-URL in")
+        raise ValueError("Vul een VideoHub-URL in")
     try:
         parsed = urlparse(raw)
     except ValueError as exc:
-        raise ValueError("Ongeldige YouTube-URL") from exc
+        raise ValueError("Ongeldige VideoHub-URL") from exc
     if parsed.scheme not in ("http", "https"):
         raise ValueError("Gebruik http:// of https://")
     host = (parsed.hostname or "").lower()
     if host not in YOUTUBE_HOSTS:
-        raise ValueError("Alleen YouTube-video's worden ondersteund")
+        raise ValueError("Alleen VideoHub-video's worden ondersteund")
     parts = [part for part in parsed.path.split("/") if part]
     video_id = ""
     if host == "youtu.be":
@@ -1601,7 +1601,7 @@ def normalize_youtube_url(value):
     if not video_id:
         video_id = dict(parse_qsl(parsed.query)).get("v", "")
     if not YOUTUBE_ID_PATTERN.fullmatch(video_id):
-        raise ValueError("Geen geldige YouTube-video gevonden")
+        raise ValueError("Geen geldige VideoHub-video gevonden")
     return f"https://www.youtube.com/watch?v={video_id}"
 
 
@@ -1644,7 +1644,7 @@ def youtube_title(url, title=None):
     if cleaned:
         return cleaned
     video_id = youtube_video_id(url)
-    return f"YouTube {video_id}".strip()
+    return f"VideoHub {video_id}".strip()
 
 
 def youtube_format_selector(quality):
@@ -2116,7 +2116,7 @@ class YoutubeJob(Job):
         )
         with _jobs_lock:
             if self.status != "queued":
-                raise RuntimeError("YouTube-opties zijn alleen aanpasbaar in de wachtrij")
+                raise RuntimeError("VideoHub-opties zijn alleen aanpasbaar in de wachtrij")
             self.argv = data["argv"]
             self.command = shlex.join(data["argv"])
             self.title = data["title"]
@@ -2756,7 +2756,7 @@ def start_youtube_queue():
 def update_job_streams(job_id):
     job = get_live_job(job_id)
     if getattr(job, "kind", "ndl") == "youtube":
-        return jsonify({"error": "YouTube-taken hebben geen streamselectie"}), 400
+        return jsonify({"error": "VideoHub-taken hebben geen streamselectie"}), 400
     data = request.get_json(silent=True) or {}
     try:
         if isinstance(data.get("tracks"), dict):
@@ -2786,7 +2786,7 @@ def update_job_streams(job_id):
 def update_youtube_job(job_id):
     job = get_live_job(job_id)
     if job_kind(job) != "youtube":
-        return jsonify({"error": "Taak is geen YouTube-download"}), 400
+        return jsonify({"error": "Taak is geen VideoHub-download"}), 400
     data = request.get_json(silent=True) or {}
     try:
         info = job.update_options(

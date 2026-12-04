@@ -29,8 +29,8 @@
 
   <main class="shell">
     <div class="tabs" role="tablist" aria-label="Download engine">
-      <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">N_m3u8DL-RE</button>
-      <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">YouTube</button>
+      <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">StreamHubs</button>
+      <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">VideoHub</button>
     </div>
 
     <section class="panel command-panel tab-panel" id="panel-ndl" role="tabpanel" aria-labelledby="tab-ndl">
@@ -59,12 +59,12 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.newTask">Nieuwe taak</span>
-          <h2 data-i18n="panel.youtube">YouTube-download</h2>
+          <h2 data-i18n="panel.youtube">VideoHub-download</h2>
         </div>
       </div>
       <div class="youtube-form">
         <label class="youtube-field wide">
-          <span data-i18n="youtube.url">YouTube-URL</span>
+          <span data-i18n="youtube.url">VideoHub-URL</span>
           <input type="url" id="youtube-url" class="text-box" spellcheck="false" autocomplete="off" data-i18n-placeholder="youtube.urlPlaceholder" placeholder="https://www.youtube.com/watch?v=...">
         </label>
         <label class="youtube-field wide">
@@ -118,7 +118,7 @@
       <p id="youtube-error" class="error"></p>
       <details class="hint">
         <summary data-i18n="youtube.hintTitle">Hoe werkt dit?</summary>
-        <p data-i18n="youtube.hintBody">Plak een YouTube-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag terecht en gebruiken een aparte YouTube-wachtrij.</p>
+        <p data-i18n="youtube.hintBody">Plak een VideoHub-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag terecht en gebruiken een aparte VideoHub-wachtrij.</p>
       </details>
     </section>
 
@@ -126,7 +126,7 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.queueHint">Wachtend</span>
-          <h2><span data-i18n="panel.ndlQueue">N_m3u8DL-RE wachtrij</span> <span id="queue-count" class="count"></span></h2>
+          <h2><span data-i18n="panel.ndlQueue">StreamHubs-wachtrij</span> <span id="queue-count" class="count"></span></h2>
         </div>
         <button id="startQueue" class="btn primary" data-i18n="action.startQueue">Wachtrij starten</button>
       </div>
@@ -137,7 +137,7 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.queueHint">Wachtend</span>
-          <h2><span data-i18n="panel.youtubeQueue">YouTube-wachtrij</span> <span id="youtube-queue-count" class="count"></span></h2>
+          <h2><span data-i18n="panel.youtubeQueue">VideoHub-wachtrij</span> <span id="youtube-queue-count" class="count"></span></h2>
         </div>
         <button id="youtube-startQueue" class="btn primary" data-i18n="action.startQueue">Wachtrij starten</button>
       </div>
@@ -145,15 +145,26 @@
     </section>
 
     <div class="columns">
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <span class="eyebrow" data-i18n="panel.overview">Overzicht</span>
-            <h2 data-i18n="panel.tasks">Taken</h2>
+      <div class="task-stack">
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <span class="eyebrow" data-i18n="panel.tasks">Taken</span>
+              <h2><span data-i18n="panel.ndlTasks">StreamHubs-taken</span> <span id="streamhubs-job-count" class="count"></span></h2>
+            </div>
           </div>
-        </div>
-        <ul id="jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
-      </section>
+          <ul id="streamhubs-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <span class="eyebrow" data-i18n="panel.tasks">Taken</span>
+              <h2><span data-i18n="panel.youtubeTasks">VideoHub-taken</span> <span id="videohub-job-count" class="count"></span></h2>
+            </div>
+          </div>
+          <ul id="videohub-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
+        </section>
+      </div>
       <section class="panel">
         <div class="panel-head">
           <div>

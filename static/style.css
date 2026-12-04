@@ -247,6 +247,7 @@ pre {
 }
 
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 20px; }
+.task-stack { display: grid; gap: 20px; align-content: start; min-width: 0; }
 .count { color: var(--muted); font-size: 12px; font-weight: 400; }
 
 .list { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow: auto; }
@@ -362,6 +363,7 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
   .panel-head > div { width: 100%; }
   .head-actions { justify-content: flex-start; }
   .columns { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .task-stack { gap: 12px; }
   .toolbar { gap: 8px; }
   .toolbar .btn { flex: 1 1 45%; min-height: 44px; }
   .youtube-form { grid-template-columns: minmax(0, 1fr); }

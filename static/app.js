@@ -7,7 +7,10 @@ const clearBtn = document.getElementById('clear');
 const openLogBtn = document.getElementById('openLog');
 const errorEl = document.getElementById('error');
 const healthEl = document.getElementById('health');
-const jobsEl = document.getElementById('jobs');
+const streamhubsJobsEl = document.getElementById('streamhubs-jobs');
+const streamhubsJobCount = document.getElementById('streamhubs-job-count');
+const videohubJobsEl = document.getElementById('videohub-jobs');
+const videohubJobCount = document.getElementById('videohub-job-count');
 const queueEl = document.getElementById('queue');
 const queuePanel = document.getElementById('queuePanel');
 const queueCount = document.getElementById('queue-count');
@@ -97,13 +100,15 @@ function setActiveJob(job) {
   openLogBtn.dataset.job = job ? job.id : '';
 }
 
-function renderJobs(jobs) {
-  jobsEl.innerHTML = '';
-  if (!jobs.length) {
-    jobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
+function renderJobList(jobs, kind, listEl, countEl) {
+  const matching = jobs.filter(job => (job.kind || 'ndl') === kind);
+  listEl.innerHTML = '';
+  countEl.textContent = matching.length ? `(${matching.length})` : '';
+  if (!matching.length) {
+    listEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
     return;
   }
-  for (const job of jobs) {
+  for (const job of matching) {
     const li = document.createElement('li');
     li.className = 'job';
 
@@ -130,7 +135,7 @@ function renderJobs(jobs) {
     };
     const title = document.createElement('span');
     title.className = 'job-title';
-    title.textContent = job.kind === 'youtube' ? `YouTube · ${job.title || job.url}` : (job.title || job.command);
+    title.textContent = job.kind === 'youtube' ? `VideoHub · ${job.title || job.url}` : (job.title || job.command);
     title.title = job.command;
     const phase = document.createElement('span');
     phase.className = `job-phase chip ${statusClass(job)}`;
@@ -204,8 +209,13 @@ function renderJobs(jobs) {
     const activeBlock = window.renderActiveStream ? window.renderActiveStream(job) : null;
     if (activeBlock) details.append(activeBlock);
     li.append(top, details);
-    jobsEl.append(li);
+    listEl.append(li);
   }
+}
+
+function renderJobs(jobs) {
+  renderJobList(jobs, 'ndl', streamhubsJobsEl, streamhubsJobCount);
+  renderJobList(jobs, 'youtube', videohubJobsEl, videohubJobCount);
 }
 
 const QUEUE_FIELDS = [
@@ -637,7 +647,7 @@ async function submitJob(queue) {
       body: JSON.stringify({ command, queue })
     });
     await refreshJobs();
-    if (isMobile) jobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (isMobile) streamhubsJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
     showError(e.message);
   } finally {
@@ -710,7 +720,7 @@ async function submitYoutube(queue) {
     });
     await refreshJobs();
     if (window.matchMedia('(max-width: 720px)').matches) {
-      jobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      videohubJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   } catch (e) {
     showYoutubeError(e.message);
