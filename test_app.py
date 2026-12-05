@@ -529,6 +529,47 @@ class TitleMetadataTests(unittest.TestCase):
             "The Odyssey (2026)",
         )
 
+    def test_series_title_from_raw_site_name(self):
+        self.assertEqual(
+            app_module.normalize_series_name(
+                "De Slimste Mens ter Wereld - S24 - Aflevering 36 online kijken -HotNacho"
+            ),
+            "De Slimste Mens ter Wereld S24E36",
+        )
+        self.assertEqual(
+            app_module.normalize_series_name(
+                "Omerta S1 A3 Hiep hiep hoera - Online kijken - Streamz"
+            ),
+            "Omerta S01E03",
+        )
+
+    def test_series_title_from_meta_normalizes_raw_site_name(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "De Slimste Mens ter Wereld - S24 - Aflevering 36 "
+                    "online kijken -HotNacho"
+                }
+            ),
+            "De Slimste Mens ter Wereld S24E36",
+        )
+
+    def test_normalize_series_name_ignores_movies(self):
+        self.assertIsNone(app_module.normalize_series_name("The Odyssey (2026)"))
+
+    def test_parse_command_normalizes_series_save_name(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" '
+            '--save-name "De Slimste Mens ter Wereld - S24 - Aflevering 36 '
+            'online kijken -HotNacho"'
+        )
+        with mock.patch.object(app_module, "fetch_manifest_text", return_value=None):
+            argv = app_module.parse_command(command)
+        self.assertEqual(
+            argv[argv.index("--save-name") + 1],
+            "De Slimste Mens ter Wereld S24E36",
+        )
+
     def test_parse_command_uses_title_override(self):
         command = (
             'N_m3u8DL-RE.exe "https://example.com/index.mpd" '

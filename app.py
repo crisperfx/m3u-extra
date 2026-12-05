@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.4"
+APP_VERSION = "1.3.5"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -65,6 +65,26 @@ JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
 RESOLUTION_TAG_PATTERN = re.compile(r"(?<!\S)\d{3,4}p(?!\S)", re.I)
 SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}E\d{1,4}(?!\S)", re.I)
+SERIES_NAME_PATTERNS = (
+    re.compile(
+        r"^(?P<title>.+?)\s+-\s+S(?P<season>\d{1,3})\s*[-:]\s*"
+        r"(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*(?P<episode>\d{1,4})\b",
+        re.I,
+    ),
+    re.compile(
+        r"^(?P<title>.+?)\s+-\s+S(?P<season>\d{1,3})\s*E(?P<episode>\d{1,4})\b",
+        re.I,
+    ),
+    re.compile(
+        r"^(?P<title>.+?)\s+S(?P<season>\d{1,3})\s+A(?P<episode>\d{1,4})\b",
+        re.I,
+    ),
+    re.compile(
+        r"^(?P<title>.+?)\s+-\s+Seizoen\s+(?P<season>\d{1,3})\s*[-:]\s*"
+        r"(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*(?P<episode>\d{1,4})\b",
+        re.I,
+    ),
+)
 VIDEO_SUFFIXES = {".mkv", ".mp4", ".mov", ".webm", ".m4v", ".ts"}
 DV_VIDEO_CODEC_PREFIXES = {"dvh1", "dvhe", "dva1", "dvav"}
 NON_DV_VIDEO_CODEC_PREFIXES = {"avc1", "avc3", "hvc1", "hev1", "vp09", "av01"}
@@ -416,6 +436,9 @@ def title_from_meta(meta):
         season = episode = None
     if season and episode:
         return f"{title} S{season:02d}E{episode:02d}"
+    normalized = normalize_series_name(title)
+    if normalized:
+        return normalized
     year = year_match.group(0) if year_match else ""
     if year and not re.search(rf"\b{re.escape(year)}\b", title):
         return f"{title} ({year})"
@@ -424,6 +447,27 @@ def title_from_meta(meta):
 
 def is_series_title(name):
     return bool(SERIES_TITLE_PATTERN.search(str(name or "")))
+
+
+def normalize_series_name(value):
+    if not value:
+        return None
+    name = safe_name(str(value), limit=120)
+    if not name or name == "download":
+        return None
+    if is_series_title(name):
+        return name
+    for pattern in SERIES_NAME_PATTERNS:
+        match = pattern.match(name)
+        if not match:
+            continue
+        title = safe_name(match.group("title"), limit=120)
+        title = re.sub(r"[\s\-–—:|]+$", "", title).strip()
+        season = int(match.group("season"))
+        episode = int(match.group("episode"))
+        if title and title != "download" and season and episode:
+            return f"{title} S{season:02d}E{episode:02d}"
+    return None
 
 
 def folder_tags(settings, resolution=None):
@@ -1542,6 +1586,8 @@ def parse_command(raw, title_override=None):
     base_name = override or (
         safe_name(save_name_raw) if save_name_raw is not None else None
     )
+    if base_name:
+        base_name = normalize_series_name(base_name) or base_name
     settings = load_settings()
     uploader = clean_tag(settings.get("uploader_tag"))
     file_tags = [uploader] if uploader else []
