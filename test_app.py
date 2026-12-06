@@ -1411,6 +1411,78 @@ class JobStreamEditTests(unittest.TestCase):
             {"Nederlandse descriptie=96001", "Nederlands=96001"},
         )
 
+    def test_selector_for_tracks_accepts_parenthesized_ids(self):
+        selector = app_module.selector_for_tracks(["textstream_nederlands_(t888)"])
+        self.assertEqual(
+            app_module.selected_track_ids(selector),
+            {"textstream_nederlands_(t888)"},
+        )
+
+    def test_expand_multi_period_selectors_maps_equivalent_tracks(self):
+        manifest = """<MPD>
+          <Period id="main">
+            <AdaptationSet mimeType="video/mp4">
+              <Representation id="p0-720" width="1280" height="720" codecs="avc1.64001F" bandwidth="2300000"/>
+              <Representation id="p0-1080" width="1920" height="1080" codecs="avc1.640028" bandwidth="4300000"/>
+            </AdaptationSet>
+          </Period>
+          <Period id="mid-roll">
+            <BaseURL>https://dai.google.com/segments/redirect/ad.mpd</BaseURL>
+            <AdaptationSet mimeType="video/mp4">
+              <Representation id="ad-720" width="1280" height="720" codecs="avc1.64001F" bandwidth="2300000"/>
+            </AdaptationSet>
+          </Period>
+          <Period id="main-2">
+            <AdaptationSet mimeType="video/mp4">
+              <Representation id="p15-720" width="1280" height="720" codecs="avc1.64001F" bandwidth="2300000"/>
+              <Representation id="p15-1080" width="1920" height="1080" codecs="avc1.640028" bandwidth="4300000"/>
+            </AdaptationSet>
+          </Period>
+        </MPD>"""
+        with mock.patch.object(app_module, "fetch_manifest_text", return_value=manifest):
+            result = app_module.expand_multi_period_selectors(
+                {"video": "id=^(p0-720)$:for=all"},
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+            )
+        self.assertEqual(
+            result["video"],
+            app_module.selector_for_tracks(["p0-720", "p15-720"]),
+        )
+        self.assertNotIn("ad-720", result["video"])
+
+    def test_update_streams_expands_multi_period_ids(self):
+        manifest = """<MPD>
+          <Period id="main">
+            <AdaptationSet mimeType="video/mp4">
+              <Representation id="p0-720" width="1280" height="720" codecs="avc1.64001F" bandwidth="2300000"/>
+            </AdaptationSet>
+          </Period>
+          <Period id="main-2">
+            <AdaptationSet mimeType="video/mp4">
+              <Representation id="p15-720" width="1280" height="720" codecs="avc1.64001F" bandwidth="2300000"/>
+            </AdaptationSet>
+          </Period>
+        </MPD>"""
+        job = app_module.Job(
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd"',
+            ["N_m3u8DL-RE.exe", "https://example.com/index.mpd"],
+        )
+        self.addCleanup(job.close_log)
+        job.status = "needs_selection"
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=manifest),
+            mock.patch.object(
+                app_module,
+                "load_settings",
+                return_value=dict(app_module.DEFAULT_SETTINGS),
+            ),
+        ):
+            job.update_streams({"video": "id=^(p0-720)$:for=all"})
+        selected = app_module.selected_track_ids(
+            app_module.stream_selectors(job.argv)["video"]
+        )
+        self.assertEqual(selected, {"p0-720", "p15-720"})
+
     def test_edit_streams_endpoint_accepts_tracks(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
         job = app_module.Job(command, ["N_m3u8DL-RE", "https://example.com/index.mpd"])
@@ -1773,6 +1845,20 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("metaName=e&&e.meta?wp2Name(e)", popup)
         self.assertIn('"manifest"!==titleName.toLowerCase()', history)
         self.assertIn('"manifest"!==titleName.toLowerCase()', popup)
+
+    def test_extension_extracts_disney_episode_metadata(self):
+        root = Path(app_module.__file__).resolve().parent
+        bundle = root.joinpath("extension/src/library/main/bundle.min.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("function wp2DisneyMetaFrom", bundle)
+        self.assertIn("function wp2CaptureDisney", bundle)
+        self.assertIn("function wp2InspectDisneyText", bundle)
+        self.assertIn("__wp2DisneyJsonHook", bundle)
+        self.assertIn("seasonSequenceNumber", bundle)
+        self.assertIn("episodeSequenceNumber", bundle)
+        self.assertIn("internalTitle", bundle)
+        self.assertIn("Seizoen|Season", bundle)
 
     def test_extension_version_labels_show_scripts_version(self):
         root = Path(app_module.__file__).resolve().parent

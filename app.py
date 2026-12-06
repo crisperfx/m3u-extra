@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.5"
+APP_VERSION = "1.3.6"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -543,7 +543,7 @@ def selector_for_tracks(tracks):
         value = str(item).strip()
         if not value:
             continue
-        if not re.fullmatch(r"[A-Za-z0-9_ =.-]+", value):
+        if not re.fullmatch(r"[A-Za-z0-9_ =.()\-]+", value):
             raise ValueError("Ongeldig stream-id")
         if value not in values:
             values.append(value)
@@ -554,7 +554,15 @@ def selector_for_tracks(tracks):
 
 
 def selected_track_ids(value):
-    match = re.search(r"id=(?:\^\()?([^):]+)", str(value or ""), re.I)
+    text = str(value or "")
+    match = re.match(r"id=\^\((.*)\)\$(?::|$)", text, re.I)
+    if match:
+        return {
+            re.sub(r"\\(.)", r"\1", item).strip()
+            for item in re.split(r"(?<!\\)\|", match.group(1))
+            if re.sub(r"\\(.)", r"\1", item).strip()
+        }
+    match = re.search(r"id=(?:\^\()?([^):]+)", text, re.I)
     if not match:
         return set()
     return {
@@ -562,6 +570,166 @@ def selected_track_ids(value):
         for item in match.group(1).split("|")
         if item.strip().replace("\\ ", " ")
     }
+
+
+def is_exact_id_selector(value):
+    parts = str(value or "").strip().split(":")
+    return bool(parts) and parts[0].startswith("id=") and all(
+        part.startswith("for=") for part in parts[1:]
+    )
+
+
+def manifest_attribute(element, name):
+    value = element.get(name)
+    if value is not None:
+        return str(value)
+    for key, candidate in element.attrib.items():
+        if local_name(key) == name:
+            return str(candidate)
+    return ""
+
+
+def manifest_role(element):
+    values = []
+    for child in element.iter():
+        if local_name(child.tag) == "Role":
+            value = str(child.get("value") or "").strip()
+            if value:
+                values.append(value)
+    return ",".join(sorted(set(values)))
+
+
+def manifest_period_is_ad(period):
+    parts = [period.get("id", "")]
+    for element in period.iter():
+        if local_name(element.tag) == "BaseURL" and element.text:
+            parts.append(element.text)
+        for key in ("media", "initialization", "index"):
+            value = element.get(key)
+            if value:
+                parts.append(value)
+    blob = " ".join(parts)
+    return bool(
+        AD_PERIOD_PATTERN.search(period.get("id", ""))
+        or re.search(r"dai\.google\.com|googlevideo\.com|dclk_video_ads", blob, re.I)
+    )
+
+
+def manifest_representation_signature(kind, representation, adaptation):
+    mime = manifest_attribute(representation, "mimeType") or manifest_attribute(
+        adaptation, "mimeType"
+    )
+    lang = manifest_attribute(representation, "lang") or manifest_attribute(
+        adaptation, "lang"
+    )
+    codecs = manifest_attribute(representation, "codecs") or manifest_attribute(
+        adaptation, "codecs"
+    )
+    bandwidth = manifest_attribute(representation, "bandwidth")
+    role = manifest_role(adaptation)
+    if kind == "video":
+        return (
+            kind,
+            manifest_attribute(representation, "width")
+            or manifest_attribute(adaptation, "width"),
+            manifest_attribute(representation, "height")
+            or manifest_attribute(adaptation, "height"),
+            codecs,
+            bandwidth,
+            role,
+        )
+    if kind == "audio":
+        return (
+            kind,
+            lang,
+            codecs,
+            manifest_attribute(representation, "audioSamplingRate")
+            or manifest_attribute(adaptation, "audioSamplingRate"),
+            bandwidth,
+            role,
+        )
+    return (kind, lang, mime, bandwidth, role)
+
+
+def expand_multi_period_selectors(selectors, tokens):
+    if not is_dash_input(tokens):
+        return selectors
+    candidates = {
+        kind: value
+        for kind, value in selectors.items()
+        if kind in STREAM_OPTIONS and is_exact_id_selector(value)
+    }
+    if not candidates:
+        return selectors
+    source = find_manifest_input(tokens)
+    if not source:
+        return selectors
+    text = fetch_manifest_text(source, extract_headers(tokens))
+    if not text:
+        return selectors
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return selectors
+    periods = [element for element in root.iter() if local_name(element.tag) == "Period"]
+    if len(periods) < 2:
+        return selectors
+    entries = []
+    for period in periods:
+        if manifest_period_is_ad(period):
+            continue
+        for adaptation in period.iter():
+            if local_name(adaptation.tag) != "AdaptationSet":
+                continue
+            mime = manifest_attribute(adaptation, "mimeType").lower()
+            content_type = manifest_attribute(adaptation, "contentType").lower()
+            if mime.startswith("video/") or content_type == "video":
+                kind = "video"
+            elif mime.startswith("audio/") or content_type == "audio":
+                kind = "audio"
+            elif (
+                mime.startswith("text/")
+                or "ttml" in mime
+                or content_type in ("text", "subtitle", "subtitles")
+            ):
+                kind = "subtitle"
+            else:
+                continue
+            for representation in adaptation:
+                if local_name(representation.tag) != "Representation":
+                    continue
+                track = str(representation.get("id") or "").strip()
+                if not track:
+                    continue
+                entries.append(
+                    (
+                        kind,
+                        track,
+                        manifest_representation_signature(kind, representation, adaptation),
+                    )
+                )
+    if not entries:
+        return selectors
+    by_id = {track: (kind, signature) for kind, track, signature in entries}
+    by_signature = {}
+    for kind, track, signature in entries:
+        by_signature.setdefault((kind, signature), []).append(track)
+    result = dict(selectors)
+    for kind, value in candidates.items():
+        chosen = selected_track_ids(value)
+        if not chosen:
+            continue
+        expanded = []
+        for track in chosen:
+            entry = by_id.get(track)
+            if entry and entry[0] == kind:
+                expanded.extend(by_signature.get((kind, entry[1]), [track]))
+            else:
+                expanded.append(track)
+        expanded = list(dict.fromkeys(expanded))
+        if expanded and set(expanded) != chosen:
+            result[kind] = selector_for_tracks(expanded)
+    return result
 
 
 def stream_text(stream):
@@ -2018,6 +2186,12 @@ class Job:
             self.append_log(message)
             self.output.put(("log", message))
             selectors = filtered
+        expanded = expand_multi_period_selectors(selectors, self.argv)
+        if expanded != selectors:
+            message = f"[webserver] Multi-period streams uitgebreid: {expanded}\n"
+            self.append_log(message)
+            self.output.put(("log", message))
+            selectors = expanded
         command = rewrite_stream_selectors(self.command, selectors)
         argv = parse_command(command, title_override=self.title_override)
         with _jobs_lock:
