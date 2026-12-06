@@ -1482,6 +1482,54 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertNotIn("lang=eng -sa", result)
         self.assertNotIn("--select-subtitle", result)
 
+    def test_expand_language_selector_accepts_french_aliases(self):
+        expected = "lang=^fr(?:-[A-Za-z0-9]+)?$|^fra$|^fre$"
+        for value in (
+            "lang=^fr$",
+            "lang=^fra$",
+            "lang=^fre$",
+            "lang=^fr-FR$",
+            "lang=^fr$|^fre$",
+        ):
+            self.assertEqual(app_module.expand_language_selector(value), expected)
+
+    def test_parse_command_expands_audio_and_subtitle_language_aliases(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" '
+            '--select-audio "lang=^fr$" '
+            '--select-subtitle "lang=^fr-FR$:for=best" '
+            '--select-video "lang=^fr$"'
+        )
+        with mock.patch.object(app_module, "fetch_manifest_text", return_value=None):
+            argv = app_module.parse_command(command)
+        self.assertEqual(
+            app_module.option_value(argv, "--select-audio"),
+            "lang=^fr(?:-[A-Za-z0-9]+)?$|^fra$|^fre$",
+        )
+        self.assertEqual(
+            app_module.option_value(argv, "--select-subtitle"),
+            "lang=^fr(?:-[A-Za-z0-9]+)?$|^fra$|^fre$:for=best",
+        )
+        self.assertEqual(app_module.option_value(argv, "--select-video"), "lang=^fr$")
+
+    def test_parse_command_preserves_advanced_language_regex(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" '
+            '--select-audio "lang=^fr(-|$)"'
+        )
+        with mock.patch.object(app_module, "fetch_manifest_text", return_value=None):
+            argv = app_module.parse_command(command)
+        self.assertEqual(app_module.option_value(argv, "--select-audio"), "lang=^fr(-|$)")
+
+    def test_parse_command_keeps_unknown_language_code_exact(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" '
+            '-sa "lang=^sv$"'
+        )
+        with mock.patch.object(app_module, "fetch_manifest_text", return_value=None):
+            argv = app_module.parse_command(command)
+        self.assertEqual(app_module.option_value(argv, "-sa"), "lang=^sv$")
+
     def test_probe_run_waits_for_stream_selection(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
         job = app_module.Job(command, ["N_m3u8DL-RE", "https://example.com/index.mpd"], probe_streams=True)

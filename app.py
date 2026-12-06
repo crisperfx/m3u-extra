@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.11"
+APP_VERSION = "1.3.12"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -319,6 +319,67 @@ LANGUAGE_LABELS = {
     "hin": "Hindi",
     "hi": "Hindi",
 }
+LANGUAGE_CANONICAL_CODES = {
+    "nl": "nl",
+    "nld": "nl",
+    "dut": "nl",
+    "nl-nl": "nl",
+    "nl-be": "nl-be",
+    "vlaams": "nl-be",
+    "flemish": "nl-be",
+    "en": "en",
+    "eng": "en",
+    "fr": "fr",
+    "fra": "fr",
+    "fre": "fr",
+    "de": "de",
+    "deu": "de",
+    "ger": "de",
+    "es": "es",
+    "spa": "es",
+    "it": "it",
+    "ita": "it",
+    "pt": "pt",
+    "por": "pt",
+    "ja": "ja",
+    "jpn": "ja",
+    "ko": "ko",
+    "kor": "ko",
+    "zh": "zh",
+    "zho": "zh",
+    "chi": "zh",
+    "ru": "ru",
+    "rus": "ru",
+    "ar": "ar",
+    "ara": "ar",
+    "hi": "hi",
+    "hin": "hi",
+}
+LANGUAGE_SELECTOR_PATTERNS = {
+    "nl": ("^nl$", "^nld$", "^dut$", "^nl-NL$"),
+    "nl-be": ("^nl-BE$",),
+    "en": ("^en(?:-[A-Za-z0-9]+)?$", "^eng$"),
+    "fr": ("^fr(?:-[A-Za-z0-9]+)?$", "^fra$", "^fre$"),
+    "de": ("^de(?:-[A-Za-z0-9]+)?$", "^deu$", "^ger$"),
+    "es": ("^es(?:-[A-Za-z0-9]+)?$", "^spa$"),
+    "it": ("^it(?:-[A-Za-z0-9]+)?$", "^ita$"),
+    "pt": ("^pt(?:-[A-Za-z0-9]+)?$", "^por$"),
+    "ja": ("^ja(?:-[A-Za-z0-9]+)?$", "^jpn$"),
+    "ko": ("^ko(?:-[A-Za-z0-9]+)?$", "^kor$"),
+    "zh": ("^zh(?:-[A-Za-z0-9]+)?$", "^zho$", "^chi$"),
+    "ru": ("^ru(?:-[A-Za-z0-9]+)?$", "^rus$"),
+    "ar": ("^ar(?:-[A-Za-z0-9]+)?$", "^ara$"),
+    "hi": ("^hi(?:-[A-Za-z0-9]+)?$", "^hin$"),
+}
+SIMPLE_LANGUAGE_SELECTOR_PATTERN = re.compile(
+    r"^(?:lang=)?"
+    r"(?P<codes>\^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?\$"
+    r"(?:\|\^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?\$)*)"
+    r"(?P<modifier>:(?:for=(?:best\d*|worst\d*|all)))?$",
+    re.I,
+)
+
+
 def build_language_pattern(mapping):
     alternatives = "|".join(sorted((re.escape(code) for code in mapping), key=len, reverse=True))
     return re.compile(r"(?<!\w)(" + alternatives + r")(?!\w)", re.I)
@@ -536,6 +597,53 @@ def stream_selectors(argv):
             if value is not None:
                 result[kind] = value
                 break
+    return result
+
+
+def canonical_language_code(code):
+    value = str(code or "").strip().lower()
+    if not value:
+        return None
+    exact = LANGUAGE_CANONICAL_CODES.get(value)
+    if exact:
+        return exact
+    return LANGUAGE_CANONICAL_CODES.get(value.split("-", 1)[0])
+
+
+def expand_language_selector(value):
+    text = str(value or "").strip()
+    match = SIMPLE_LANGUAGE_SELECTOR_PATTERN.fullmatch(text)
+    if not match:
+        return text
+    patterns = []
+    for code in re.findall(
+        r"\^([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)\$", match.group("codes")
+    ):
+        canonical = canonical_language_code(code)
+        expanded = (
+            LANGUAGE_SELECTOR_PATTERNS[canonical]
+            if canonical
+            else (f"^{re.escape(code)}$",)
+        )
+        for pattern in expanded:
+            if pattern not in patterns:
+                patterns.append(pattern)
+    selector = "lang=" + "|".join(patterns)
+    modifier = match.group("modifier") or ""
+    return selector + modifier
+
+
+def expand_language_selectors(tokens):
+    result = list(tokens)
+    options = STREAM_OPTIONS["audio"] + STREAM_OPTIONS["subtitle"]
+    for index, token in enumerate(result):
+        for option in options:
+            if token == option and index + 1 < len(result):
+                result[index + 1] = expand_language_selector(result[index + 1])
+            elif token.startswith(option + "="):
+                result[index] = (
+                    option + "=" + expand_language_selector(token[len(option) + 1 :])
+                )
     return result
 
 
@@ -1905,6 +2013,7 @@ def parse_command(raw, title_override=None):
     args, save_dir_raw = strip_option(args, "--save-dir")
     args, save_name_raw = strip_option(args, "--save-name")
     args = sanitize_manifest_filters(args)
+    args = expand_language_selectors(args)
     args = inject_dash_ad_filters(args)
     args = apply_video_resolution_fallback(args)
     args = normalize_mkv_muxer(args)
