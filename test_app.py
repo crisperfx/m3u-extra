@@ -1543,16 +1543,158 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertEqual(job.status, "needs_selection")
         self.assertEqual(job.streams.info()["audio"][0]["track"], "15")
 
-    def test_probe_argv_adds_skip_download_once(self):
+    def test_probe_argv_adds_skip_download_and_selects_all_without_filters(self):
         argv = ["N_m3u8DL-RE", "https://example.com/index.mpd"]
-        self.assertEqual(
-            app_module.probe_argv(argv),
-            ["N_m3u8DL-RE", "https://example.com/index.mpd", "--skip-download"],
+        expected = argv + [
+            "--skip-download",
+            "--select-video",
+            "all",
+            "--select-audio",
+            "all",
+            "--select-subtitle",
+            "all",
+        ]
+        self.assertEqual(app_module.probe_argv(argv), expected)
+        self.assertEqual(app_module.probe_argv(argv + ["--skip-download"]), expected)
+
+    def test_probe_argv_preserves_existing_selectors(self):
+        argv = ["N_m3u8DL-RE", "https://example.com/index.mpd", "-sa", "lang=en"]
+        self.assertEqual(app_module.probe_argv(argv), argv + ["--skip-download"])
+
+    def test_no_matched_streams_is_detected(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.observe("ERROR: No stream found to download\n")
+        self.assertTrue(job.no_matched_streams)
+
+    def test_requeue_without_stream_selectors_builds_probe_job(self):
+        command = (
+            'N_m3u8DL-RE "https://example.com/index.mpd" '
+            '--save-name "L\'age de glace" '
+            '-H "Referer: https://www.m6.fr/" '
+            '--select-video "res=^1280x" '
+            '--select-audio "lang=^nl$|^en$" '
+            '--select-subtitle "lang=^nl$|^en$" '
+            "-M format=mkv"
         )
-        self.assertEqual(
-            app_module.probe_argv(argv + ["--skip-download"]),
-            argv + ["--skip-download"],
-        )
+        job = app_module.Job(command, app_module.parse_command(command))
+        retried = mock.Mock()
+        retried.id = "retry1234567"
+        retried.auto_selection_retry = False
+        with (
+            mock.patch.object(app_module, "enqueue_job", return_value=retried) as enqueue,
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+        ):
+            result = app_module.requeue_without_stream_selectors(job)
+        self.assertIs(result, retried)
+        new_command = enqueue.call_args.args[0]
+        self.assertNotIn("--select-video", new_command)
+        self.assertNotIn("--select-audio", new_command)
+        self.assertNotIn("--select-subtitle", new_command)
+        self.assertIn("-M format=mkv", new_command)
+        self.assertIn("Referer: https://www.m6.fr/", new_command)
+        self.assertTrue(enqueue.call_args.kwargs["queue"])
+        self.assertTrue(enqueue.call_args.kwargs["probe_now"])
+        self.assertTrue(retried.auto_selection_retry)
+
+    def test_requeue_without_stream_selectors_skips_already_retried_job(self):
+        command = 'N_m3u8DL-RE "https://example.com/index.mpd" -sa lang=en'
+        job = app_module.Job(command, app_module.parse_command(command))
+        job.auto_selection_retry = True
+        with mock.patch.object(app_module, "enqueue_job") as enqueue:
+            result = app_module.requeue_without_stream_selectors(job)
+        self.assertIsNone(result)
+        enqueue.assert_not_called()
+
+    def test_failed_no_match_job_requeues_for_stream_selection(self):
+        command = 'N_m3u8DL-RE "https://example.com/index.mpd" -sa lang=en'
+        job = app_module.Job(command, app_module.parse_command(command))
+
+        class FakeStdout:
+            def __iter__(self):
+                return iter(["ERROR: No stream found to download\n"])
+
+        class FakeProc:
+            stdout = FakeStdout()
+
+            def wait(self):
+                return 1
+
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        with (
+            mock.patch.object(app_module.subprocess, "Popen", return_value=FakeProc()),
+            mock.patch.object(app_module, "requeue_without_stream_selectors") as retry,
+            mock.patch.object(app_module, "pump_queue_once"),
+            mock.patch.object(app_module, "write_archived_info"),
+        ):
+            job._run()
+        self.assertEqual(job.status, "failed")
+        retry.assert_called_once_with(job)
+
+    def test_missing_selected_audio_requeues_for_stream_selection(self):
+        command = 'N_m3u8DL-RE "https://example.com/index.mpd" -sa lang=nl'
+        job = app_module.Job(command, app_module.parse_command(command))
+
+        class FakeStdout:
+            def __iter__(self):
+                return iter(
+                    [
+                        "Selected streams:\n",
+                        "Vid 1280x720 | 5000 Kbps\n",
+                    ]
+                )
+
+        class FakeProc:
+            stdout = FakeStdout()
+
+            def wait(self):
+                return 0
+
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        with (
+            mock.patch.object(app_module.subprocess, "Popen", return_value=FakeProc()),
+            mock.patch.object(app_module, "requeue_without_stream_selectors") as retry,
+            mock.patch.object(app_module, "apply_effective_resolution"),
+            mock.patch.object(app_module, "pump_queue_once"),
+            mock.patch.object(app_module, "write_archived_info"),
+        ):
+            job._run()
+        self.assertEqual(job.status, "failed")
+        retry.assert_called_once_with(job)
+
+    def test_selected_audio_does_not_requeue_for_stream_selection(self):
+        command = 'N_m3u8DL-RE "https://example.com/index.mpd" -sa lang=nl'
+        job = app_module.Job(command, app_module.parse_command(command))
+
+        class FakeStdout:
+            def __iter__(self):
+                return iter(
+                    [
+                        "Selected streams:\n",
+                        "Vid 1280x720 | 5000 Kbps\n",
+                        "Aud Dutch | nl | 128 Kbps\n",
+                    ]
+                )
+
+        class FakeProc:
+            stdout = FakeStdout()
+
+            def wait(self):
+                return 0
+
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        with (
+            mock.patch.object(app_module.subprocess, "Popen", return_value=FakeProc()),
+            mock.patch.object(app_module, "requeue_without_stream_selectors") as retry,
+            mock.patch.object(app_module, "apply_effective_resolution"),
+            mock.patch.object(app_module, "pump_queue_once"),
+            mock.patch.object(app_module, "write_archived_info"),
+        ):
+            job._run()
+        self.assertEqual(job.status, "done")
+        retry.assert_not_called()
 
     def test_update_streams_from_probe_queues_job(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
@@ -1875,6 +2017,28 @@ class JobStreamEditTests(unittest.TestCase):
                 f"/api/jobs/{job.id}/retry"
             )
         self.assertEqual(response.status_code, 409)
+
+    def test_start_queue_waits_for_auto_selection_retry(self):
+        job = app_module.Job(
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd"',
+            ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+            probe_streams=True,
+        )
+        job.status = "needs_selection"
+        job.phase = "needsSelection"
+        job.auto_selection_retry = True
+        self.addCleanup(job.close_log)
+        with (
+            mock.patch.object(app_module, "_jobs", {job.id: job}),
+            mock.patch.object(app_module.Job, "launch") as launch,
+            mock.patch.object(
+                app_module, "_queue_pump_active", {"ndl": False, "youtube": False}
+            ),
+        ):
+            response = app_module.app.test_client().post("/api/jobs/queue/start")
+        self.assertEqual(response.get_json()["started"], 0)
+        self.assertEqual(job.status, "needs_selection")
+        launch.assert_not_called()
 
 
 class EffectiveResolutionTests(unittest.TestCase):

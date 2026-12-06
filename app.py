@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.10"
+APP_VERSION = "1.3.11"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -333,6 +333,9 @@ LANGUAGE_NAME_PATTERN = build_language_pattern(LANGUAGE_NAME_LABELS)
 RESOLUTION_PATTERN = re.compile(r"(?<!\w)(\d{3,4}[xX]\d{3,4})(?!\w)")
 STREAM_LINE_PATTERN = re.compile(r"^(Vid|Aud|Sub|Text)\b", re.I)
 SELECTED_STREAMS_PATTERN = re.compile(r"selected streams\s*:", re.I)
+NO_MATCHED_STREAMS_PATTERN = re.compile(
+    r"no (?:matched )?streams? (?:were )?(?:found|selected|to download)", re.I
+)
 LOG_LEVEL_PATTERN = re.compile(r"^\s*(?:INFO|WARN|WARNING|ERROR|DEBUG|TRACE)\s*:\s*", re.I)
 TIMESTAMP_LINE_PATTERN = re.compile(r"^\s*\d{2}:\d{2}:\d{2}\.\d{3}\s+")
 STREAM_KIND_MAP = {"vid": "video", "aud": "audio", "sub": "subtitle", "text": "subtitle"}
@@ -1254,6 +1257,12 @@ def probe_argv(argv):
     tokens = list(argv or [])
     if not has_option(tokens, {"--skip-download"}):
         tokens.append("--skip-download")
+    has_selectors = any(
+        has_option(tokens, set(options)) for options in STREAM_OPTIONS.values()
+    )
+    if not has_selectors and not has_option(tokens, {"--auto-select"}):
+        for options in STREAM_OPTIONS.values():
+            tokens += [options[0], "all"]
     return tokens
 
 
@@ -2127,6 +2136,9 @@ class Job:
         self.key_kids = decryption_key_kids(argv)
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self.needs_stream_selection = bool(probe_streams)
+        self.no_matched_streams = False
+        self.selected_streams_seen = False
+        self.auto_selection_retry = False
         self.resolution_tag = bool(load_settings().get("resolution_tag"))
         try:
             self.save_dir = safe_dir(option_value(argv, "--save-dir"))
@@ -2198,10 +2210,15 @@ class Job:
     def observe(self, line, stream_chunk=None):
         changed = False
         raw_stream = stream_chunk if stream_chunk is not None else line
-        raw_lines = re.split(r"[\r\n]+", ANSI_PATTERN.sub("", raw_stream))
+        clean_stream = ANSI_PATTERN.sub("", raw_stream)
+        if NO_MATCHED_STREAMS_PATTERN.search(clean_stream):
+            self.no_matched_streams = True
+        raw_lines = re.split(r"[\r\n]+", clean_stream)
         selected_seen = any(
             SELECTED_STREAMS_PATTERN.search(clean_log_line(part)) for part in raw_lines
         )
+        if selected_seen:
+            self.selected_streams_seen = True
         streams_before = self.streams.info()
         streams_changed = self.streams.feed(raw_stream)
         if streams_changed:
@@ -2406,6 +2423,15 @@ class Job:
                         self.output.put(("log", filtered))
             self.returncode = self.proc.wait()
             probe = self.needs_stream_selection
+            retry_for_selection = False
+            audio_selector = stream_selectors(self.argv).get("audio", "").strip()
+            missing_audio_selection = bool(
+                not probe
+                and self.selected_streams_seen
+                and audio_selector
+                and audio_selector.lower() != "all"
+                and not self.streams.audio
+            )
             if self.returncode == 0 and not probe and self.status != "cancelled":
                 try:
                     apply_effective_resolution(self)
@@ -2418,8 +2444,27 @@ class Job:
                     if probe and (self.returncode == 0 or any(self.streams.info().values())):
                         self.status = "needs_selection"
                     else:
-                        self.status = "done" if self.returncode == 0 else "failed"
+                        if missing_audio_selection:
+                            self.status = "failed"
+                        else:
+                            self.status = "done" if self.returncode == 0 else "failed"
+                        retry_for_selection = bool(
+                            self.status == "failed"
+                            and (self.no_matched_streams or missing_audio_selection)
+                            and not self.auto_selection_retry
+                        )
                     self.finish_phase()
+            if retry_for_selection:
+                retried = requeue_without_stream_selectors(self)
+                if retried is not None:
+                    message = (
+                        "[webserver] Geen match voor de gekozen streams; "
+                        f"nieuwe taak {retried.id} staat in de wachtrij voor streamselectie.\n"
+                    )
+                    self.detail = message.strip()
+                    self.append_log(message)
+                    self.output.put(("log", message))
+                    self.output.put(("status", self.info()))
         except Exception as exc:
             message = f"[webserver] {type(exc).__name__}: {exc}\n"
             self.append_log(message)
@@ -2804,6 +2849,27 @@ def enqueue_job(command, argv, queue=None, title_override=None, probe_now=None):
     elif probe_now:
         job.run_probe()
     return job
+
+
+def requeue_without_stream_selectors(job):
+    if getattr(job, "auto_selection_retry", False) or not stream_selectors(job.argv):
+        return None
+    try:
+        command = rewrite_stream_selectors(job.command, {})
+        argv = parse_command(command, title_override=job.title_override)
+    except ValueError:
+        return None
+    retried = enqueue_job(
+        command,
+        argv,
+        queue=True,
+        title_override=job.title_override,
+        probe_now=True,
+    )
+    if retried is not None:
+        retried.auto_selection_retry = True
+        retried.detail = "Geen match voor de gekozen streams; kies streams in de wachtrij."
+    return retried
 
 
 def enqueue_youtube_job(
@@ -3280,12 +3346,18 @@ def pump_queue_once(kind="ndl"):
                 for job in _jobs.values():
                     if capacity <= 0:
                         break
-                    if job_kind(job) == kind and job.status in ("queued", "needs_selection"):
-                        job.needs_stream_selection = False
-                        job.status = "running"
-                        job.phase = "initialiseren"
-                        capacity -= 1
-                        to_start.append(job)
+                    if job_kind(job) != kind or job.status not in ("queued", "needs_selection"):
+                        continue
+                    if (
+                        job.status == "needs_selection"
+                        and getattr(job, "auto_selection_retry", False)
+                    ):
+                        continue
+                    job.needs_stream_selection = False
+                    job.status = "running"
+                    job.phase = "initialiseren"
+                    capacity -= 1
+                    to_start.append(job)
             remaining = queued_count(kind)
             if remaining == 0:
                 _queue_pump_active[kind] = False
