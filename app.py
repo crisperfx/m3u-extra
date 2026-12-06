@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -17,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.7"
+APP_VERSION = "1.3.9"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1419,19 +1420,20 @@ def detect_manifest_resolution(tokens):
     return parse_manifest_resolution(fetch_manifest_text(source, extract_headers(tokens)))
 
 
-def manifest_video_width(element):
+def manifest_video_dimensions(element):
     width = manifest_attribute(element, "width")
+    height = manifest_attribute(element, "height")
     if width.isdigit():
-        return int(width)
+        return int(width), int(height) if height.isdigit() else 0
     match = re.search(
         r"(\d{3,4})x(\d{3,4})", manifest_attribute(element, "res"), re.I
     )
     if match:
-        return int(match.group(1))
+        return int(match.group(1)), int(match.group(2))
     return None
 
 
-def parse_manifest_video_widths(text):
+def parse_mpd_video_resolutions(text):
     if not text:
         return []
     try:
@@ -1441,7 +1443,7 @@ def parse_manifest_video_widths(text):
     periods = [element for element in root.iter() if local_name(element.tag) == "Period"]
     if not periods:
         periods = [root]
-    widths = set()
+    resolutions = set()
     for period in periods:
         if manifest_period_is_ad(period):
             continue
@@ -1452,56 +1454,120 @@ def parse_manifest_video_widths(text):
             content_type = manifest_attribute(adaptation, "contentType").lower()
             if not (mime.startswith("video/") or content_type == "video"):
                 continue
-            representation_widths = []
+            representation_resolutions = []
             for representation in adaptation:
                 if local_name(representation.tag) != "Representation":
                     continue
-                width = manifest_video_width(representation)
-                if width:
-                    representation_widths.append(width)
-            if representation_widths:
-                widths.update(representation_widths)
+                size = manifest_video_dimensions(representation)
+                if size and size[0]:
+                    representation_resolutions.append(size)
+            if representation_resolutions:
+                resolutions.update(representation_resolutions)
             else:
-                width = manifest_video_width(adaptation)
-                if width:
-                    widths.add(width)
-    return sorted(widths)
+                size = manifest_video_dimensions(adaptation)
+                if size and size[0]:
+                    resolutions.add(size)
+    return sorted(resolutions)
 
 
-def fallback_video_width(value, widths):
+def parse_hls_video_resolutions(text):
+    if not text or "#EXTM3U" not in text:
+        return []
+    resolutions = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.upper().startswith("#EXT-X-STREAM-INF:"):
+            continue
+        match = re.search(
+            r"(?:^|,)RESOLUTION=(\d{2,5})x(\d{2,5})(?:,|$)", line, re.I
+        )
+        if not match:
+            continue
+        width, height = int(match.group(1)), int(match.group(2))
+        if width and height:
+            resolutions.add((width, height))
+    return sorted(resolutions)
+
+
+def parse_manifest_video_resolutions(text):
+    resolutions = parse_hls_video_resolutions(text)
+    if resolutions:
+        return resolutions
+    return parse_mpd_video_resolutions(text)
+
+
+def parse_manifest_video_widths(text):
+    return sorted(
+        {width for width, _ in parse_manifest_video_resolutions(text) if width}
+    )
+
+
+def normalize_video_resolutions(resolutions):
+    normalized = []
+    for resolution in resolutions:
+        if isinstance(resolution, (tuple, list)):
+            width = int(resolution[0] or 0)
+            height = int(resolution[1] or 0) if len(resolution) > 1 else 0
+        else:
+            width = int(resolution)
+            height = 0
+        if width:
+            normalized.append((width, height))
+    return normalized
+
+
+def fallback_video_width(value, resolutions):
     match = re.search(r"(?:^|:)res=\^?(\d{3,4})x", value, re.I)
     if not match:
         return value
     requested = int(match.group(1))
-    if requested in widths:
+    candidates = normalize_video_resolutions(resolutions)
+    if not candidates:
         return value
-    lower = [width for width in widths if width < requested]
-    target = max(lower) if lower else min(widths)
+    if requested in {width for width, _ in candidates}:
+        return value
+    matching = [item for item in candidates if max(item) == requested]
+    if matching:
+        target = min(width for width, _ in matching)
+    else:
+        lower = [item for item in candidates if max(item) <= requested]
+        if lower:
+            chosen = max(lower, key=lambda item: (max(item), item[0]))
+        else:
+            chosen = min(candidates, key=lambda item: (max(item), item[0]))
+        target = chosen[0]
     if target == requested:
         return value
     start, end = match.span(1)
     return value[:start] + str(target) + value[end:]
 
 
+def find_resolution_manifest_input(tokens):
+    for _, candidate in manifest_input_pairs(tokens):
+        path = urlparse(candidate).path if "://" in candidate else candidate
+        if path.lower().endswith((".mpd", ".m3u8", ".m3u")):
+            return candidate
+    return None
+
+
 def apply_video_resolution_fallback(args):
     if option_value(args, "-sv") is None and option_value(args, "--select-video") is None:
         return args
-    source = find_manifest_input(args)
+    source = find_resolution_manifest_input(args)
     if not source:
         return args
-    widths = parse_manifest_video_widths(
+    resolutions = parse_manifest_video_resolutions(
         fetch_manifest_text(source, extract_headers(args))
     )
-    if not widths:
+    if not resolutions:
         return args
     result = list(args)
     for index, token in enumerate(result):
         if token in ("-sv", "--select-video") and index + 1 < len(result):
-            result[index + 1] = fallback_video_width(result[index + 1], widths)
-        elif token.startswith("--select-video="):
-            result[index] = token.split("=", 1)[0] + "=" + fallback_video_width(
-                token.split("=", 1)[1], widths
-            )
+            result[index + 1] = fallback_video_width(result[index + 1], resolutions)
+        elif token.startswith(("-sv=", "--select-video=")):
+            option, value = token.split("=", 1)
+            result[index] = option + "=" + fallback_video_width(value, resolutions)
     return result
 
 
@@ -2935,6 +3001,114 @@ def clear_jobs():
     return jsonify({"ok": True})
 
 
+def job_output_details(job=None, info=None):
+    save_dir = getattr(job, "save_dir", None) if job is not None else None
+    save_name = getattr(job, "save_name", None) if job is not None else None
+    command = getattr(job, "command", "") if job is not None else ""
+    if info:
+        save_dir = save_dir or info.get("save_dir")
+        save_name = save_name or info.get("save_name")
+        command = command or info.get("command", "")
+    try:
+        argv = shlex.split(command or "")
+    except ValueError:
+        argv = []
+    save_dir = save_dir or option_value(argv, "--save-dir")
+    save_name = save_name or option_value(argv, "--save-name")
+    if not save_name:
+        template = option_value(argv, "--output")
+        if template:
+            template = template.replace("%%", "%")
+            suffix = ".%(ext)s"
+            if template.endswith(suffix):
+                template = template[: -len(suffix)]
+            output = Path(template)
+            save_dir = save_dir or str(output.parent)
+            save_name = output.name
+    return save_dir, save_name
+
+
+def remove_job_temp_directories(save_dir, save_name):
+    name = str(save_name or "").strip()
+    if not name or Path(name).name != name or name in (".", ".."):
+        return
+    try:
+        save_dir_path = Path(save_dir).resolve() if save_dir else None
+    except (OSError, TypeError, ValueError):
+        save_dir_path = None
+    roots = [DOWNLOAD_DIR]
+    try:
+        roots.append(Path(tempfile.gettempdir()).resolve())
+    except OSError:
+        pass
+    seen = set()
+    for root in roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        try:
+            target = (root / name).resolve()
+        except (OSError, ValueError):
+            continue
+        if target == root or root not in target.parents:
+            continue
+        if target.is_dir():
+            if save_dir_path and target == save_dir_path:
+                try:
+                    has_media = any(
+                        path.is_file()
+                        and path.suffix.lower() in YOUTUBE_MEDIA_SUFFIXES
+                        for path in target.rglob("*")
+                    )
+                except OSError:
+                    has_media = True
+                if has_media:
+                    continue
+            shutil.rmtree(target, ignore_errors=True)
+        elif target.is_file():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+
+def remove_partial_download_files(save_dir, save_name):
+    if not save_dir:
+        return
+    try:
+        directory = Path(save_dir)
+    except (OSError, TypeError, ValueError):
+        return
+    if not directory.is_dir():
+        return
+    base = str(save_name or "").strip()
+    if not base:
+        return
+    prefix = (base + ".").lower()
+    for path in directory.iterdir():
+        try:
+            if not path.is_file():
+                continue
+            name = path.name.lower()
+            if not name.startswith(prefix):
+                continue
+            if (
+                name.endswith((".part", ".ytdl", ".temp", ".tmp"))
+                or ".part-frag" in name
+                or ".temp." in name
+            ):
+                path.unlink()
+        except OSError:
+            continue
+
+
+def cleanup_job_artifacts(job_id, job=None):
+    info = read_archived_info(job_id) if job is None else None
+    save_dir, save_name = job_output_details(job=job, info=info)
+    remove_job_temp_directories(save_dir, save_name)
+    remove_partial_download_files(save_dir, save_name)
+
+
 @app.delete("/api/jobs/<job_id>")
 def delete_job(job_id):
     if not valid_job_id(job_id):
@@ -2946,6 +3120,7 @@ def delete_job(job_id):
         if job is not None:
             job.close_log()
             del _jobs[job_id]
+    cleanup_job_artifacts(job_id, job)
     for path in (log_file_path(job_id), metadata_file_path(job_id)):
         try:
             path.unlink()

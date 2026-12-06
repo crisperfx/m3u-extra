@@ -424,9 +424,37 @@ class ResolutionFallbackTests(unittest.TestCase):
         </AdaptationSet>
       </Period>
     </MPD>"""
+    HLS = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1441490,RESOLUTION=720x1280,CODECS="hvc1.1.6.L93.90"
+hevc_720p/video.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=905663,RESOLUTION=480x854,CODECS="hvc1.1.6.L90.90"
+hevc_480p/video.m3u8
+"""
 
     def test_manifest_widths_ignore_audio_and_ad_periods(self):
         self.assertEqual(app_module.parse_manifest_video_widths(self.MPD), [640, 960])
+
+    def test_hls_resolutions_parse_width_and_height(self):
+        self.assertEqual(
+            app_module.parse_manifest_video_resolutions(self.HLS),
+            [(480, 854), (720, 1280)],
+        )
+
+    def test_parse_command_maps_requested_width_to_portrait_hls(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/playlist.m3u8" '
+            '"-sv" "res=^1280x"'
+        )
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=self.HLS),
+            mock.patch.object(
+                app_module,
+                "load_settings",
+                return_value=dict(app_module.DEFAULT_SETTINGS),
+            ),
+        ):
+            argv = app_module.parse_command(command)
+        self.assertEqual(app_module.option_value(argv, "-sv"), "res=^720x")
 
     def test_parse_command_falls_back_to_lower_resolution(self):
         command = (
@@ -1220,6 +1248,52 @@ class SettingsAndQueueTests(unittest.TestCase):
         self.assertNotIn(job.id, app_module._jobs)
         self.assertFalse(log_path.exists())
         self.assertFalse(metadata_path.exists())
+
+    def test_delete_job_endpoint_removes_job_temp_directory(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.status = "queued"
+        job.save_name = f"temp-{job.id}"
+        job.save_dir = app_module.DOWNLOAD_DIR
+        temp_dir = app_module.DOWNLOAD_DIR / job.save_name
+        temp_dir.mkdir()
+        (temp_dir / "meta.json").write_text("{}", encoding="utf-8")
+        self.addCleanup(shutil.rmtree, temp_dir, True)
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().delete(f"/api/jobs/{job.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(temp_dir.exists())
+
+    def test_delete_job_endpoint_removes_partial_download_files(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.kind = "youtube"
+        job.status = "queued"
+        save_dir = Path(tempfile.mkdtemp(dir=app_module.DOWNLOAD_DIR))
+        self.addCleanup(shutil.rmtree, save_dir, True)
+        job.save_dir = save_dir
+        job.save_name = f"partial-{job.id}"
+        partial = save_dir / f"{job.save_name}.f137.mp4.part"
+        final = save_dir / f"{job.save_name}.mkv"
+        partial.write_text("partial", encoding="utf-8")
+        final.write_text("final", encoding="utf-8")
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().delete(f"/api/jobs/{job.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(partial.exists())
+        self.assertTrue(final.exists())
+
+    def test_delete_job_endpoint_preserves_media_folder(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.status = "queued"
+        job.save_name = f"media-{job.id}"
+        job.save_dir = app_module.DOWNLOAD_DIR / job.save_name
+        job.save_dir.mkdir()
+        final = job.save_dir / f"{job.save_name}.mkv"
+        final.write_text("final", encoding="utf-8")
+        self.addCleanup(shutil.rmtree, job.save_dir, True)
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().delete(f"/api/jobs/{job.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(final.exists())
 
     def test_delete_job_endpoint_rejects_running_job(self):
         job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
