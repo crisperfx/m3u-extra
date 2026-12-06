@@ -1263,6 +1263,49 @@ class SettingsAndQueueTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(temp_dir.exists())
 
+    def test_delete_job_endpoint_removes_empty_queue_save_folder(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.status = "queued"
+        job.save_name = f"file-{job.id}"
+        job.save_dir = app_module.DOWNLOAD_DIR / f"folder-{job.id}"
+        job.save_dir.mkdir()
+        self.addCleanup(shutil.rmtree, job.save_dir, True)
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().delete(f"/api/jobs/{job.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(job.save_dir.exists())
+
+    def test_delete_job_endpoint_removes_temp_and_save_folder_variants(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.status = "queued"
+        job.save_name = f"Stage Kiss Episode 1 \u00b7 ReelFren {job.id}"
+        job.save_dir = app_module.DOWNLOAD_DIR / f"Stage Kiss Episode 1 _ ReelFren {job.id}"
+        job.save_dir.mkdir()
+        temp_dir = app_module.DOWNLOAD_DIR / job.save_name
+        temp_dir.mkdir()
+        (temp_dir / "meta.json").write_text("{}", encoding="utf-8")
+        self.addCleanup(shutil.rmtree, temp_dir, True)
+        self.addCleanup(shutil.rmtree, job.save_dir, True)
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().delete(f"/api/jobs/{job.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(temp_dir.exists())
+        self.assertFalse(job.save_dir.exists())
+
+    def test_delete_job_endpoint_removes_ndl_sanitized_temp_directory(self):
+        job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
+        job.status = "queued"
+        job.save_name = f"pipe|name-{job.id}"
+        job.save_dir = app_module.DOWNLOAD_DIR
+        temp_dir = app_module.DOWNLOAD_DIR / f"pipe_name-{job.id}"
+        temp_dir.mkdir()
+        (temp_dir / "meta.json").write_text("{}", encoding="utf-8")
+        self.addCleanup(shutil.rmtree, temp_dir, True)
+        with mock.patch.object(app_module, "_jobs", {job.id: job}):
+            response = app_module.app.test_client().delete(f"/api/jobs/{job.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(temp_dir.exists())
+
     def test_delete_job_endpoint_removes_partial_download_files(self):
         job = app_module.Job("N_m3u8DL-RE", ["N_m3u8DL-RE"])
         job.kind = "youtube"

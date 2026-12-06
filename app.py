@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.9"
+APP_VERSION = "1.3.10"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2157,6 +2157,9 @@ class Job:
             "kind": self.kind,
             "command": self.command,
             "title": self.title,
+            "save_dir": str(self.save_dir) if self.save_dir else None,
+            "save_name": self.save_name,
+            "folder_name": self.folder_name,
             "status": self.status,
             "phase": self.phase,
             "selectors": stream_selectors(self.argv),
@@ -3028,10 +3031,59 @@ def job_output_details(job=None, info=None):
     return save_dir, save_name
 
 
-def remove_job_temp_directories(save_dir, save_name):
-    name = str(save_name or "").strip()
-    if not name or Path(name).name != name or name in (".", ".."):
-        return
+NDL_INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def ndl_safe_file_name(value):
+    return NDL_INVALID_FILENAME_CHARS.sub("_", str(value or "")).strip(".")
+
+
+def job_cleanup_names(job=None, info=None, save_dir=None, save_name=None):
+    values = []
+    if job is not None:
+        values.extend(
+            [
+                getattr(job, "save_name", None),
+                getattr(job, "title_override", None),
+                getattr(job, "folder_name", None),
+            ]
+        )
+    if info:
+        values.extend(
+            [
+                info.get("save_name"),
+                info.get("title_override"),
+                info.get("folder_name"),
+            ]
+        )
+    values.append(save_name)
+    if save_dir:
+        try:
+            save_dir_path = Path(save_dir).resolve()
+            if save_dir_path != DOWNLOAD_DIR:
+                values.append(save_dir_path.name)
+        except (OSError, TypeError, ValueError):
+            pass
+    names = set()
+    for value in values:
+        text = str(value or "").strip()
+        if not text or "/" in text or "\\" in text:
+            continue
+        for candidate in (text, ndl_safe_file_name(text)):
+            if not candidate or candidate in (".", ".."):
+                continue
+            try:
+                if Path(candidate).name != candidate:
+                    continue
+            except (OSError, ValueError):
+                continue
+            names.add(candidate)
+    return names
+
+
+def remove_job_temp_directories(save_dir, save_names):
+    if isinstance(save_names, str):
+        save_names = {save_names}
     try:
         save_dir_path = Path(save_dir).resolve() if save_dir else None
     except (OSError, TypeError, ValueError):
@@ -3046,33 +3098,34 @@ def remove_job_temp_directories(save_dir, save_name):
         if root in seen:
             continue
         seen.add(root)
-        try:
-            target = (root / name).resolve()
-        except (OSError, ValueError):
-            continue
-        if target == root or root not in target.parents:
-            continue
-        if target.is_dir():
-            if save_dir_path and target == save_dir_path:
-                try:
-                    has_media = any(
-                        path.is_file()
-                        and path.suffix.lower() in YOUTUBE_MEDIA_SUFFIXES
-                        for path in target.rglob("*")
-                    )
-                except OSError:
-                    has_media = True
-                if has_media:
-                    continue
-            shutil.rmtree(target, ignore_errors=True)
-        elif target.is_file():
+        for name in save_names:
             try:
-                target.unlink()
-            except OSError:
-                pass
+                target = (root / name).resolve()
+            except (OSError, TypeError, ValueError):
+                continue
+            if target == root or target == DOWNLOAD_DIR or root not in target.parents:
+                continue
+            if target.is_dir():
+                if save_dir_path and target == save_dir_path:
+                    try:
+                        has_media = any(
+                            path.is_file()
+                            and path.suffix.lower() in YOUTUBE_MEDIA_SUFFIXES
+                            for path in target.rglob("*")
+                        )
+                    except OSError:
+                        has_media = True
+                    if has_media:
+                        continue
+                shutil.rmtree(target, ignore_errors=True)
+            elif target.is_file():
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
 
 
-def remove_partial_download_files(save_dir, save_name):
+def remove_partial_download_files(save_dir, save_names):
     if not save_dir:
         return
     try:
@@ -3081,16 +3134,21 @@ def remove_partial_download_files(save_dir, save_name):
         return
     if not directory.is_dir():
         return
-    base = str(save_name or "").strip()
-    if not base:
+    if isinstance(save_names, str):
+        save_names = {save_names}
+    prefixes = [
+        (str(name).strip() + ".").lower()
+        for name in save_names
+        if str(name or "").strip()
+    ]
+    if not prefixes:
         return
-    prefix = (base + ".").lower()
     for path in directory.iterdir():
         try:
             if not path.is_file():
                 continue
             name = path.name.lower()
-            if not name.startswith(prefix):
+            if not any(name.startswith(prefix) for prefix in prefixes):
                 continue
             if (
                 name.endswith((".part", ".ytdl", ".temp", ".tmp"))
@@ -3102,11 +3160,30 @@ def remove_partial_download_files(save_dir, save_name):
             continue
 
 
+def remove_empty_job_directory(save_dir):
+    if not save_dir:
+        return
+    try:
+        directory = Path(save_dir)
+    except (OSError, TypeError, ValueError):
+        return
+    if directory == DOWNLOAD_DIR or DOWNLOAD_DIR not in directory.parents:
+        return
+    try:
+        directory.rmdir()
+    except OSError:
+        pass
+
+
 def cleanup_job_artifacts(job_id, job=None):
     info = read_archived_info(job_id) if job is None else None
     save_dir, save_name = job_output_details(job=job, info=info)
-    remove_job_temp_directories(save_dir, save_name)
-    remove_partial_download_files(save_dir, save_name)
+    names = job_cleanup_names(
+        job=job, info=info, save_dir=save_dir, save_name=save_name
+    )
+    remove_job_temp_directories(save_dir, names)
+    remove_partial_download_files(save_dir, names)
+    remove_empty_job_directory(save_dir)
 
 
 @app.delete("/api/jobs/<job_id>")
