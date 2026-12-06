@@ -29,7 +29,7 @@
 
   <main class="shell">
     <div class="tabs" role="tablist" aria-label="Download engine">
-      <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">StreamHubs</button>
+      <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">Streamhub</button>
       <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">VideoHub</button>
     </div>
 
@@ -126,7 +126,7 @@
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.queueHint">Wachtend</span>
-          <h2><span data-i18n="panel.ndlQueue">StreamHubs-wachtrij</span> <span id="queue-count" class="count"></span></h2>
+          <h2><span data-i18n="panel.ndlQueue">Streamhub-wachtrij</span> <span id="queue-count" class="count"></span></h2>
         </div>
         <button id="startQueue" class="btn primary" data-i18n="action.startQueue">Wachtrij starten</button>
       </div>
@@ -146,16 +146,16 @@
 
     <div class="columns">
       <div class="task-stack">
-        <section class="panel">
+        <section class="panel" id="streamhubs-tasks-panel" data-task-tab="ndl">
           <div class="panel-head">
             <div>
               <span class="eyebrow" data-i18n="panel.tasks">Taken</span>
-              <h2><span data-i18n="panel.ndlTasks">StreamHubs-taken</span> <span id="streamhubs-job-count" class="count"></span></h2>
+              <h2><span data-i18n="panel.ndlTasks">Streamhub-taken</span> <span id="streamhubs-job-count" class="count"></span></h2>
             </div>
           </div>
           <ul id="streamhubs-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
         </section>
-        <section class="panel">
+        <section class="panel" id="videohub-tasks-panel" data-task-tab="youtube" hidden>
           <div class="panel-head">
             <div>
               <span class="eyebrow" data-i18n="panel.tasks">Taken</span>

@@ -26,6 +26,10 @@ const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
   youtube: document.getElementById('panel-youtube')
 };
+const taskPanels = {
+  ndl: document.getElementById('streamhubs-tasks-panel'),
+  youtube: document.getElementById('videohub-tasks-panel')
+};
 const youtubeUrlEl = document.getElementById('youtube-url');
 const youtubeTitleEl = document.getElementById('youtube-title');
 const youtubeQualityEl = document.getElementById('youtube-quality');
@@ -44,6 +48,7 @@ const TR = value => (window.tr ? window.tr(value) : value);
 
 let activeJobId = null;
 let lastJobs = [];
+let lastFiles = [];
 let activeTab = 'ndl';
 let editingJobId = null;
 const queueDrafts = {};
@@ -583,13 +588,14 @@ function renderQueue(jobs) {
 }
 
 function renderFiles(files) {
+  const visible = files.filter(file => (file.kind || 'ndl') === activeTab);
   filesEl.innerHTML = '';
-  fileCount.textContent = files.length ? `(${files.length})` : '';
-  if (!files.length) {
+  fileCount.textContent = visible.length ? `(${visible.length})` : '';
+  if (!visible.length) {
     filesEl.innerHTML = `<li class="empty">${T('empty.noFiles')}</li>`;
     return;
   }
-  for (const file of files) {
+  for (const file of visible) {
     const li = document.createElement('li');
     const row = document.createElement('div');
     row.className = 'file-row';
@@ -629,8 +635,10 @@ async function refreshJobs() {
 }
 
 async function refreshFiles() {
-  try { renderFiles(await api('/api/files')); }
-  catch (e) { showError(e.message); }
+  try {
+    lastFiles = await api('/api/files');
+    renderFiles(lastFiles);
+  } catch (e) { showError(e.message); }
 }
 
 async function submitJob(queue) {
@@ -674,8 +682,12 @@ function switchTab(name) {
   Object.entries(tabPanels).forEach(([key, panel]) => {
     if (panel) panel.hidden = key !== target;
   });
+  Object.entries(taskPanels).forEach(([key, panel]) => {
+    if (panel) panel.hidden = key !== target;
+  });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
   renderQueue(lastJobs);
+  renderFiles(lastFiles);
 }
 
 async function fillYoutubeTitle() {

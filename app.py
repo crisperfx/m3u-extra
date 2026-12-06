@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.6"
+APP_VERSION = "1.3.7"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1419,6 +1419,92 @@ def detect_manifest_resolution(tokens):
     return parse_manifest_resolution(fetch_manifest_text(source, extract_headers(tokens)))
 
 
+def manifest_video_width(element):
+    width = manifest_attribute(element, "width")
+    if width.isdigit():
+        return int(width)
+    match = re.search(
+        r"(\d{3,4})x(\d{3,4})", manifest_attribute(element, "res"), re.I
+    )
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def parse_manifest_video_widths(text):
+    if not text:
+        return []
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return []
+    periods = [element for element in root.iter() if local_name(element.tag) == "Period"]
+    if not periods:
+        periods = [root]
+    widths = set()
+    for period in periods:
+        if manifest_period_is_ad(period):
+            continue
+        for adaptation in period.iter():
+            if local_name(adaptation.tag) != "AdaptationSet":
+                continue
+            mime = manifest_attribute(adaptation, "mimeType").lower()
+            content_type = manifest_attribute(adaptation, "contentType").lower()
+            if not (mime.startswith("video/") or content_type == "video"):
+                continue
+            representation_widths = []
+            for representation in adaptation:
+                if local_name(representation.tag) != "Representation":
+                    continue
+                width = manifest_video_width(representation)
+                if width:
+                    representation_widths.append(width)
+            if representation_widths:
+                widths.update(representation_widths)
+            else:
+                width = manifest_video_width(adaptation)
+                if width:
+                    widths.add(width)
+    return sorted(widths)
+
+
+def fallback_video_width(value, widths):
+    match = re.search(r"(?:^|:)res=\^?(\d{3,4})x", value, re.I)
+    if not match:
+        return value
+    requested = int(match.group(1))
+    if requested in widths:
+        return value
+    lower = [width for width in widths if width < requested]
+    target = max(lower) if lower else min(widths)
+    if target == requested:
+        return value
+    start, end = match.span(1)
+    return value[:start] + str(target) + value[end:]
+
+
+def apply_video_resolution_fallback(args):
+    if option_value(args, "-sv") is None and option_value(args, "--select-video") is None:
+        return args
+    source = find_manifest_input(args)
+    if not source:
+        return args
+    widths = parse_manifest_video_widths(
+        fetch_manifest_text(source, extract_headers(args))
+    )
+    if not widths:
+        return args
+    result = list(args)
+    for index, token in enumerate(result):
+        if token in ("-sv", "--select-video") and index + 1 < len(result):
+            result[index + 1] = fallback_video_width(result[index + 1], widths)
+        elif token.startswith("--select-video="):
+            result[index] = token.split("=", 1)[0] + "=" + fallback_video_width(
+                token.split("=", 1)[1], widths
+            )
+    return result
+
+
 def manifest_video_codecs(text):
     result = {"dvh1": set(), "other": set()}
     if not text:
@@ -1745,6 +1831,7 @@ def parse_command(raw, title_override=None):
     args, save_name_raw = strip_option(args, "--save-name")
     args = sanitize_manifest_filters(args)
     args = inject_dash_ad_filters(args)
+    args = apply_video_resolution_fallback(args)
     args = normalize_mkv_muxer(args)
     args = normalize_decryption_keys(args)
     args = drop_dv_video_if_alternative(args)
@@ -2801,8 +2888,7 @@ def extension_submit():
     return jsonify({"ok": True, "id": job.id}), 201
 
 
-@app.get("/api/jobs")
-def list_jobs():
+def all_job_infos():
     with _jobs_lock:
         items = [job.info() for job in _jobs.values()]
     seen = {item.get("id") for item in items}
@@ -2811,6 +2897,12 @@ def list_jobs():
         if info and info.get("id") not in seen:
             items.append(info)
             seen.add(info.get("id"))
+    return items
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    items = all_job_infos()
     items.sort(key=lambda item: item.get("created", 0), reverse=True)
     return jsonify(items)
 
@@ -3076,9 +3168,56 @@ def cancel_job(job_id):
     return jsonify(job.info())
 
 
+def youtube_output_keys():
+    keys = []
+    for info in all_job_infos():
+        if str(info.get("kind") or "ndl").lower() != "youtube":
+            continue
+        if info.get("status") in ("queued", "needs_selection"):
+            continue
+        save_dir = info.get("save_dir")
+        save_name = info.get("save_name")
+        if not save_dir or not save_name:
+            try:
+                argv = shlex.split(info.get("command") or "")
+            except ValueError:
+                argv = []
+            template = option_value(argv, "--output")
+            if not template:
+                continue
+            template = template.replace("%%", "%")
+            suffix = ".%(ext)s"
+            if template.endswith(suffix):
+                template = template[: -len(suffix)]
+            output = Path(template)
+            save_dir = str(output.parent)
+            save_name = output.name
+        try:
+            directory = Path(save_dir).resolve()
+        except (OSError, TypeError, ValueError):
+            continue
+        if save_name:
+            keys.append((directory, str(save_name)))
+    return keys
+
+
+def download_file_kind(path, youtube_keys):
+    try:
+        directory = path.parent.resolve()
+    except OSError:
+        return "ndl"
+    for target_dir, save_name in youtube_keys:
+        if directory == target_dir and (
+            path.name == save_name or path.name.startswith(save_name + ".")
+        ):
+            return "youtube"
+    return "ndl"
+
+
 @app.get("/api/files")
 def list_files():
     files = []
+    youtube_keys = youtube_output_keys()
     for root, dirs, filenames in os.walk(DOWNLOAD_DIR):
         dirs[:] = [d for d in dirs if d not in HIDDEN_DIRS and not d.startswith(".")]
         for filename in filenames:
@@ -3094,6 +3233,7 @@ def list_files():
                     "name": path.relative_to(DOWNLOAD_DIR).as_posix(),
                     "size": stat.st_size,
                     "modified": stat.st_mtime,
+                    "kind": download_file_kind(path, youtube_keys),
                 }
             )
     files.sort(key=lambda item: item["modified"], reverse=True)

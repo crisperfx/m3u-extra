@@ -2,6 +2,7 @@ import atexit
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -403,6 +404,57 @@ class AdFilterTests(unittest.TestCase):
             argv = app_module.parse_command(command)
         self.assertNotIn("aws.manifestfilter", argv[1])
         self.assertIn("foo=bar", argv[1])
+
+
+class ResolutionFallbackTests(unittest.TestCase):
+    MPD = """<MPD>
+      <Period id="main">
+        <AdaptationSet mimeType="video/mp4">
+          <Representation id="v540" width="960" height="540" />
+          <Representation id="v360" width="640" height="360" />
+        </AdaptationSet>
+        <AdaptationSet mimeType="audio/mp4">
+          <Representation id="a" width="1280" height="720" />
+        </AdaptationSet>
+      </Period>
+      <Period id="ad">
+        <BaseURL>https://dai.google.com/segments/redirect/ad.mpd</BaseURL>
+        <AdaptationSet mimeType="video/mp4">
+          <Representation id="ad720" width="1280" height="720" />
+        </AdaptationSet>
+      </Period>
+    </MPD>"""
+
+    def test_manifest_widths_ignore_audio_and_ad_periods(self):
+        self.assertEqual(app_module.parse_manifest_video_widths(self.MPD), [640, 960])
+
+    def test_parse_command_falls_back_to_lower_resolution(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" '
+            '"-sv" "res=^1280x:for=best"'
+        )
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=self.MPD),
+            mock.patch.object(
+                app_module,
+                "load_settings",
+                return_value=dict(app_module.DEFAULT_SETTINGS),
+            ),
+        ):
+            argv = app_module.parse_command(command)
+        self.assertEqual(app_module.option_value(argv, "-sv"), "res=^960x:for=best")
+
+    def test_fallback_video_width_keeps_exact_match(self):
+        self.assertEqual(
+            app_module.fallback_video_width("res=^1280x:for=best", [640, 960, 1280]),
+            "res=^1280x:for=best",
+        )
+
+    def test_fallback_video_width_uses_lowest_when_nothing_is_lower(self):
+        self.assertEqual(
+            app_module.fallback_video_width("res=^768x:for=best", [1280, 1920]),
+            "res=^1280x:for=best",
+        )
 
 
 class DecryptionKeyTests(unittest.TestCase):
@@ -1913,6 +1965,9 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("let activeTab = 'ndl';", js)
         self.assertIn("activeTab = target;", js)
         self.assertIn("panel.hidden = activeTab !== kind", js)
+        self.assertIn("panel.hidden = key !== target", js)
+        self.assertIn("const visible = files.filter(file => (file.kind || 'ndl') === activeTab);", js)
+        self.assertIn("renderFiles(lastFiles);", js)
 
     def test_task_lists_are_split_by_kind(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
@@ -1922,21 +1977,25 @@ class StaticAssetTests(unittest.TestCase):
             'id="streamhubs-job-count"',
             'id="videohub-jobs"',
             'id="videohub-job-count"',
+            'id="streamhubs-tasks-panel" data-task-tab="ndl"',
+            'id="videohub-tasks-panel" data-task-tab="youtube" hidden',
         ):
             self.assertIn(marker, html)
         self.assertIn("renderJobList(jobs, 'ndl', streamhubsJobsEl", js)
         self.assertIn("renderJobList(jobs, 'youtube', videohubJobsEl", js)
 
-    def test_visible_app_uses_streamhubs_and_videohub_names(self):
+    def test_visible_app_uses_streamhub_and_videohub_names(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
-        self.assertIn('data-i18n="tab.ndl">StreamHubs', html)
+        self.assertIn('data-i18n="tab.ndl">Streamhub', html)
         self.assertIn('data-i18n="tab.youtube">VideoHub', html)
-        self.assertIn("'tab.ndl': 'StreamHubs'", i18n)
+        self.assertIn("'tab.ndl': 'Streamhub'", i18n)
         self.assertIn("'tab.youtube': 'VideoHub'", i18n)
-        self.assertIn("'panel.ndlTasks': 'StreamHubs-taken'", i18n)
+        self.assertIn("'panel.ndlTasks': 'Streamhub-taken'", i18n)
+        self.assertIn("'panel.ndlQueue': 'Streamhub-wachtrij'", i18n)
         self.assertIn("'panel.youtubeTasks': 'VideoHub-taken'", i18n)
+        self.assertNotIn("StreamHubs", i18n)
         self.assertIn("`VideoHub · ${job.title || job.url}`", js)
 
     def test_youtube_queue_editor_and_subtitle_langs_present(self):
@@ -2057,6 +2116,38 @@ class StaticAssetTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         names = {item["name"] for item in response.get_json()}
         self.assertEqual(names, {"movie.mp4", "clip.mkv", "track.m4a"})
+
+    def test_file_list_tags_youtube_outputs_for_videohub_tab(self):
+        with tempfile.TemporaryDirectory(dir=app_module.DOWNLOAD_DIR) as directory:
+            root = Path(directory)
+            logs = root / ".logs"
+            logs.mkdir()
+            (root / "streamhub.mkv").write_bytes(b"x")
+            (root / "videohub.mkv").write_bytes(b"x")
+            command = shlex.join(
+                [
+                    "yt-dlp",
+                    "--output",
+                    str(root / "videohub.%(ext)s"),
+                    "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                ]
+            )
+            info = {
+                "id": "abc123abc123",
+                "kind": "youtube",
+                "status": "done",
+                "command": command,
+            }
+            (logs / "abc123abc123.json").write_text(
+                json.dumps(info), encoding="utf-8"
+            )
+            with mock.patch.object(app_module, "DOWNLOAD_DIR", root), mock.patch.object(
+                app_module, "LOG_DIR", logs
+            ):
+                response = app_module.app.test_client().get("/api/files")
+        self.assertEqual(response.status_code, 200)
+        kinds = {item["name"]: item["kind"] for item in response.get_json()}
+        self.assertEqual(kinds, {"streamhub.mkv": "ndl", "videohub.mkv": "youtube"})
 
 
 class DolbyVisionAvoidanceTests(unittest.TestCase):
