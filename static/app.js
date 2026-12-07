@@ -318,6 +318,23 @@ function configuredQueueStreamItems(job, kind) {
   return ((job.streams || {})[kind] || []).filter(item => item.track != null);
 }
 
+function queueStreamKey(kind, item) {
+  const raw = String((item && item.raw) || '').trim();
+  if (raw) return `${kind}|${raw}`;
+  return [kind, item && item.track, item && item.resolution, item && item.language_code,
+    item && item.language, item && item.details, item && item.name]
+    .map(value => String(value == null ? '' : value)).join('|');
+}
+
+function queueStreamTrackLookup(job, kind) {
+  const lookup = new Map();
+  for (const item of [...availableQueueStreamItems(job, kind), ...configuredQueueStreamItems(job, kind)]) {
+    if (item.track == null) continue;
+    lookup.set(queueStreamKey(kind, item), String(item.track));
+  }
+  return lookup;
+}
+
 function selectedTrackIds(job, kind, items) {
   const text = String((job.selectors || {})[kind] || '').trim();
   const idMatch = text.match(/id=\^\(([^)]+)\)\$/);
@@ -363,7 +380,7 @@ function streamDisplay(kind, stream) {
 function initialTracks(job) {
   const result = {};
   for (const [kind] of QUEUE_FIELDS) {
-    result[kind] = configuredQueueStreamItems(job, kind).map(item => String(item.track));
+    result[kind] = configuredQueueStreamItems(job, kind).map(item => queueStreamKey(kind, item));
   }
   return result;
 }
@@ -452,14 +469,14 @@ function buildQueueEditor(job) {
         group.append(allNote);
       }
       for (const item of items) {
-        const id = String(item.track);
+        const id = queueStreamKey(kind, item);
         const row = document.createElement('label');
         row.className = 'track-row';
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.checked = !!draft.all[kind] || draft.tracks[kind].includes(id);
         box.onchange = () => {
-          const values = new Set(draft.all[kind] ? items.map(item => String(item.track)) : draft.tracks[kind]);
+          const values = new Set(draft.all[kind] ? items.map(item => queueStreamKey(kind, item)) : draft.tracks[kind]);
           draft.all[kind] = false;
           if (box.checked) values.add(id); else values.delete(id);
           draft.tracks[kind] = [...values];
@@ -513,7 +530,15 @@ function buildQueueEditor(job) {
       ? {
           tracks: Object.fromEntries(QUEUE_FIELDS
             .filter(([kind]) => Array.isArray((draft.tracks || {})[kind]))
-            .map(([kind]) => [kind, draft.tracks[kind]])),
+            .map(([kind]) => {
+              const lookup = queueStreamTrackLookup(job, kind);
+              const tracks = [];
+              for (const key of draft.tracks[kind]) {
+                const track = lookup.get(key);
+                if (track != null && !tracks.includes(track)) tracks.push(track);
+              }
+              return [kind, tracks];
+            })),
           selectors: Object.fromEntries(
             ['audio', 'subtitle']
               .filter(kind => draft.all[kind])
