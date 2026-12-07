@@ -229,6 +229,165 @@ const QUEUE_FIELDS = [
   ['subtitle', 'stream.subtitle']
 ];
 
+const LANGUAGE_OPTIONS = [
+  ['nl', 'language.nld'],
+  ['nl-be', 'language.nlbe'],
+  ['en', 'language.eng'],
+  ['fr', 'language.fra'],
+  ['de', 'language.deu'],
+  ['es', 'language.spa'],
+  ['it', 'language.ita'],
+  ['pt', 'language.por'],
+  ['ja', 'language.jpn'],
+  ['ko', 'language.kor'],
+  ['zh', 'language.zho'],
+  ['ru', 'language.rus'],
+  ['ar', 'language.ara'],
+  ['hi', 'language.hin']
+];
+
+const LANGUAGE_ALIASES = Object.freeze({
+  nl: 'nl', nld: 'nl', dut: 'nl', 'nl-nl': 'nl',
+  'nl-be': 'nl-be', vlaams: 'nl-be', flemish: 'nl-be',
+  en: 'en', eng: 'en',
+  fr: 'fr', fra: 'fr', fre: 'fr',
+  de: 'de', deu: 'de', ger: 'de',
+  es: 'es', spa: 'es',
+  it: 'it', ita: 'it',
+  pt: 'pt', por: 'pt',
+  ja: 'ja', jpn: 'ja',
+  ko: 'ko', kor: 'ko',
+  zh: 'zh', zho: 'zh', chi: 'zh',
+  ru: 'ru', rus: 'ru',
+  ar: 'ar', ara: 'ar',
+  hi: 'hi', hin: 'hi'
+});
+
+const LANGUAGE_PATTERNS = Object.freeze({
+  nl: ['^nl$', '^nld$', '^dut$', '^nl-NL$'],
+  'nl-be': ['^nl-BE$'],
+  en: ['^en(?:-[A-Za-z0-9]+)?$', '^eng$'],
+  fr: ['^fr(?:-[A-Za-z0-9]+)?$', '^fra$', '^fre$'],
+  de: ['^de(?:-[A-Za-z0-9]+)?$', '^deu$', '^ger$'],
+  es: ['^es(?:-[A-Za-z0-9]+)?$', '^spa$'],
+  it: ['^it(?:-[A-Za-z0-9]+)?$', '^ita$'],
+  pt: ['^pt(?:-[A-Za-z0-9]+)?$', '^por$'],
+  ja: ['^ja(?:-[A-Za-z0-9]+)?$', '^jpn$'],
+  ko: ['^ko(?:-[A-Za-z0-9]+)?$', '^kor$'],
+  zh: ['^zh(?:-[A-Za-z0-9]+)?$', '^zho$', '^chi$'],
+  ru: ['^ru(?:-[A-Za-z0-9]+)?$', '^rus$'],
+  ar: ['^ar(?:-[A-Za-z0-9]+)?$', '^ara$'],
+  hi: ['^hi(?:-[A-Za-z0-9]+)?$', '^hin$']
+});
+
+const LANGUAGE_PATTERN_OWNERS = (() => {
+  const owners = {};
+  for (const [code, patterns] of Object.entries(LANGUAGE_PATTERNS)) {
+    for (const pattern of patterns) owners[pattern] = code;
+  }
+  return Object.freeze(owners);
+})();
+
+const escapeLanguageCode = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function canonicalLanguageCode(value) {
+  const code = String(value || '').trim().toLowerCase();
+  if (!code) return '';
+  return LANGUAGE_ALIASES[code] || LANGUAGE_ALIASES[code.split('-', 1)[0]] || '';
+}
+
+function cleanLanguageCode(value) {
+  return String(value || '').trim().replace(/^\^|\$$/g, '').toLowerCase();
+}
+
+function languageSelectorFromCodes(codes) {
+  const patterns = [];
+  for (const raw of codes) {
+    const code = cleanLanguageCode(raw);
+    if (!code) continue;
+    const canonical = canonicalLanguageCode(code);
+    const expanded = canonical ? LANGUAGE_PATTERNS[canonical] : [`^${escapeLanguageCode(code)}$`];
+    for (const pattern of expanded) {
+      if (!patterns.includes(pattern)) patterns.push(pattern);
+    }
+  }
+  return patterns.length ? `lang=${patterns.join('|')}` : '';
+}
+
+function decodeLanguageSelector(value) {
+  const text = String(value || '').trim();
+  if (!text || text === 'for=all') {
+    return { supported: true, canonical: new Set(), extra: [], modifier: '' };
+  }
+  const match = text.match(/^lang=(.*?)(:for=(?:best\d*|worst\d*|all))?$/i);
+  if (!match) {
+    return { supported: false, canonical: new Set(), extra: [], modifier: '' };
+  }
+  const canonical = new Set();
+  const extra = [];
+  for (const raw of match[1].split('|')) {
+    const pattern = raw.trim();
+    if (!pattern) continue;
+    const owner = LANGUAGE_PATTERN_OWNERS[pattern];
+    if (owner) {
+      canonical.add(owner);
+      continue;
+    }
+    const exact = pattern.match(/^\^([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)\$$/);
+    if (!exact) {
+      return { supported: false, canonical: new Set(), extra: [], modifier: '' };
+    }
+    const mapped = canonicalLanguageCode(exact[1]);
+    if (mapped) canonical.add(mapped);
+    else extra.push(exact[1]);
+  }
+  return { supported: true, canonical, extra, modifier: match[2] || '' };
+}
+
+function languageSelectorValue(codes, modifier) {
+  const selector = languageSelectorFromCodes(codes);
+  return selector ? selector + (modifier || '') : '';
+}
+
+function queueStreamItems(job, kind) {
+  const streams = job.streams || {};
+  const selected = (streams[kind] || []).filter(item => item.track != null);
+  const available = ((streams.available_streams || {})[kind] || []).filter(item => item.track != null);
+  return available.length ? available : selected;
+}
+
+function selectedTrackIds(job, kind, items) {
+  const text = String((job.selectors || {})[kind] || '').trim();
+  const idMatch = text.match(/id=\^\(([^)]+)\)\$/);
+  if (idMatch) {
+    const ids = new Set(idMatch[1].split('|').map(value => value.replace(/\\/g, '')));
+    return items.filter(item => ids.has(String(item.track))).map(item => String(item.track));
+  }
+  const selected = ((job.streams || {})[kind] || []).filter(item => item.track != null);
+  if (selected.length) {
+    const ids = new Set(selected.map(item => String(item.track)));
+    return items.filter(item => ids.has(String(item.track))).map(item => String(item.track));
+  }
+  if (!text || text === 'for=all') return items.map(item => String(item.track));
+  const language = decodeLanguageSelector(text);
+  if (language.supported && (language.canonical.size || language.extra.length)) {
+    const wanted = new Set([...language.canonical, ...language.extra.map(code => code.toLowerCase())]);
+    return items.filter(item => {
+      const code = String(item.language_code || '').toLowerCase();
+      const language = String(item.language || '').toLowerCase();
+      const canonicalCode = canonicalLanguageCode(code);
+      const canonicalName = canonicalLanguageCode(language);
+      return wanted.has(canonicalCode) || wanted.has(canonicalName) || wanted.has(code) || wanted.has(language);
+    }).map(item => String(item.track));
+  }
+  const resolution = text.match(/^res=\^([0-9]{3,4}[xX][0-9]{3,4})\$$/);
+  if (resolution) {
+    const wanted = resolution[1].toLowerCase();
+    return items.filter(item => String(item.resolution || '').toLowerCase() === wanted).map(item => String(item.track));
+  }
+  return items.map(item => String(item.track));
+}
+
 function streamDisplay(kind, stream) {
   const main = kind === 'video'
     ? (stream.resolution || stream.name || T('stream.video'))
@@ -242,18 +401,81 @@ function streamDisplay(kind, stream) {
 function initialTracks(job) {
   const result = {};
   for (const [kind] of QUEUE_FIELDS) {
-    const items = ((job.streams || {})[kind] || []).filter(item => item.track != null);
+    const items = queueStreamItems(job, kind);
     if (!items.length) continue;
-    const selector = (job.selectors || {})[kind] || '';
-    const match = selector.match(/id=\^\(([^)]+)\)\$/);
-    if (match) {
-      const ids = match[1].split('|').map(value => value.replace(/\\/g, ''));
-      result[kind] = items.filter(item => ids.includes(String(item.track))).map(item => String(item.track));
-    } else {
-      result[kind] = items.map(item => String(item.track));
-    }
+    result[kind] = selectedTrackIds(job, kind, items);
   }
   return result;
+}
+
+function appendLanguageSelectorField(job, draft, key, labelKey, container) {
+  const decoded = decodeLanguageSelector(draft[key]);
+  if (!decoded.supported) {
+    const field = document.createElement('label');
+    field.className = 'queue-field';
+    const label = document.createElement('span');
+    label.textContent = T(labelKey);
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = draft[key] || '';
+    input.placeholder = T('edit.placeholder');
+    input.oninput = () => {
+      draft[key] = input.value;
+      queueDrafts[job.id] = draft;
+    };
+    field.append(label, input);
+    container.append(field);
+    return;
+  }
+
+  const group = document.createElement('div');
+  group.className = 'track-group';
+  const title = document.createElement('div');
+  title.className = 'track-group-title';
+  title.textContent = T(labelKey);
+  group.append(title);
+  for (const [code, languageKey] of LANGUAGE_OPTIONS) {
+    const row = document.createElement('label');
+    row.className = 'track-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = decoded.canonical.has(code);
+    box.onchange = () => {
+      const current = decodeLanguageSelector(draft[key]);
+      const codes = new Set(current.supported ? current.canonical : []);
+      if (box.checked) codes.add(code); else codes.delete(code);
+      draft[key] = languageSelectorValue(
+        [...codes, ...(current.supported ? current.extra : [])],
+        current.supported ? current.modifier : ''
+      );
+      queueDrafts[job.id] = draft;
+      renderQueue(lastJobs);
+    };
+    const text = document.createElement('span');
+    text.textContent = T(languageKey);
+    row.append(box, text);
+    group.append(row);
+  }
+  const extra = document.createElement('label');
+  extra.className = 'queue-field';
+  const extraLabel = document.createElement('span');
+  extraLabel.textContent = T('edit.extraLanguages');
+  const extraInput = document.createElement('input');
+  extraInput.type = 'text';
+  extraInput.value = decoded.extra.join(', ');
+  extraInput.placeholder = T('edit.extraLanguagesPlaceholder');
+  extraInput.oninput = () => {
+    const current = decodeLanguageSelector(draft[key]);
+    const extras = extraInput.value.split(/[,\s]+/).map(cleanLanguageCode).filter(Boolean);
+    draft[key] = languageSelectorValue(
+      [...(current.supported ? current.canonical : []), ...extras],
+      current.supported ? current.modifier : ''
+    );
+    queueDrafts[job.id] = draft;
+  };
+  extra.append(extraLabel, extraInput);
+  group.append(extra);
+  container.append(group);
 }
 
 function buildQueueEditor(job) {
@@ -270,8 +492,7 @@ function buildQueueEditor(job) {
     wrap.append(probeHint);
   }
 
-  const hasTracks = QUEUE_FIELDS.some(([kind]) =>
-    ((job.streams || {})[kind] || []).some(item => item.track != null));
+  const hasTracks = QUEUE_FIELDS.some(([kind]) => queueStreamItems(job, kind).length > 0);
   const draft = queueDrafts[job.id] || (hasTracks
     ? { mode: 'tracks', tracks: initialTracks(job) }
     : { mode: 'selector', ...(job.selectors || {}) });
@@ -306,7 +527,7 @@ function buildQueueEditor(job) {
     hint.textContent = T('edit.hint');
     wrap.append(hint);
     for (const [kind, labelKey] of QUEUE_FIELDS) {
-      const items = ((job.streams || {})[kind] || []).filter(item => item.track != null);
+      const items = queueStreamItems(job, kind);
       if (!items.length) continue;
       if (!draft.tracks) draft.tracks = {};
       if (!Array.isArray(draft.tracks[kind])) draft.tracks[kind] = initialTracks(job)[kind] || [];
@@ -346,23 +567,31 @@ function buildQueueEditor(job) {
     }
   } else {
     draft.mode = 'selector';
+    const hint = document.createElement('div');
+    hint.className = 'edit-hint';
+    hint.textContent = T('edit.languageHint');
+    wrap.append(hint);
     const fields = document.createElement('div');
     fields.className = 'queue-fields';
     for (const [key, labelKey] of QUEUE_FIELDS) {
-      const field = document.createElement('label');
-      field.className = 'queue-field';
-      const label = document.createElement('span');
-      label.textContent = T(labelKey);
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.value = draft[key] || '';
-      input.placeholder = T('edit.placeholder');
-      input.oninput = () => {
-        draft[key] = input.value;
-        queueDrafts[job.id] = draft;
-      };
-      field.append(label, input);
-      fields.append(field);
+      if (key === 'video') {
+        const field = document.createElement('label');
+        field.className = 'queue-field';
+        const label = document.createElement('span');
+        label.textContent = T(labelKey);
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = draft[key] || '';
+        input.placeholder = T('edit.placeholder');
+        input.oninput = () => {
+          draft[key] = input.value;
+          queueDrafts[job.id] = draft;
+        };
+        field.append(label, input);
+        fields.append(field);
+      } else {
+        appendLanguageSelectorField(job, draft, key, labelKey, fields);
+      }
     }
     wrap.append(fields);
   }
