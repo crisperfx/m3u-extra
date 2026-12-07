@@ -877,6 +877,28 @@ class YouTubeTests(unittest.TestCase):
                 job.cleanup_cookies_file()
                 self.assertFalse(cookie_path.exists())
 
+    def test_youtube_run_argv_adds_proxy_at_launch_only(self):
+        with (
+            mock.patch.object(app_module, "load_settings", return_value={}),
+            mock.patch.object(app_module, "YOUTUBE_PROXY", "socks5://u:p@host:1080"),
+        ):
+            data = app_module.build_youtube_job(
+                "https://youtu.be/dQw4w9WgXcQ", title="Test"
+            )
+            run_argv = app_module.youtube_run_argv(data["argv"])
+        self.assertNotIn("--proxy", data["argv"])
+        self.assertEqual(run_argv[1:3], ["--proxy", "socks5://u:p@host:1080"])
+        self.assertEqual(run_argv[0], data["argv"][0])
+        self.assertEqual(run_argv[3:], data["argv"][1:])
+
+    def test_youtube_run_argv_without_proxy_is_unchanged(self):
+        argv = ["yt-dlp", "--no-playlist", "https://youtu.be/dQw4w9WgXcQ"]
+        with mock.patch.object(app_module, "YOUTUBE_PROXY", ""):
+            self.assertEqual(app_module.youtube_run_argv(argv), argv)
+        with mock.patch.object(app_module, "YOUTUBE_PROXY", "http://host:8080"):
+            explicit = ["yt-dlp", "--proxy", "", "https://youtu.be/x"]
+            self.assertEqual(app_module.youtube_run_argv(explicit), explicit)
+
     def test_youtube_ignore_errors_only_with_subtitles(self):
         with mock.patch.object(app_module, "load_settings", return_value={}):
             without = app_module.build_youtube_job(

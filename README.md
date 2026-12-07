@@ -61,6 +61,7 @@ Copy `.env.example` to `.env` when using Docker Compose. Fill in only what you n
 | `EXT_TOKEN` | Secret token for the browser extension. Only needed if you want to start downloads from the extension. | empty |
 | `YOUTUBE_DL_BINARY` | Path to the `yt-dlp` binary. The Docker image sets this automatically; override it for a custom install. | `yt-dlp` on `PATH` |
 | `YOUTUBE_COOKIES_FILE` | Optional Netscape-format cookies file for `yt-dlp`. Use it when YouTube returns `429 Too Many Requests` or requires a login. | `/settings/youtube-cookies.txt` |
+| `YOUTUBE_PROXY` | Optional proxy passed to `yt-dlp` as `--proxy`, e.g. `socks5://user:pass@host:1080` or `http://host:8080`. It is added only when `yt-dlp` starts, so it never appears in the job command or history. | empty |
 
 `SETTINGS_FILE` is still accepted if you need to override the exact settings-file path.
 
