@@ -2490,12 +2490,16 @@ class StaticAssetTests(unittest.TestCase):
     def test_docker_uses_ffmpeg9_for_dovi(self):
         root = Path(app_module.__file__).resolve().parent
         dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("ARG FFMPEG_BUILD=ffmpeg-n9.1-7-gb19b76de55", dockerfile)
         self.assertIn(
-            "ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz", dockerfile
+            "${FFMPEG_BUILD}-${ffarch}-${FFMPEG_VARIANT}.tar.xz", dockerfile
         )
+        self.assertIn("amd64) ffarch=linux64 ;; arm64) ffarch=linuxarm64", dockerfile)
         self.assertIn("FFMPEG_BINARY=/usr/bin/ffmpeg", dockerfile)
         self.assertIn("mkvtoolnix", dockerfile)
-        self.assertIn("deno-x86_64-unknown-linux-gnu.zip", dockerfile)
+        self.assertIn("ARG DENO_VERSION=2.9.8", dockerfile)
+        self.assertIn("deno-${denoarch}-unknown-linux-gnu.zip", dockerfile)
+        self.assertIn("amd64) denoarch=x86_64 ;; arm64) denoarch=aarch64", dockerfile)
         requirements = root.joinpath("requirements.txt").read_text(encoding="utf-8")
         self.assertIn("yt-dlp[default,curl-cffi]", requirements)
         source = Path(app_module.__file__).read_text(encoding="utf-8")
