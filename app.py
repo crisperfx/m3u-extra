@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.12"
+APP_VERSION = "1.3.13"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -29,6 +29,7 @@ YOUTUBE_DL_BINARY = (
     or "yt-dlp"
 )
 YOUTUBE_COOKIES_FILE = os.environ.get("YOUTUBE_COOKIES_FILE", "").strip()
+YOUTUBE_COOKIES_MAX_BYTES = 512 * 1024
 FFMPEG_BINARY = os.environ.get("FFMPEG_BINARY") or shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE_BINARY = (
     os.environ.get("FFPROBE_BINARY")
@@ -2145,7 +2146,54 @@ def youtube_format_selector(quality):
     )
 
 
-def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="none", subtitle_langs=DEFAULT_YOUTUBE_SUBTITLE_LANGS, container="mkv"):
+def save_uploaded_youtube_cookies(value):
+    text = str(value or "")
+    if not text.strip():
+        return None
+    if len(text.encode("utf-8")) > YOUTUBE_COOKIES_MAX_BYTES:
+        raise ValueError("Cookiebestand is te groot")
+    if "\x00" in text:
+        raise ValueError("Ongeldig cookiebestand")
+    if not text.startswith("# Netscape HTTP Cookie File"):
+        text = "# Netscape HTTP Cookie File\n" + text
+    if not text.endswith("\n"):
+        text += "\n"
+    valid = 0
+    for raw in text.splitlines():
+        line = raw[len("#HttpOnly_") :] if raw.startswith("#HttpOnly_") else raw
+        if not line or line.startswith("#"):
+            continue
+        if line.count("\t") >= 6:
+            valid += 1
+    if not valid:
+        raise ValueError("Geen geldige cookies ontvangen")
+    fd, name = tempfile.mkstemp(prefix="yt-cookies-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            Path(name).unlink()
+        except OSError:
+            pass
+        raise
+    return Path(name)
+
+
+def remove_youtube_cookies_file(path):
+    if not path:
+        return
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
+def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="none", subtitle_langs=DEFAULT_YOUTUBE_SUBTITLE_LANGS, container="mkv", cookies_file=None):
     url = normalize_youtube_url(url)
     quality = str(quality or "best").strip().lower()
     audio = str(audio or "best").strip().lower()
@@ -2211,10 +2259,11 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
         ]
     if subtitles != "none":
         argv.append("--ignore-errors")
-    if YOUTUBE_COOKIES_FILE:
-        cookies_file = Path(YOUTUBE_COOKIES_FILE)
-        if cookies_file.is_file():
-            argv += ["--cookies", str(cookies_file)]
+    cookie_path = Path(cookies_file) if cookies_file else None
+    if cookie_path is None and YOUTUBE_COOKIES_FILE:
+        cookie_path = Path(YOUTUBE_COOKIES_FILE)
+    if cookie_path is not None and cookie_path.is_file():
+        argv += ["--cookies", str(cookie_path)]
     argv.append(url)
     options = {
         "quality": quality,
@@ -2606,13 +2655,16 @@ class Job:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+        cleanup = getattr(self, "cleanup_cookies_file", None)
+        if cleanup:
+            cleanup()
         self.output.put(("end", None))
         pump_queue_once(self.kind)
         return True
 
 
 class YoutubeJob(Job):
-    def __init__(self, url, argv, title, options, save_dir, save_name, folder_name):
+    def __init__(self, url, argv, title, options, save_dir, save_name, folder_name, cookies_file=None):
         super().__init__(shlex.join(argv), argv, title_override=title)
         self.kind = "youtube"
         self.url = url
@@ -2622,9 +2674,15 @@ class YoutubeJob(Job):
         self.save_dir = save_dir
         self.save_name = save_name
         self.folder_name = folder_name
+        self.cookies_file = Path(cookies_file) if cookies_file else None
         self.needs_stream_selection = False
         self.key_kids = {}
         self.manifest_kids = {}
+
+    def cleanup_cookies_file(self):
+        path = self.cookies_file
+        self.cookies_file = None
+        remove_youtube_cookies_file(path)
 
     def info(self):
         data = super().info()
@@ -2643,6 +2701,7 @@ class YoutubeJob(Job):
             subtitles=subtitles,
             subtitle_langs=subtitle_langs,
             container=container,
+            cookies_file=self.cookies_file,
         )
         with _jobs_lock:
             if self.status != "queued":
@@ -2816,6 +2875,7 @@ class YoutubeJob(Job):
             self.close_log()
             if self.status in ("done", "failed", "cancelled"):
                 write_archived_info(self)
+            self.cleanup_cookies_file()
             self.output.put(("end", None))
             pump_queue_once(self.kind)
 
@@ -2990,32 +3050,45 @@ def enqueue_youtube_job(
     subtitle_langs=DEFAULT_YOUTUBE_SUBTITLE_LANGS,
     container="mkv",
     queue=None,
+    cookies_text=None,
 ):
-    data = build_youtube_job(
-        url,
-        title=title,
-        quality=quality,
-        audio=audio,
-        subtitles=subtitles,
-        subtitle_langs=subtitle_langs,
-        container=container,
-    )
+    cookies_file = save_uploaded_youtube_cookies(cookies_text)
+    try:
+        data = build_youtube_job(
+            url,
+            title=title,
+            quality=quality,
+            audio=audio,
+            subtitles=subtitles,
+            subtitle_langs=subtitle_langs,
+            container=container,
+            cookies_file=cookies_file,
+        )
+    except Exception:
+        remove_youtube_cookies_file(cookies_file)
+        raise
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
     with _jobs_lock:
         if not queue:
             active = running_count("youtube")
             if active >= MAX_CONCURRENT:
+                remove_youtube_cookies_file(cookies_file)
                 return None
-        job = YoutubeJob(
-            data["url"],
-            data["argv"],
-            data["title"],
-            data["options"],
-            data["save_dir"],
-            data["save_name"],
-            data["folder_name"],
-        )
+        try:
+            job = YoutubeJob(
+                data["url"],
+                data["argv"],
+                data["title"],
+                data["options"],
+                data["save_dir"],
+                data["save_name"],
+                data["folder_name"],
+                cookies_file=cookies_file,
+            )
+        except Exception:
+            remove_youtube_cookies_file(cookies_file)
+            raise
         if not queue:
             job.status = "running"
             job.phase = "initialiseren"
@@ -3106,6 +3179,7 @@ def extension_submit():
                 queue=None
                 if data.get("queue") is None
                 else bool(data.get("queue")),
+                cookies_text=youtube.get("cookies"),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -3371,6 +3445,9 @@ def delete_job(job_id):
             return jsonify({"error": "Actieve taak kan niet worden verwijderd"}), 409
         if job is not None:
             job.close_log()
+            cleanup = getattr(job, "cleanup_cookies_file", None)
+            if cleanup:
+                cleanup()
             del _jobs[job_id]
     cleanup_job_artifacts(job_id, job)
     for path in (log_file_path(job_id), metadata_file_path(job_id)):

@@ -814,6 +814,69 @@ class YouTubeTests(unittest.TestCase):
             data["argv"][data["argv"].index("--cookies") + 1], str(cookies)
         )
 
+    def test_build_youtube_job_prefers_uploaded_cookies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            global_cookies = Path(directory) / "global.txt"
+            uploaded_cookies = Path(directory) / "uploaded.txt"
+            global_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            uploaded_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            with (
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(
+                    app_module, "YOUTUBE_COOKIES_FILE", str(global_cookies)
+                ),
+            ):
+                data = app_module.build_youtube_job(
+                    "https://youtu.be/dQw4w9WgXcQ",
+                    title="Test",
+                    cookies_file=uploaded_cookies,
+                )
+        self.assertEqual(
+            data["argv"][data["argv"].index("--cookies") + 1],
+            str(uploaded_cookies),
+        )
+
+    def test_save_uploaded_youtube_cookies(self):
+        text = (
+            "# Netscape HTTP Cookie File\n"
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tvalue\n"
+        )
+        path = app_module.save_uploaded_youtube_cookies(text)
+        self.addCleanup(app_module.remove_youtube_cookies_file, path)
+        self.assertTrue(path.is_file())
+        self.assertIn("SID", path.read_text(encoding="utf-8"))
+        with self.assertRaises(ValueError):
+            app_module.save_uploaded_youtube_cookies("no cookies here")
+
+    def test_enqueue_youtube_job_uses_uploaded_cookies(self):
+        text = (
+            "# Netscape HTTP Cookie File\n"
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tvalue\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                mock.patch.object(app_module, "DOWNLOAD_DIR", Path(directory)),
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(
+                    app_module, "youtube_oembed_title", return_value="Test Video"
+                ),
+            ):
+                job = app_module.enqueue_youtube_job(
+                    "https://youtu.be/dQw4w9WgXcQ",
+                    title="Test Video",
+                    queue=True,
+                    cookies_text=text,
+                )
+                cookie_path = job.cookies_file
+                self.assertTrue(cookie_path.is_file())
+                self.assertEqual(
+                    job.argv[job.argv.index("--cookies") + 1],
+                    str(cookie_path),
+                )
+                job.cleanup_cookies_file()
+                self.assertFalse(cookie_path.exists())
+
     def test_youtube_ignore_errors_only_with_subtitles(self):
         with mock.patch.object(app_module, "load_settings", return_value={}):
             without = app_module.build_youtube_job(
@@ -920,6 +983,7 @@ class YouTubeTests(unittest.TestCase):
                         "quality": "1080",
                         "subtitles": "all",
                         "subtitle_langs": "nl.*,de.*",
+                        "cookies": "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tvalue\n",
                     },
                     "meta": {"title": "Ignored"},
                 },
@@ -932,6 +996,7 @@ class YouTubeTests(unittest.TestCase):
         self.assertEqual(enqueue.call_args.kwargs["title"], "Test Video")
         self.assertEqual(enqueue.call_args.kwargs["subtitles"], "all")
         self.assertEqual(enqueue.call_args.kwargs["subtitle_langs"], "nl.*,de.*")
+        self.assertIn("SID", enqueue.call_args.kwargs["cookies_text"])
 
     def test_build_youtube_job_custom_subtitle_langs(self):
         with mock.patch.object(app_module, "load_settings", return_value={}):
@@ -2340,6 +2405,9 @@ class StaticAssetTests(unittest.TestCase):
         options = root.joinpath("extension/src/ui/options.js").read_text(encoding="utf-8")
         popup = root.joinpath("extension/src/ui/popup.html").read_text(encoding="utf-8")
         youtube = root.joinpath("extension/src/ui/youtube.js").read_text(encoding="utf-8")
+        manifest = json.loads(
+            root.joinpath("extension/src/manifest.json").read_text(encoding="utf-8")
+        )
         self.assertIn('youtube_quality: "1080"', options)
         self.assertIn('youtube_button_action: "copy_send"', options)
         self.assertIn('id="youtube-urls"', popup)
@@ -2348,6 +2416,9 @@ class StaticAssetTests(unittest.TestCase):
         self.assertNotIn('id="youtube-quality"', popup)
         self.assertIn("cfg.youtube_subtitle_langs", youtube)
         self.assertIn("data.subtitle_langs", youtube)
+        self.assertIn("chrome.cookies.getAll", youtube)
+        self.assertIn("data.cookies", youtube)
+        self.assertIn("cookies", manifest["permissions"])
 
     def test_probe_queue_ui_present(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")

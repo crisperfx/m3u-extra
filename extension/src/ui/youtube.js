@@ -68,8 +68,45 @@
     return "bestvideo[height<=" + quality + "]+bestaudio/best[height<=" + quality + "]/best";
   }
 
-  function payload(cfg) {
-    return {
+  function readCookies(details) {
+    return new Promise((resolve) => {
+      try {
+        chrome.cookies.getAll(details, (cookies) => resolve(cookies || []));
+      } catch (error) {
+        resolve([]);
+      }
+    });
+  }
+
+  function netscapeCookies(cookies) {
+    const lines = ["# Netscape HTTP Cookie File"];
+    const seen = new Set();
+    cookies.forEach((cookie) => {
+      const domain = String(cookie.domain || "");
+      const name = String(cookie.name || "");
+      const value = String(cookie.value || "");
+      if (!domain || !name || /[\t\r\n]/.test(name) || /[\t\r\n]/.test(value)) return;
+      const key = [domain, cookie.path || "/", name].join("\t");
+      if (seen.has(key)) return;
+      seen.add(key);
+      const hostOnly = Boolean(cookie.hostOnly);
+      const expires = cookie.expirationDate ? Math.floor(cookie.expirationDate) : 0;
+      lines.push([
+        (cookie.httpOnly ? "#HttpOnly_" : "") + domain,
+        hostOnly ? "FALSE" : "TRUE",
+        cookie.path || "/",
+        cookie.secure ? "TRUE" : "FALSE",
+        expires,
+        name,
+        value
+      ].join("\t"));
+    });
+    return lines.length > 1 ? lines.join("\n") + "\n" : "";
+  }
+
+  async function payload(cfg) {
+    const cookies = await readCookies({ url: "https://www.youtube.com/" });
+    const data = {
       url: currentUrls[0] || "",
       title: cleanTitle(currentTitle),
       quality: cfg.youtube_quality,
@@ -78,6 +115,9 @@
       subtitle_langs: cfg.youtube_subtitle_langs,
       container: cfg.youtube_container
     };
+    const cookieText = netscapeCookies(cookies);
+    if (cookieText) data.cookies = cookieText;
+    return data;
   }
 
   function command(data) {
@@ -154,7 +194,7 @@
   async function runAction() {
     const cfg = await config();
     const action = cfg.youtube_button_action;
-    const data = payload(cfg);
+    const data = await payload(cfg);
     if (!data.url) {
       setStatus("no YouTube video", true);
       return;
