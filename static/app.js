@@ -363,14 +363,7 @@ function streamDisplay(kind, stream) {
 function initialTracks(job) {
   const result = {};
   for (const [kind] of QUEUE_FIELDS) {
-    const configured = configuredQueueStreamItems(job, kind);
-    if (configured.length) {
-      result[kind] = configured.map(item => String(item.track));
-      continue;
-    }
-    const items = availableQueueStreamItems(job, kind);
-    const text = String((job.selectors || {})[kind] || '').trim();
-    result[kind] = items.length && text ? selectedTrackIds(job, kind, items) : [];
+    result[kind] = configuredQueueStreamItems(job, kind).map(item => String(item.track));
   }
   return result;
 }

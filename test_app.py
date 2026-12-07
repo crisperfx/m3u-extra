@@ -2447,6 +2447,8 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("action.allSubs", js)
         self.assertIn("draft.all[kind]", js)
         self.assertIn("selectors: Object.fromEntries", js)
+        self.assertIn("result[kind] = configuredQueueStreamItems(job, kind).map", js)
+        self.assertNotIn("result[kind] = items.length && text ? selectedTrackIds", js)
         self.assertEqual(i18n.count("'action.allAudio':"), 3)
         self.assertEqual(i18n.count("'action.allSubs':"), 3)
         self.assertEqual(i18n.count("'edit.allHint':"), 3)
