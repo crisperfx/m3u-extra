@@ -575,6 +575,23 @@
     return text;
   }
 
+  function ssT(key, fallback, vars) {
+    if (fallback && typeof fallback === "object") {
+      vars = fallback;
+      fallback = "";
+    }
+    let text = t(key, vars);
+    if (text === key && fallback) {
+      text = String(fallback);
+      if (vars && typeof vars === "object") {
+        Object.keys(vars).forEach((name) => {
+          text = text.split("{" + name + "}").join(vars[name]);
+        });
+      }
+    }
+    return text;
+  }
+
   function setText(root, selector, attribute, value) {
     root.querySelectorAll(selector).forEach((element) => {
       if (attribute) element.setAttribute(attribute, value);
@@ -682,5 +699,5 @@
       return language;
     }
   };
-  window.ssT = t;
+  window.ssT = ssT;
 })();
