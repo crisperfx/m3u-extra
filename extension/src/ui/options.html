@@ -6,188 +6,201 @@
     <title>Crisperfx StreamStudio - Opties</title>
     <link rel="stylesheet" href="options.css">
 </head>
-<body>
+<body data-i18n-title="options.documentTitle">
 <main class="app">
-    <h1>Crisperfx StreamStudio <span>opties</span></h1>
+    <h1>Crisperfx StreamStudio <span data-i18n="options.title">opties</span></h1>
 
     <section class="section">
-        <h2>Server</h2>
+        <h2 data-i18n="options.interfaceGroup">Interface</h2>
         <label class="field">
-            <span>Server URL</span>
-            <input type="url" id="server_url" placeholder="http://host:poort" spellcheck="false" autocomplete="off">
-        </label>
-        <label class="field">
-            <span>API-token</span>
-            <input type="text" id="ext_token" placeholder="API-token" spellcheck="false" autocomplete="off">
-        </label>
-        <button type="button" id="test_server">Test server</button>
-    </section>
-
-    <section class="section">
-        <h2>Knopactie</h2>
-        <label class="field">
-            <span>Wat doet de knop bij een key-regel?</span>
-            <select id="button_action">
-                <option value="copy_only">Alleen kopiëren</option>
-                <option value="send_only">Alleen verzenden</option>
-                <option value="copy_send">Kopiëren + verzenden</option>
+            <span data-i18n="options.interfaceLanguage">Taal van de interface</span>
+            <select id="ui_language" data-ui-language>
+                <option value="nl">Nederlands</option>
+                <option value="en">English</option>
+                <option value="fr">Français</option>
             </select>
         </label>
-        <p class="hint">De knop heet <code>copy</code>, <code>send</code> of <code>copy+send</code>, afhankelijk van deze keuze.</p>
     </section>
 
     <section class="section">
-        <h2>YouTube</h2>
+        <h2 data-i18n="options.server">Server</h2>
         <label class="field">
-            <span>Standaard resolutie</span>
+            <span data-i18n="options.serverUrl">Server-URL</span>
+            <input type="url" id="server_url" placeholder="http://host:poort" data-i18n-placeholder="options.serverPlaceholder" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="field">
+            <span data-i18n="options.apiToken">API-token</span>
+            <input type="text" id="ext_token" placeholder="API-token" spellcheck="false" autocomplete="off">
+        </label>
+        <button type="button" id="test_server" data-i18n="options.testServer">Test server</button>
+    </section>
+
+    <section class="section">
+        <h2 data-i18n="options.buttonAction">Knopactie</h2>
+        <label class="field">
+            <span data-i18n="options.buttonActionLabel">Wat doet de knop bij een key-regel?</span>
+            <select id="button_action">
+                <option value="copy_only" data-i18n="options.copyOnly">Alleen kopiëren</option>
+                <option value="send_only" data-i18n="options.sendOnly">Alleen verzenden</option>
+                <option value="copy_send" data-i18n="options.copySend">Kopiëren + verzenden</option>
+            </select>
+        </label>
+        <p class="hint" data-i18n="options.buttonActionHint">De knop heet copy, send of copy+send, afhankelijk van deze keuze.</p>
+    </section>
+
+    <section class="section">
+        <h2 data-i18n="options.youtube">YouTube</h2>
+        <label class="field">
+            <span data-i18n="options.defaultResolution">Standaard resolutie</span>
             <select id="youtube_quality">
-                <option value="best">Beste</option>
+                <option value="best" data-i18n="options.best">Beste</option>
                 <option value="2160">2160p</option>
                 <option value="1440">1440p</option>
                 <option value="1080" selected>1080p</option>
                 <option value="720">720p</option>
                 <option value="480">480p</option>
                 <option value="360">360p</option>
-                <option value="audio">Alleen audio</option>
+                <option value="audio" data-i18n="options.audioOnly">Alleen audio</option>
             </select>
         </label>
         <label class="field">
-            <span>Ondertiteling</span>
+            <span data-i18n="options.subtitles">Ondertiteling</span>
             <select id="youtube_subtitles">
-                <option value="none" selected>Geen</option>
-                <option value="embed">Insluiten (talen)</option>
-                <option value="all">Alle talen insluiten</option>
+                <option value="none" selected data-i18n="options.subtitlesNone">Geen</option>
+                <option value="embed" data-i18n="options.subtitlesEmbed">Insluiten (talen)</option>
+                <option value="all" data-i18n="options.subtitlesAll">Alle talen insluiten</option>
             </select>
         </label>
         <label class="field" id="youtube_subtitle_langs_field" hidden>
-            <span>Ondertiteltalen</span>
+            <span data-i18n="options.subtitleLangs">Ondertiteltalen</span>
             <input type="text" id="youtube_subtitle_langs" value="nl.*,en.*" spellcheck="false" autocomplete="off">
         </label>
         <label class="field">
-            <span>Audio</span>
+            <span data-i18n="options.audio">Audio</span>
             <select id="youtube_audio">
-                <option value="best" selected>Beste audiotrack</option>
-                <option value="all">Alle audiotracks</option>
+                <option value="best" selected data-i18n="options.audioBest">Beste audiotrack</option>
+                <option value="all" data-i18n="options.audioAll">Alle audiotracks</option>
             </select>
         </label>
         <label class="field">
-            <span>Container</span>
+            <span data-i18n="options.container">Container</span>
             <select id="youtube_container">
                 <option value="mkv" selected>MKV</option>
                 <option value="mp4">MP4</option>
             </select>
         </label>
         <label class="field">
-            <span>Knopactie YouTube</span>
+            <span data-i18n="options.youtubeButtonAction">Knopactie YouTube</span>
             <select id="youtube_button_action">
-                <option value="copy_only">Alleen kopiëren</option>
-                <option value="send_only">Alleen verzenden</option>
-                <option value="copy_send">Kopiëren + verzenden</option>
+                <option value="copy_only" data-i18n="options.copyOnly">Alleen kopiëren</option>
+                <option value="send_only" data-i18n="options.sendOnly">Alleen verzenden</option>
+                <option value="copy_send" data-i18n="options.copySend">Kopiëren + verzenden</option>
             </select>
         </label>
-        <p class="hint">De popup gebruikt deze standaardwaarden. Pas ze per taak aan in de YouTube-wachtrij van de app.</p>
+        <p class="hint" data-i18n="options.youtubeHint">De popup gebruikt deze standaardwaarden. Pas ze per taak aan in de YouTube-wachtrij van de app.</p>
     </section>
 
     <section class="section">
-        <h2>Streamselectie</h2>
+        <h2 data-i18n="options.streamSelection">Streamselectie</h2>
         <label class="field">
-            <span>Video (<code>-sv</code>)</span>
+            <span data-i18n="options.video">Video (-sv)</span>
             <select id="select_video_preset"></select>
         </label>
         <label class="field">
-            <span>Aantal tracks (<code>for</code>)</span>
+            <span data-i18n="options.trackCount">Aantal tracks (for)</span>
             <select id="select_video_for">
-                <option value="">Standaard (beste)</option>
-                <option value="best">Beste 1</option>
-                <option value="best2">Beste 2</option>
-                <option value="best3">Beste 3</option>
-                <option value="worst">Slechtste 1</option>
-                <option value="worst2">Slechtste 2</option>
-                <option value="all">Alle</option>
+                <option value="" data-i18n="options.defaultBest">Standaard (beste)</option>
+                <option value="best" data-i18n="options.best1">Beste 1</option>
+                <option value="best2" data-i18n="options.best2">Beste 2</option>
+                <option value="best3" data-i18n="options.best3">Beste 3</option>
+                <option value="worst" data-i18n="options.worst1">Slechtste 1</option>
+                <option value="worst2" data-i18n="options.worst2">Slechtste 2</option>
+                <option value="all" data-i18n="options.all">Alle</option>
             </select>
         </label>
         <label class="field" id="select_video_custom" hidden>
-            <span>Aangepaste video-selectie</span>
+            <span data-i18n="options.customVideoSelection">Aangepaste video-selectie</span>
             <input type="text" id="select_video" spellcheck="false" autocomplete="off">
         </label>
 
         <fieldset class="group">
-            <legend>Audio (<code>-sa</code>)</legend>
+            <legend data-i18n="options.audioGroup">Audio (-sa)</legend>
             <div class="mode-row">
-                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_none" value="none"> Geen</label>
-                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_all" value="all"> <code>for=all</code></label>
-                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_langs" value="langs"> Talen</label>
-                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_custom" value="custom"> Aangepast</label>
+                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_none" value="none"> <span data-i18n="options.none">Geen</span></label>
+                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_all" value="all"> <span data-i18n="options.forAll">for=all</span></label>
+                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_langs" value="langs"> <span data-i18n="options.languages">Talen</span></label>
+                <label class="check"><input type="radio" name="select_audio_mode" id="select_audio_mode_custom" value="custom"> <span data-i18n="options.custom">Aangepast</span></label>
             </div>
             <div class="langs" id="select_audio_langs" hidden>
-                <label class="check"><input type="checkbox" id="select_audio_lang_nl"> Nederlands (<code>nl|nld</code>)</label>
-                <label class="check"><input type="checkbox" id="select_audio_lang_nl_be"> Vlaams (<code>nl-BE</code>)</label>
-                <label class="check"><input type="checkbox" id="select_audio_lang_en"> Engels (<code>en|eng</code>)</label>
+                <label class="check"><input type="checkbox" id="select_audio_lang_nl"> <span data-i18n="options.dutch">Nederlands (nl|nld)</span></label>
+                <label class="check"><input type="checkbox" id="select_audio_lang_nl_be"> <span data-i18n="options.flemish">Vlaams (nl-BE)</span></label>
+                <label class="check"><input type="checkbox" id="select_audio_lang_en"> <span data-i18n="options.english">Engels (en|eng)</span></label>
                 <label class="field">
-                    <span>Extra taalcodes (bijv. fr, fra of fr-FR)</span>
+                    <span data-i18n="options.extraLangCodes">Extra taalcodes (bijv. fr, fra of fr-FR)</span>
                     <input type="text" id="select_audio_lang_extra" placeholder="fr, fra of fr-FR" spellcheck="false" autocomplete="off">
                 </label>
             </div>
             <label class="field" id="select_audio_custom" hidden>
-                <span>Aangepaste audio-selectie</span>
+                <span data-i18n="options.customAudioSelection">Aangepaste audio-selectie</span>
                 <input type="text" id="select_audio" spellcheck="false" autocomplete="off">
             </label>
             <label class="field">
-                <span>Aantal tracks (<code>for</code>)</span>
+                <span data-i18n="options.trackCount">Aantal tracks (for)</span>
                 <select id="select_audio_for">
-                    <option value="">Standaard (beste)</option>
-                    <option value="best">Beste 1</option>
-                    <option value="best2">Beste 2</option>
-                    <option value="best3">Beste 3</option>
-                    <option value="worst">Slechtste 1</option>
-                    <option value="worst2">Slechtste 2</option>
+                    <option value="" data-i18n="options.defaultBest">Standaard (beste)</option>
+                    <option value="best" data-i18n="options.best1">Beste 1</option>
+                    <option value="best2" data-i18n="options.best2">Beste 2</option>
+                    <option value="best3" data-i18n="options.best3">Beste 3</option>
+                    <option value="worst" data-i18n="options.worst1">Slechtste 1</option>
+                    <option value="worst2" data-i18n="options.worst2">Slechtste 2</option>
                 </select>
             </label>
         </fieldset>
 
         <fieldset class="group">
-            <legend>Ondertiteling (<code>-ss</code>)</legend>
+            <legend data-i18n="options.subtitleGroup">Ondertiteling (-ss)</legend>
             <div class="mode-row">
-                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_none" value="none"> Geen</label>
-                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_all" value="all"> <code>for=all</code></label>
-                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_langs" value="langs"> Talen</label>
-                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_custom" value="custom"> Aangepast</label>
+                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_none" value="none"> <span data-i18n="options.none">Geen</span></label>
+                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_all" value="all"> <span data-i18n="options.forAll">for=all</span></label>
+                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_langs" value="langs"> <span data-i18n="options.languages">Talen</span></label>
+                <label class="check"><input type="radio" name="select_subtitle_mode" id="select_subtitle_mode_custom" value="custom"> <span data-i18n="options.custom">Aangepast</span></label>
             </div>
             <div class="langs" id="select_subtitle_langs" hidden>
-                <label class="check"><input type="checkbox" id="select_subtitle_lang_nl"> Nederlands (<code>nl|nld</code>)</label>
-                <label class="check"><input type="checkbox" id="select_subtitle_lang_nl_be"> Vlaams (<code>nl-BE</code>)</label>
-                <label class="check"><input type="checkbox" id="select_subtitle_lang_en"> Engels (<code>en|eng</code>)</label>
+                <label class="check"><input type="checkbox" id="select_subtitle_lang_nl"> <span data-i18n="options.dutch">Nederlands (nl|nld)</span></label>
+                <label class="check"><input type="checkbox" id="select_subtitle_lang_nl_be"> <span data-i18n="options.flemish">Vlaams (nl-BE)</span></label>
+                <label class="check"><input type="checkbox" id="select_subtitle_lang_en"> <span data-i18n="options.english">Engels (en|eng)</span></label>
                 <label class="field">
-                    <span>Extra taalcodes (bijv. fr, fra of fr-FR)</span>
+                    <span data-i18n="options.extraLangCodes">Extra taalcodes (bijv. fr, fra of fr-FR)</span>
                     <input type="text" id="select_subtitle_lang_extra" placeholder="fr, fra of fr-FR" spellcheck="false" autocomplete="off">
                 </label>
             </div>
             <label class="field" id="select_subtitle_custom" hidden>
-                <span>Aangepaste ondertitel-selectie</span>
+                <span data-i18n="options.customSubtitleSelection">Aangepaste ondertitel-selectie</span>
                 <input type="text" id="select_subtitle" spellcheck="false" autocomplete="off">
             </label>
             <label class="field">
-                <span>Aantal tracks (<code>for</code>)</span>
+                <span data-i18n="options.trackCount">Aantal tracks (for)</span>
                 <select id="select_subtitle_for">
-                    <option value="">Standaard (beste)</option>
-                    <option value="best">Beste 1</option>
-                    <option value="best2">Beste 2</option>
-                    <option value="best3">Beste 3</option>
-                    <option value="worst">Slechtste 1</option>
-                    <option value="worst2">Slechtste 2</option>
+                    <option value="" data-i18n="options.defaultBest">Standaard (beste)</option>
+                    <option value="best" data-i18n="options.best1">Beste 1</option>
+                    <option value="best2" data-i18n="options.best2">Beste 2</option>
+                    <option value="best3" data-i18n="options.best3">Beste 3</option>
+                    <option value="worst" data-i18n="options.worst1">Slechtste 1</option>
+                    <option value="worst2" data-i18n="options.worst2">Slechtste 2</option>
                 </select>
             </label>
         </fieldset>
 
-        <p class="hint">Audio en ondertiteling zijn óf <code>for=all</code> óf één of meerdere talen; meerdere talen worden gecombineerd als <code>lang=^nl$|^nld$|^en$|^eng$</code>. Vlaams selecteer je met de Vlaams-checkbox of <code>lang=^nl-BE$:for=best</code>. Twee beste tracks voor Vlaams en Engels: <code>lang=^nl-BE$|^en$:for=best2</code>. Een kale waarde zoals <code>"nl|en":for=best2</code> wordt omgezet naar <code>lang=^nl$|^en$:for=best2</code>.</p>
+        <p class="hint" data-i18n-html="options.trackHint">Audio en ondertiteling zijn óf <code>for=all</code> óf één of meerdere talen; meerdere talen worden gecombineerd als <code>lang=^nl$|^nld$|^en$|^eng$</code>. Vlaams selecteer je met de Vlaams-checkbox of <code>lang=^nl-BE$:for=best</code>. Twee beste tracks voor Vlaams en Engels: <code>lang=^nl-BE$|^en$:for=best2</code>. Een kale waarde zoals <code>"nl|en":for=best2</code> wordt omgezet naar <code>lang=^nl$|^en$:for=best2</code>.</p>
     </section>
 
     <div class="actions">
-        <button type="button" id="save" class="primary">Opslaan</button>
-        <button type="button" id="reset">Standaardwaarden</button>
+        <button type="button" id="save" class="primary" data-i18n="options.save">Opslaan</button>
+        <button type="button" id="reset" data-i18n="options.reset">Standaardwaarden</button>
     </div>
     <p id="status" role="status"></p>
 </main>
+<script src="i18n.js"></script>
 <script src="options.js"></script>
 </body>
 </html>

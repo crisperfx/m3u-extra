@@ -35,13 +35,14 @@ async function loadLiveUi() {
       const version = String(manifest.version || "");
       if (!version) throw new Error("Geen versie in manifest");
       if (compareVersions(version, installed) <= 0) return null;
-      const [html, css, js] = await Promise.all([
+      const [html, css, js, i18n] = await Promise.all([
         fetchText(base, "ui/options.html"),
         fetchText(base, "ui/options.css"),
-        fetchText(base, "ui/options.js")
+        fetchText(base, "ui/options.js"),
+        fetchText(base, "ui/i18n.js").catch(() => "")
       ]);
       if (!html || !css || !js) throw new Error("Onvolledige opties");
-      return { version, html, css, js, updatedAt: Date.now() };
+      return { version, html, css, js, i18n, updatedAt: Date.now() };
     } catch (error) {
       lastError = error;
     }

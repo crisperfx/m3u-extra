@@ -359,18 +359,18 @@ LANGUAGE_CANONICAL_CODES = {
 LANGUAGE_SELECTOR_PATTERNS = {
     "nl": ("^nl$", "^nld$", "^dut$", "^nl-NL$"),
     "nl-be": ("^nl-BE$",),
-    "en": ("^en(?:-[A-Za-z0-9]+)?$", "^eng$"),
-    "fr": ("^fr(?:-[A-Za-z0-9]+)?$", "^fra$", "^fre$"),
-    "de": ("^de(?:-[A-Za-z0-9]+)?$", "^deu$", "^ger$"),
-    "es": ("^es(?:-[A-Za-z0-9]+)?$", "^spa$"),
-    "it": ("^it(?:-[A-Za-z0-9]+)?$", "^ita$"),
-    "pt": ("^pt(?:-[A-Za-z0-9]+)?$", "^por$"),
-    "ja": ("^ja(?:-[A-Za-z0-9]+)?$", "^jpn$"),
-    "ko": ("^ko(?:-[A-Za-z0-9]+)?$", "^kor$"),
-    "zh": ("^zh(?:-[A-Za-z0-9]+)?$", "^zho$", "^chi$"),
-    "ru": ("^ru(?:-[A-Za-z0-9]+)?$", "^rus$"),
-    "ar": ("^ar(?:-[A-Za-z0-9]+)?$", "^ara$"),
-    "hi": ("^hi(?:-[A-Za-z0-9]+)?$", "^hin$"),
+    "en": ("^en(-[A-Za-z0-9]+)?$", "^eng$"),
+    "fr": ("^fr(-[A-Za-z0-9]+)?$", "^fra$", "^fre$"),
+    "de": ("^de(-[A-Za-z0-9]+)?$", "^deu$", "^ger$"),
+    "es": ("^es(-[A-Za-z0-9]+)?$", "^spa$"),
+    "it": ("^it(-[A-Za-z0-9]+)?$", "^ita$"),
+    "pt": ("^pt(-[A-Za-z0-9]+)?$", "^por$"),
+    "ja": ("^ja(-[A-Za-z0-9]+)?$", "^jpn$"),
+    "ko": ("^ko(-[A-Za-z0-9]+)?$", "^kor$"),
+    "zh": ("^zh(-[A-Za-z0-9]+)?$", "^zho$", "^chi$"),
+    "ru": ("^ru(-[A-Za-z0-9]+)?$", "^rus$"),
+    "ar": ("^ar(-[A-Za-z0-9]+)?$", "^ara$"),
+    "hi": ("^hi(-[A-Za-z0-9]+)?$", "^hin$"),
 }
 SIMPLE_LANGUAGE_SELECTOR_PATTERN = re.compile(
     r"^(?:lang=)?"
@@ -612,7 +612,7 @@ def canonical_language_code(code):
 
 
 def expand_language_selector(value):
-    text = str(value or "").strip()
+    text = re.sub(r"\(\?:", "(", str(value or "").strip())
     match = SIMPLE_LANGUAGE_SELECTOR_PATTERN.fullmatch(text)
     if not match:
         return text
@@ -2547,6 +2547,7 @@ class Job:
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
         run_argv = probe_argv(self.argv) if self.needs_stream_selection else self.argv
+        run_argv = expand_language_selectors(run_argv)
         try:
             self.proc = subprocess.Popen(
                 run_argv,

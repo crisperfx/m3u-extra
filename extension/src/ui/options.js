@@ -1,4 +1,5 @@
 const DEFAULTS = Object.freeze({
+    ui_language: "nl",
     server_url: "",
     ext_token: "",
     button_action: "copy_send",
@@ -14,14 +15,14 @@ const DEFAULTS = Object.freeze({
 });
 
 const VIDEO_PRESETS = Object.freeze([
-    ["", "Geen"],
-    ["best", "Beste stream"],
-    ["res=^1920x", "1080p - ^1920x"],
-    ["res=^1280x", "720p - ^1280x"],
-    ["res=^1024x", "576p - ^1024x"],
-    ["res=^768x", "432p - ^768x"],
-    ["res=^3840x", "4K - ^3840x"],
-    ["__custom__", "Aangepast..."]
+    ["", "options.presetNone", "Geen"],
+    ["best", "options.presetBest", "Beste stream"],
+    ["res=^1920x", "", "1080p - ^1920x"],
+    ["res=^1280x", "", "720p - ^1280x"],
+    ["res=^1024x", "", "576p - ^1024x"],
+    ["res=^768x", "", "432p - ^768x"],
+    ["res=^3840x", "", "4K - ^3840x"],
+    ["__custom__", "options.presetCustom", "Aangepast..."]
 ]);
 
 const LANG_KEYS = Object.freeze(["select_audio", "select_subtitle"]);
@@ -47,22 +48,38 @@ const LANG_ALIASES = Object.freeze({
 const LANG_PATTERNS = Object.freeze({
     nl: ["^nl$", "^nld$", "^dut$", "^nl-NL$"],
     "nl-be": ["^nl-BE$"],
-    en: ["^en(?:-[A-Za-z0-9]+)?$", "^eng$"],
-    fr: ["^fr(?:-[A-Za-z0-9]+)?$", "^fra$", "^fre$"],
-    de: ["^de(?:-[A-Za-z0-9]+)?$", "^deu$", "^ger$"],
-    es: ["^es(?:-[A-Za-z0-9]+)?$", "^spa$"],
-    it: ["^it(?:-[A-Za-z0-9]+)?$", "^ita$"],
-    pt: ["^pt(?:-[A-Za-z0-9]+)?$", "^por$"],
-    ja: ["^ja(?:-[A-Za-z0-9]+)?$", "^jpn$"],
-    ko: ["^ko(?:-[A-Za-z0-9]+)?$", "^kor$"],
-    zh: ["^zh(?:-[A-Za-z0-9]+)?$", "^zho$", "^chi$"],
-    ru: ["^ru(?:-[A-Za-z0-9]+)?$", "^rus$"],
-    ar: ["^ar(?:-[A-Za-z0-9]+)?$", "^ara$"],
-    hi: ["^hi(?:-[A-Za-z0-9]+)?$", "^hin$"]
+    en: ["^en(-[A-Za-z0-9]+)?$", "^eng$"],
+    fr: ["^fr(-[A-Za-z0-9]+)?$", "^fra$", "^fre$"],
+    de: ["^de(-[A-Za-z0-9]+)?$", "^deu$", "^ger$"],
+    es: ["^es(-[A-Za-z0-9]+)?$", "^spa$"],
+    it: ["^it(-[A-Za-z0-9]+)?$", "^ita$"],
+    pt: ["^pt(-[A-Za-z0-9]+)?$", "^por$"],
+    ja: ["^ja(-[A-Za-z0-9]+)?$", "^jpn$"],
+    ko: ["^ko(-[A-Za-z0-9]+)?$", "^kor$"],
+    zh: ["^zh(-[A-Za-z0-9]+)?$", "^zho$", "^chi$"],
+    ru: ["^ru(-[A-Za-z0-9]+)?$", "^rus$"],
+    ar: ["^ar(-[A-Za-z0-9]+)?$", "^ara$"],
+    hi: ["^hi(-[A-Za-z0-9]+)?$", "^hin$"]
 });
 const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const byId = (id) => document.getElementById(id);
 let statusTimer = null;
+
+function tr(key, fallback, vars) {
+    if (window.ssI18n) return window.ssI18n.t(key, vars);
+    let text = fallback || key;
+    if (vars) {
+        Object.keys(vars).forEach((name) => {
+            text = text.split("{" + name + "}").join(vars[name]);
+        });
+    }
+    return text;
+}
+
+function videoPresetLabel(entry) {
+    const labelKey = entry[1];
+    return labelKey ? tr(labelKey, entry[2]) : entry[2];
+}
 
 function setStatus(message, isError = false) {
     const element = byId("status");
@@ -129,7 +146,7 @@ function decodeLangSelector(selector) {
             canonical.add(known);
             return;
         }
-        if (!/^\^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?\$$/.test(pattern)) {
+        if (!/^\^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?\$$/.test(pattern)) {
             simple = false;
             return;
         }
@@ -149,13 +166,13 @@ function normalizeCustomLangSelection(value) {
     const key = unquoted.split("=")[0].trim().toLowerCase();
     if (key === "lang") {
         const codes = unquoted.slice(5).split("|").map(cleanCode).filter(Boolean);
-        if (!codes.length || !codes.every((code) => /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?$/.test(code))) return raw;
+        if (!codes.length || !codes.every((code) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?$/.test(code))) return raw;
         const normalized = langSelector(codes);
         return modifier ? normalized + modifier : normalized;
     }
     if (FILTER_KEYS.has(key)) return raw;
     const codes = unquoted.split("|").map(cleanCode).filter(Boolean);
-    if (!codes.length || !codes.every((code) => /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?$/.test(code))) return raw;
+    if (!codes.length || !codes.every((code) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?$/.test(code))) return raw;
     const normalized = langSelector(codes);
     return modifier ? normalized + modifier : normalized;
 }
@@ -296,11 +313,18 @@ function setSelection(key, stored) {
 function normalizeServer(value, required = true) {
     const raw = String(value || "").trim();
     if (!raw) {
-        if (required) throw new Error("Vul een server-URL in");
+        if (required) throw new Error(tr("options.statusServerRequired", "Vul een server-URL in"));
         return "";
     }
-    const url = new URL(raw);
-    if (!/^https?:$/.test(url.protocol)) throw new Error("Gebruik http:// of https://");
+    let url;
+    try {
+        url = new URL(raw);
+    } catch (error) {
+        throw new Error(tr("options.statusServerInvalid", "Ongeldige server-URL"));
+    }
+    if (!/^https?:$/.test(url.protocol)) {
+        throw new Error(tr("options.statusProtocol", "Gebruik http:// of https://"));
+    }
     return url.origin;
 }
 
@@ -327,13 +351,18 @@ function updateYoutubeSubtitleLangs() {
 function buildControls() {
     const videoSelect = byId("select_video_preset");
     videoSelect.replaceChildren();
-    VIDEO_PRESETS.forEach(([value, label]) => {
+    VIDEO_PRESETS.forEach((entry) => {
         const option = document.createElement("option");
-        option.value = value;
-        option.textContent = label;
+        option.value = entry[0];
+        option.textContent = videoPresetLabel(entry);
         videoSelect.append(option);
     });
     videoSelect.addEventListener("change", () => applyVideoPreset());
+    window.addEventListener("languagechange", () => {
+        Array.from(videoSelect.options).forEach((option, index) => {
+            option.textContent = videoPresetLabel(VIDEO_PRESETS[index]);
+        });
+    });
     byId("select_video").addEventListener("input", () => updateForModifier("select_video"));
     byId("youtube_subtitles").addEventListener("change", updateYoutubeSubtitleLangs);
 
@@ -370,6 +399,7 @@ function syncVideoPreset() {
 
 async function load() {
     const values = await getSettings();
+    byId("ui_language").value = values.ui_language || DEFAULTS.ui_language;
     byId("server_url").value = values.server_url || "";
     byId("ext_token").value = values.ext_token || "";
     byId("button_action").value = values.button_action || DEFAULTS.button_action;
@@ -390,6 +420,7 @@ function readForm() {
     const button_action = byId("button_action").value;
     const youtube_button_action = byId("youtube_button_action").value;
     return {
+        ui_language: byId("ui_language").value || DEFAULTS.ui_language,
         server_url: normalizeServer(
             byId("server_url").value,
             button_action !== "copy_only" || youtube_button_action !== "copy_only"
@@ -413,12 +444,12 @@ async function save() {
         const values = readForm();
         const granted = await requestOrigin(values.server_url);
         if (!granted) {
-            setStatus("Host-toestemming geweigerd", true);
+            setStatus(tr("options.statusPermissionDenied", "Host-toestemming geweigerd"), true);
             return;
         }
         await setSettings(values);
         byId("server_url").value = values.server_url;
-        setStatus("Opgeslagen");
+        setStatus(tr("options.statusSaved", "Opgeslagen"));
     } catch (error) {
         setStatus(error.message || String(error), true);
     }
@@ -429,19 +460,31 @@ async function testServer() {
         const server = normalizeServer(byId("server_url").value);
         const granted = await requestOrigin(server);
         if (!granted) {
-            setStatus("Host-toestemming geweigerd", true);
+            setStatus(tr("options.statusPermissionDenied", "Host-toestemming geweigerd"), true);
             return;
         }
         const response = await fetch(server + "/api/health", { method: "GET" });
         if (!response.ok) throw new Error("HTTP " + response.status);
         const data = await response.json();
-        setStatus(data.ok ? "Server OK" : "Server reageert, maar meldt een fout", !data.ok);
+        setStatus(
+            data.ok
+                ? tr("options.statusServerOk", "Server OK")
+                : tr("options.statusServerError", "Server reageert, maar meldt een fout"),
+            !data.ok
+        );
     } catch (error) {
-        setStatus("Server niet bereikbaar: " + (error.message || String(error)), true);
+        setStatus(
+            tr("options.statusUnreachable", "Server niet bereikbaar: {error}", {
+                error: error.message || String(error)
+            }),
+            true
+        );
     }
 }
 
 function reset() {
+    byId("ui_language").value = DEFAULTS.ui_language;
+    if (window.ssI18n) window.ssI18n.setLanguage(DEFAULTS.ui_language);
     byId("server_url").value = "";
     byId("ext_token").value = "";
     byId("button_action").value = DEFAULTS.button_action;
@@ -456,7 +499,7 @@ function reset() {
     setSelection("select_audio", DEFAULTS.select_audio);
     setSelection("select_subtitle", DEFAULTS.select_subtitle);
     syncVideoPreset();
-    setStatus("Standaardwaarden geladen; vul server en token in");
+    setStatus(tr("options.statusDefaults", "Standaardwaarden geladen; vul server en token in"));
 }
 
 document.addEventListener("DOMContentLoaded", () => {

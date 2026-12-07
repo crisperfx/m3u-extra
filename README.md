@@ -70,10 +70,10 @@ For the browser extension, set the server URL to the address you use to open the
 
 The modified extension is included in `extension/`:
 
-- `CrisperfxStreamStudio-1.3.5.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `CrisperfxStreamStudio-1.3.5.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.6.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.6.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
-The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
+The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. Choose the interface language (Nederlands, English or Français) at the top of the options page. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 
 The popup shows the installed Chrome package as **Active**, the effective script version as **Scripts** (the cached live scripts, or the bundled scripts when no newer live scripts were applied), and the newest `extension/src` version from GitHub as **Version Available**. The **Update** button fetches the latest scripts from this GitHub repository, reloads the active page, and shows the fetched version in **Scripts** and briefly on the button, so no extension reinstall is needed for script changes. It also fetches and caches the latest Options page (`ui/options.html`, CSS and JS), so new option fields appear when Options is opened. Chrome cannot replace its own popup/background from JavaScript, so package changes still require installing a new CRX. If GitHub is unreachable, **Version Available** shows `unknown` and the bundled scripts are used.
 

@@ -12,6 +12,17 @@
   };
   const KEYS = Object.keys(DEFAULTS);
   const YOUTUBE_PATTERN = /^https?:\/\/(?:(?:www|m|music)\.)?youtube\.com\/(?:watch\?|shorts\/|live\/|embed\/)|^https?:\/\/(?:www\.)?youtube-nocookie\.com\/embed\/|^https?:\/\/youtu\.be\//i;
+  function tr(key, fallback, vars) {
+    if (window.ssI18n) return window.ssI18n.t(key, vars);
+    let text = fallback || key;
+    if (vars) {
+      Object.keys(vars).forEach((name) => {
+        text = text.split("{" + name + "}").join(vars[name]);
+      });
+    }
+    return text;
+  }
+
   const section = document.getElementById("youtube-section");
   const urlsEl = document.getElementById("youtube-urls");
   const actionEl = document.getElementById("youtube-action");
@@ -40,7 +51,11 @@
   }
 
   function label(action) {
-    return action === "copy_only" ? "copy" : action === "send_only" ? "send" : "copy+send";
+    return action === "copy_only"
+      ? tr("popup.copy", "copy")
+      : action === "send_only"
+        ? tr("popup.send", "send")
+        : tr("popup.copySend", "copy+send");
   }
 
   function endpoint(server) {
@@ -149,7 +164,7 @@
     if (!currentUrls.length) {
       const empty = document.createElement("li");
       empty.className = "youtube-urls-empty";
-      empty.textContent = "Open a YouTube video to prepare a download.";
+      empty.textContent = tr("youtube.openVideo", "Open a YouTube video to prepare a download.");
       urlsEl.append(empty);
       return;
     }
@@ -196,17 +211,21 @@
     const action = cfg.youtube_button_action;
     const data = await payload(cfg);
     if (!data.url) {
-      setStatus("no YouTube video", true);
+      setStatus(tr("youtube.noVideo", "no YouTube video"), true);
       return;
     }
     const parts = [];
     const text = command(data);
     if (action === "copy_only" || action === "copy_send") {
-      parts.push((await copyText(text)) ? "copied" : "copy failed");
+      parts.push(
+        (await copyText(text))
+          ? tr("youtube.copied", "copied")
+          : tr("youtube.copyFailed", "copy failed")
+      );
     }
     if (action === "send_only" || action === "copy_send") {
       if (!cfg.server_url) {
-        parts.push("server not configured");
+        parts.push(tr("youtube.serverNotConfigured", "server not configured"));
       } else {
         try {
           const response = await fetch(endpoint(cfg.server_url), {
@@ -220,13 +239,21 @@
             })
           });
           const result = await response.json();
-          parts.push(result.ok ? "sent" : "error: " + (result.error || ""));
+          parts.push(
+            result.ok
+              ? tr("youtube.sent", "sent")
+              : tr("youtube.errorPrefix", "error: {error}", { error: result.error || "" })
+          );
         } catch (error) {
-          parts.push("offline or no permission: " + ((error && error.message) || error));
+          parts.push(
+            tr("youtube.offlinePermission", "offline or no permission: {error}", {
+              error: (error && error.message) || error
+            })
+          );
         }
       }
     }
-    actionEl.textContent = parts.join(" + ") || "done";
+    actionEl.textContent = parts.join(" + ") || tr("youtube.done", "done");
     actionEl.classList.add("copied");
     actionEl.disabled = true;
     setTimeout(() => {

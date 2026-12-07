@@ -249,18 +249,18 @@ const LANGUAGE_ALIASES = Object.freeze({
 const LANGUAGE_PATTERNS = Object.freeze({
   nl: ['^nl$', '^nld$', '^dut$', '^nl-NL$'],
   'nl-be': ['^nl-BE$'],
-  en: ['^en(?:-[A-Za-z0-9]+)?$', '^eng$'],
-  fr: ['^fr(?:-[A-Za-z0-9]+)?$', '^fra$', '^fre$'],
-  de: ['^de(?:-[A-Za-z0-9]+)?$', '^deu$', '^ger$'],
-  es: ['^es(?:-[A-Za-z0-9]+)?$', '^spa$'],
-  it: ['^it(?:-[A-Za-z0-9]+)?$', '^ita$'],
-  pt: ['^pt(?:-[A-Za-z0-9]+)?$', '^por$'],
-  ja: ['^ja(?:-[A-Za-z0-9]+)?$', '^jpn$'],
-  ko: ['^ko(?:-[A-Za-z0-9]+)?$', '^kor$'],
-  zh: ['^zh(?:-[A-Za-z0-9]+)?$', '^zho$', '^chi$'],
-  ru: ['^ru(?:-[A-Za-z0-9]+)?$', '^rus$'],
-  ar: ['^ar(?:-[A-Za-z0-9]+)?$', '^ara$'],
-  hi: ['^hi(?:-[A-Za-z0-9]+)?$', '^hin$']
+  en: ['^en(-[A-Za-z0-9]+)?$', '^eng$'],
+  fr: ['^fr(-[A-Za-z0-9]+)?$', '^fra$', '^fre$'],
+  de: ['^de(-[A-Za-z0-9]+)?$', '^deu$', '^ger$'],
+  es: ['^es(-[A-Za-z0-9]+)?$', '^spa$'],
+  it: ['^it(-[A-Za-z0-9]+)?$', '^ita$'],
+  pt: ['^pt(-[A-Za-z0-9]+)?$', '^por$'],
+  ja: ['^ja(-[A-Za-z0-9]+)?$', '^jpn$'],
+  ko: ['^ko(-[A-Za-z0-9]+)?$', '^kor$'],
+  zh: ['^zh(-[A-Za-z0-9]+)?$', '^zho$', '^chi$'],
+  ru: ['^ru(-[A-Za-z0-9]+)?$', '^rus$'],
+  ar: ['^ar(-[A-Za-z0-9]+)?$', '^ara$'],
+  hi: ['^hi(-[A-Za-z0-9]+)?$', '^hin$']
 });
 
 const LANGUAGE_PATTERN_OWNERS = (() => {
@@ -296,7 +296,7 @@ function decodeLanguageSelector(value) {
       canonical.add(owner);
       continue;
     }
-    const exact = pattern.match(/^\^([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)\$$/);
+    const exact = pattern.match(/^\^([A-Za-z]{2,3}(-[A-Za-z0-9]+)?)\$$/);
     if (!exact) {
       return { supported: false, canonical: new Set(), extra: [], modifier: '' };
     }
@@ -307,11 +307,15 @@ function decodeLanguageSelector(value) {
   return { supported: true, canonical, extra, modifier: match[2] || '' };
 }
 
-function queueStreamItems(job, kind) {
+function availableQueueStreamItems(job, kind) {
   const streams = job.streams || {};
   const selected = (streams[kind] || []).filter(item => item.track != null);
   const available = ((streams.available_streams || {})[kind] || []).filter(item => item.track != null);
   return available.length ? available : selected;
+}
+
+function configuredQueueStreamItems(job, kind) {
+  return ((job.streams || {})[kind] || []).filter(item => item.track != null);
 }
 
 function selectedTrackIds(job, kind, items) {
@@ -359,9 +363,14 @@ function streamDisplay(kind, stream) {
 function initialTracks(job) {
   const result = {};
   for (const [kind] of QUEUE_FIELDS) {
-    const items = queueStreamItems(job, kind);
-    if (!items.length) continue;
-    result[kind] = selectedTrackIds(job, kind, items);
+    const configured = configuredQueueStreamItems(job, kind);
+    if (configured.length) {
+      result[kind] = configured.map(item => String(item.track));
+      continue;
+    }
+    const items = availableQueueStreamItems(job, kind);
+    const text = String((job.selectors || {})[kind] || '').trim();
+    result[kind] = items.length && text ? selectedTrackIds(job, kind, items) : [];
   }
   return result;
 }
@@ -380,15 +389,31 @@ function buildQueueEditor(job) {
     wrap.append(probeHint);
   }
 
-  const hasTracks = QUEUE_FIELDS.some(([kind]) => queueStreamItems(job, kind).length > 0);
+  const hasTracks = QUEUE_FIELDS.some(([kind]) => availableQueueStreamItems(job, kind).length > 0);
   const draft = queueDrafts[job.id] || (hasTracks
     ? { mode: 'tracks', tracks: initialTracks(job) }
     : { mode: 'selector', ...(job.selectors || {}) });
   if (!draft.all) draft.all = {};
+  if (draft.showAll == null) draft.showAll = false;
   queueDrafts[job.id] = draft;
 
   const quick = document.createElement('div');
   quick.className = 'track-quick';
+  const availableTotal = QUEUE_FIELDS.reduce((total, [kind]) => total + availableQueueStreamItems(job, kind).length, 0);
+  const configuredTotal = QUEUE_FIELDS.reduce((total, [kind]) => total + configuredQueueStreamItems(job, kind).length, 0);
+  if (draft.mode === 'tracks' && availableTotal > configuredTotal) {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = `btn tiny subtle${draft.showAll ? ' active' : ''}`;
+    moreBtn.textContent = T(draft.showAll ? 'action.lessStreams' : 'action.moreStreams');
+    moreBtn.setAttribute('aria-pressed', String(draft.showAll));
+    moreBtn.onclick = () => {
+      draft.showAll = !draft.showAll;
+      queueDrafts[job.id] = draft;
+      renderQueue(lastJobs);
+    };
+    quick.append(moreBtn);
+  }
   for (const [kind, labelKey] of [['audio', 'action.allAudio'], ['subtitle', 'action.allSubs']]) {
     const active = draft.mode === 'tracks' ? !!draft.all[kind] : draft[kind] === 'for=all';
     const btn = document.createElement('button');
@@ -414,11 +439,13 @@ function buildQueueEditor(job) {
     hint.className = 'edit-hint';
     hint.textContent = T('edit.hint');
     wrap.append(hint);
+    let renderedGroups = 0;
     for (const [kind, labelKey] of QUEUE_FIELDS) {
-      const items = queueStreamItems(job, kind);
+      const items = draft.showAll ? availableQueueStreamItems(job, kind) : configuredQueueStreamItems(job, kind);
       if (!items.length) continue;
       if (!draft.tracks) draft.tracks = {};
       if (!Array.isArray(draft.tracks[kind])) draft.tracks[kind] = initialTracks(job)[kind] || [];
+      renderedGroups += 1;
       const group = document.createElement('div');
       group.className = 'track-group';
       const label = document.createElement('div');
@@ -452,6 +479,12 @@ function buildQueueEditor(job) {
         group.append(row);
       }
       wrap.append(group);
+    }
+    if (!renderedGroups) {
+      const empty = document.createElement('div');
+      empty.className = 'edit-hint';
+      empty.textContent = T('edit.noConfigured');
+      wrap.append(empty);
     }
   } else {
     draft.mode = 'selector';

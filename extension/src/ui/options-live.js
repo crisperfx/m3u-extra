@@ -139,6 +139,9 @@
     document.head.replaceChildren(style);
     document.body.innerHTML = doc.body ? doc.body.innerHTML : "";
     document.body.querySelectorAll("script").forEach((node) => node.remove());
+    const i18nScript = document.createElement("script");
+    i18nScript.textContent = assets.i18n || "";
+    document.body.append(i18nScript);
     const script = document.createElement("script");
     script.textContent = assets.js || "";
     document.body.append(script);

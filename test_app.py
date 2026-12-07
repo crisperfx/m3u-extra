@@ -1548,7 +1548,7 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertNotIn("--select-subtitle", result)
 
     def test_expand_language_selector_accepts_french_aliases(self):
-        expected = "lang=^fr(?:-[A-Za-z0-9]+)?$|^fra$|^fre$"
+        expected = "lang=^fr(-[A-Za-z0-9]+)?$|^fra$|^fre$"
         for value in (
             "lang=^fr$",
             "lang=^fra$",
@@ -1557,6 +1557,14 @@ class JobStreamEditTests(unittest.TestCase):
             "lang=^fr$|^fre$",
         ):
             self.assertEqual(app_module.expand_language_selector(value), expected)
+
+    def test_expand_language_selector_removes_unsupported_noncapturing_groups(self):
+        self.assertEqual(
+            app_module.expand_language_selector(
+                "lang=^en(?:-[A-Za-z0-9]+)?$|^eng$|^fr(?:-[A-Za-z0-9]+)?$"
+            ),
+            "lang=^en(-[A-Za-z0-9]+)?$|^eng$|^fr(-[A-Za-z0-9]+)?$",
+        )
 
     def test_parse_command_expands_audio_and_subtitle_language_aliases(self):
         command = (
@@ -1569,11 +1577,11 @@ class JobStreamEditTests(unittest.TestCase):
             argv = app_module.parse_command(command)
         self.assertEqual(
             app_module.option_value(argv, "--select-audio"),
-            "lang=^fr(?:-[A-Za-z0-9]+)?$|^fra$|^fre$",
+            "lang=^fr(-[A-Za-z0-9]+)?$|^fra$|^fre$",
         )
         self.assertEqual(
             app_module.option_value(argv, "--select-subtitle"),
-            "lang=^fr(?:-[A-Za-z0-9]+)?$|^fra$|^fre$:for=best",
+            "lang=^fr(-[A-Za-z0-9]+)?$|^fra$|^fre$:for=best",
         )
         self.assertEqual(app_module.option_value(argv, "--select-video"), "lang=^fr$")
 
@@ -2316,11 +2324,12 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="versionScripts"', html)
         self.assertIn(".version.scripts", css)
         self.assertIn("function wp2VCompare", popup)
-        self.assertIn('c.textContent="Active: "+(t||"unknown")', popup)
-        self.assertIn('s.textContent="Scripts: "+(i||"unknown")', popup)
-        self.assertIn('a.textContent="Version Available: "+(r||"unknown")', popup)
+        self.assertIn('ssT("popup.activeVersion","Active: {version}"', popup)
+        self.assertIn('ssT("popup.scriptsVersion","Scripts: {version}"', popup)
+        self.assertIn('ssT("popup.availableVersion","Version Available: {version}"', popup)
         self.assertIn('e.wp2Live&&e.wp2Live.version', popup)
-        self.assertIn('if(r&&r.data&&r.data.version){await wp2ShowVersion(),liveBtn.textContent="Updated "+r.data.version}', popup)
+        self.assertIn('ssT("popup.updated","Updated {version}"', popup)
+        self.assertIn('<script src="i18n.js"></script>', html)
         self.assertNotIn('c.textContent="Active: "+r.data.version', popup)
         self.assertIn("async function liveAvailableVersion()", background)
         self.assertIn('if("LIVE_VERSION"===e.type){liveAvailableVersion()', background)

@@ -13,9 +13,10 @@
         #liveOptions[hidden] { display: none; }
     </style>
 </head>
-<body>
-<p id="status">Opties laden…</p>
-<iframe id="liveOptions" title="Opties" hidden></iframe>
+<body data-i18n-title="options.documentTitle">
+<p id="status" data-i18n="options.loading">Opties laden…</p>
+<iframe id="liveOptions" title="Opties" data-i18n-title="options.documentTitle" hidden></iframe>
+<script src="i18n.js"></script>
 <script src="options-shell.js"></script>
 </body>
 </html>
