@@ -2,6 +2,7 @@ FROM alpine:3.21 AS ndl-build
 
 ARG NDL_COMMIT=7849be8437148b33324d5ba298804d49d3add3d8
 ARG DOTNET_SDK_VERSION=10.0.300
+ARG TARGETARCH
 
 RUN apk add --no-cache \
       bash \
@@ -14,9 +15,11 @@ RUN apk add --no-cache \
       icu-data-full \
       zlib-static \
       openssl-dev \
-      openssl-libs-static
+      openssl-libs-static \
+ && for t in aarch64-linux-gnu x86_64-linux-gnu; do ln -sf "$(command -v objcopy)" "/usr/local/bin/${t}-objcopy"; done
 
-RUN wget -nv "https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_SDK_VERSION}/dotnet-sdk-${DOTNET_SDK_VERSION}-linux-musl-x64.tar.gz" -O /tmp/dotnet-sdk.tar.gz \
+RUN case "${TARGETARCH:-amd64}" in amd64) echo x64 ;; arm64) echo arm64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac > /tmp/dotnet-arch \
+ && wget -nv "https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_SDK_VERSION}/dotnet-sdk-${DOTNET_SDK_VERSION}-linux-musl-$(cat /tmp/dotnet-arch).tar.gz" -O /tmp/dotnet-sdk.tar.gz \
  && mkdir -p /opt/dotnet \
  && tar -xzf /tmp/dotnet-sdk.tar.gz -C /opt/dotnet \
  && rm -f /tmp/dotnet-sdk.tar.gz
@@ -30,12 +33,30 @@ WORKDIR /src
 RUN wget -nv "https://codeload.github.com/nilaoda/N_m3u8DL-RE/tar.gz/${NDL_COMMIT}" -O /tmp/ndl-src.tar.gz \
  && tar -xzf /tmp/ndl-src.tar.gz -C /src --strip-components=1 \
  && rm -f /tmp/ndl-src.tar.gz \
- && dotnet publish src/N_m3u8DL-RE -r linux-musl-x64 -c Release -o /out
+ && dotnet publish src/N_m3u8DL-RE -r "linux-musl-$(cat /tmp/dotnet-arch)" -c Release -o /out
+
+FROM python:3.12-slim AS bento4-build
+
+# Bento4 only publishes x86_64 Linux binaries, so build mp4decrypt from source.
+ARG BENTO4_VERSION=1.6.0-641
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl cmake make g++ \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://codeload.github.com/axiomatic-systems/Bento4/tar.gz/refs/tags/v${BENTO4_VERSION}" -o /tmp/bento4.tar.gz \
+ && mkdir -p /src/bento4 \
+ && tar -xzf /tmp/bento4.tar.gz -C /src/bento4 --strip-components=1 \
+ && cmake -S /src/bento4 -B /src/bento4/build -DCMAKE_BUILD_TYPE=Release \
+ && cmake --build /src/bento4/build --target mp4decrypt -j"$(nproc)" \
+ && install -m 0755 /src/bento4/build/mp4decrypt /out-mp4decrypt
 
 FROM python:3.12-slim
 
-ARG BENTO4_VERSION=1-6-0-641
-ARG FFMPEG_URL=https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-02-15-56/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz
+ARG TARGETARCH
+ARG FFMPEG_RELEASE=autobuild-2026-12-02-15-56
+ARG FFMPEG_BUILD=ffmpeg-n9.1-7-gb19b76de55
+ARG FFMPEG_VARIANT=gpl-9.1
 ARG DENO_VERSION=2.9.8
 
 LABEL org.opencontainers.image.source="https://github.com/crisperfx/m3u-extra" \
@@ -50,9 +71,10 @@ ENV PYTHONUNBUFFERED=1 \
     FFMPEG_BINARY=/usr/bin/ffmpeg \
     MP4DECRYPT_BINARY=/usr/local/bin/mp4decrypt
 
-RUN apt-get update \
+RUN case "${TARGETARCH:-amd64}" in amd64) ffarch=linux64 ;; arm64) ffarch=linuxarm64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac \
+  && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils mkvtoolnix libstdc++6 \
-  && curl -fsSL "$FFMPEG_URL" -o /tmp/ffmpeg.tar.xz \
+  && curl -fsSL "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/${FFMPEG_RELEASE}/${FFMPEG_BUILD}-${ffarch}-${FFMPEG_VARIANT}.tar.xz" -o /tmp/ffmpeg.tar.xz \
   && mkdir -p /tmp/ffmpeg \
   && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=2 \
   && test -x /tmp/ffmpeg/ffmpeg \
@@ -64,7 +86,8 @@ RUN apt-get update \
   && /usr/bin/ffmpeg -version \
   && rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz /var/lib/apt/lists/*
 
-RUN curl -fsSL "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-x86_64-unknown-linux-gnu.zip" -o /tmp/deno.zip \
+RUN case "${TARGETARCH:-amd64}" in amd64) denoarch=x86_64 ;; arm64) denoarch=aarch64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac \
+  && curl -fsSL "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-${denoarch}-unknown-linux-gnu.zip" -o /tmp/deno.zip \
   && unzip -q /tmp/deno.zip -d /usr/local/bin \
   && chmod 0755 /usr/local/bin/deno \
   && rm -f /tmp/deno.zip \
@@ -74,10 +97,7 @@ COPY --from=ndl-build /out/N_m3u8DL-RE /usr/local/bin/N_m3u8DL-RE
 
 RUN chmod 0755 /usr/local/bin/N_m3u8DL-RE
 
-RUN curl -fsSL "https://www.bok.net/Bento4/binaries/Bento4-SDK-${BENTO4_VERSION}.x86_64-unknown-linux.zip" -o /tmp/bento4.zip \
- && unzip -j /tmp/bento4.zip '*/bin/mp4decrypt' -d /usr/local/bin \
- && chmod 0755 /usr/local/bin/mp4decrypt \
- && rm -f /tmp/bento4.zip
+COPY --from=bento4-build /out-mp4decrypt /usr/local/bin/mp4decrypt
 
 WORKDIR /app
 

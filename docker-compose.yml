@@ -1,5 +1,6 @@
 services:
   ndl-web:
+    build: .
     image: crisperfx/m3u-extra:latest
     container_name: ndl-web
     ports:
