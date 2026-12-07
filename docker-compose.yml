@@ -13,6 +13,7 @@ services:
       MAX_CONCURRENT: "3"
       SETTINGS_DIR: /settings
       YOUTUBE_COOKIES_FILE: ${YOUTUBE_COOKIES_FILE:-/settings/youtube-cookies.txt}
+      YOUTUBE_PROXY: ${YOUTUBE_PROXY:-}
       WEB_USER: ${WEB_USER:-}
       WEB_PASSWORD: ${WEB_PASSWORD:-}
       EXT_TOKEN: ${EXT_TOKEN:-}

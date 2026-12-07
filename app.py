@@ -30,6 +30,7 @@ YOUTUBE_DL_BINARY = (
 )
 YOUTUBE_COOKIES_FILE = os.environ.get("YOUTUBE_COOKIES_FILE", "").strip()
 YOUTUBE_COOKIES_MAX_BYTES = 512 * 1024
+YOUTUBE_PROXY = os.environ.get("YOUTUBE_PROXY", "").strip()
 FFMPEG_BINARY = os.environ.get("FFMPEG_BINARY") or shutil.which("ffmpeg") or "ffmpeg"
 FFPROBE_BINARY = (
     os.environ.get("FFPROBE_BINARY")
@@ -2664,6 +2665,15 @@ class Job:
         return True
 
 
+def youtube_run_argv(argv):
+    """Add --proxy at launch time so proxy credentials never end up in the
+    stored command, job history or the web UI."""
+    argv = list(argv)
+    if not YOUTUBE_PROXY or not argv or "--proxy" in argv:
+        return argv
+    return [argv[0], "--proxy", YOUTUBE_PROXY, *argv[1:]]
+
+
 class YoutubeJob(Job):
     def __init__(self, url, argv, title, options, save_dir, save_name, folder_name, cookies_file=None):
         super().__init__(shlex.join(argv), argv, title_override=title)
@@ -2802,7 +2812,7 @@ class YoutubeJob(Job):
         env["TERM"] = "xterm"
         try:
             self.proc = subprocess.Popen(
-                self.argv,
+                youtube_run_argv(self.argv),
                 cwd=str(DOWNLOAD_DIR),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -2965,6 +2975,7 @@ def health():
             "youtube_cookies": bool(
                 YOUTUBE_COOKIES_FILE and Path(YOUTUBE_COOKIES_FILE).is_file()
             ),
+            "youtube_proxy": bool(YOUTUBE_PROXY),
             "download_dir": str(DOWNLOAD_DIR),
             "max_concurrent": MAX_CONCURRENT,
         }
