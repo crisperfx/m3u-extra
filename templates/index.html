@@ -144,28 +144,28 @@
       <ul id="youtube-queue" class="list compact-list"></ul>
     </section>
 
-    <div class="columns">
-      <div class="task-stack">
-        <section class="panel" id="streamhubs-tasks-panel" data-task-tab="ndl">
+    <div class="task-lists">
+      <div class="task-grid">
+        <section class="panel">
           <div class="panel-head">
             <div>
-              <span class="eyebrow" data-i18n="panel.tasks">Taken</span>
-              <h2><span data-i18n="panel.ndlTasks">Streamhub-taken</span> <span id="streamhubs-job-count" class="count"></span></h2>
+              <span class="eyebrow" data-i18n="panel.busyHint">Bezig</span>
+              <h2><span data-i18n="panel.busyTasks">Bezige taken</span> <span id="busy-job-count" class="count"></span></h2>
             </div>
           </div>
-          <ul id="streamhubs-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
+          <ul id="busy-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
         </section>
-        <section class="panel" id="videohub-tasks-panel" data-task-tab="youtube" hidden>
+        <section class="panel">
           <div class="panel-head">
             <div>
-              <span class="eyebrow" data-i18n="panel.tasks">Taken</span>
-              <h2><span data-i18n="panel.youtubeTasks">VideoHub-taken</span> <span id="videohub-job-count" class="count"></span></h2>
+              <span class="eyebrow" data-i18n="panel.finishedHint">Klaar</span>
+              <h2><span data-i18n="panel.finishedTasks">Afgewerkte taken</span> <span id="finished-job-count" class="count"></span></h2>
             </div>
           </div>
-          <ul id="videohub-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
+          <ul id="finished-jobs" class="list"><li class="empty" data-i18n="empty.noJobs">Nog geen taken</li></ul>
         </section>
       </div>
-      <section class="panel">
+      <section class="panel files-panel">
         <div class="panel-head">
           <div>
             <span class="eyebrow" data-i18n="panel.storage">Opslag</span>

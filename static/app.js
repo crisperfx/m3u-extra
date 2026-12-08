@@ -7,10 +7,10 @@ const clearBtn = document.getElementById('clear');
 const openLogBtn = document.getElementById('openLog');
 const errorEl = document.getElementById('error');
 const healthEl = document.getElementById('health');
-const streamhubsJobsEl = document.getElementById('streamhubs-jobs');
-const streamhubsJobCount = document.getElementById('streamhubs-job-count');
-const videohubJobsEl = document.getElementById('videohub-jobs');
-const videohubJobCount = document.getElementById('videohub-job-count');
+const busyJobsEl = document.getElementById('busy-jobs');
+const busyJobCount = document.getElementById('busy-job-count');
+const finishedJobsEl = document.getElementById('finished-jobs');
+const finishedJobCount = document.getElementById('finished-job-count');
 const queueEl = document.getElementById('queue');
 const queuePanel = document.getElementById('queuePanel');
 const queueCount = document.getElementById('queue-count');
@@ -26,10 +26,7 @@ const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
   youtube: document.getElementById('panel-youtube')
 };
-const taskPanels = {
-  ndl: document.getElementById('streamhubs-tasks-panel'),
-  youtube: document.getElementById('videohub-tasks-panel')
-};
+
 const youtubeUrlEl = document.getElementById('youtube-url');
 const youtubeTitleEl = document.getElementById('youtube-title');
 const youtubeQualityEl = document.getElementById('youtube-quality');
@@ -131,7 +128,7 @@ function renderJobList(jobs, kind, listEl, countEl) {
     const collapsed = collapsedJobs.has(job.id);
     const toggle = document.createElement('button');
     toggle.className = 'job-toggle';
-    toggle.textContent = collapsed ? '▸' : '▾';
+    toggle.textContent = collapsed ? '+' : '-';
     toggle.title = T('action.toggleDetails');
     toggle.setAttribute('aria-expanded', String(!collapsed));
     toggle.onclick = () => {
@@ -218,9 +215,129 @@ function renderJobList(jobs, kind, listEl, countEl) {
   }
 }
 
+function renderJobItem(job, isFinishedList) {
+  const li = document.createElement('li');
+  li.className = 'job';
+  const top = document.createElement('div');
+  top.className = 'job-top';
+  if (!jobStatuses.has(job.id)) {
+    if (isFinishedList || job.status !== 'running') collapsedJobs.add(job.id);
+    jobStatuses.set(job.id, job.status);
+  } else if (job.status === 'running' && jobStatuses.get(job.id) !== 'running' && !isFinishedList) {
+    collapsedJobs.delete(job.id);
+    jobStatuses.set(job.id, job.status);
+  } else if (job.status !== jobStatuses.get(job.id)) {
+    jobStatuses.set(job.id, job.status);
+  }
+  const collapsed = collapsedJobs.has(job.id);
+  const toggle = document.createElement('button');
+  toggle.className = 'job-toggle';
+  toggle.textContent = collapsed ? '+' : '-';
+  toggle.title = T('action.toggleDetails');
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  toggle.onclick = () => {
+    if (collapsed) collapsedJobs.delete(job.id); else collapsedJobs.add(job.id);
+    renderJobs(lastJobs);
+  };
+  const title = document.createElement('span');
+  title.className = 'job-title';
+  title.textContent = job.kind === 'youtube' ? `VideoHub - ${job.title || job.url}` : (job.title || job.command);
+  title.title = job.command;
+  const phase = document.createElement('span');
+  phase.className = `job-phase chip ${statusClass(job)}`;
+  phase.textContent = phaseLabel(job);
+  const pctTop = document.createElement('span');
+  pctTop.className = `job-pct${job.progress == null ? '' : ' has-value'}`;
+  pctTop.textContent = job.progress == null ? T('common.dash') : `${job.progress}%`;
+  top.append(toggle, title, phase, pctTop);
+  const details = document.createElement('div');
+  details.className = 'job-details';
+  details.hidden = collapsed;
+  const meta = document.createElement('div');
+  meta.className = 'job-meta';
+  const time = document.createElement('span');
+  time.textContent = formatTime(job.created);
+  meta.append(time);
+  if (job.detail) {
+    const detail = document.createElement('span');
+    detail.className = 'job-detail';
+    detail.textContent = job.detail.length > 60 ? `${job.detail.slice(0, 60)}...` : job.detail;
+    detail.title = job.detail;
+    meta.append(detail);
+  }
+  const mini = document.createElement('span');
+  mini.className = 'mini';
+  const fill = document.createElement('i');
+  fill.style.width = `${job.progress == null ? 0 : job.progress}%`;
+  mini.append(fill);
+  meta.append(mini);
+  const actions = document.createElement('div');
+  actions.className = 'job-actions';
+  if (job.status !== 'queued') {
+    const logBtn = document.createElement('button');
+    logBtn.className = 'btn tiny';
+    logBtn.textContent = T('action.log');
+    logBtn.onclick = () => window.open(`/log/${job.id}`, '_blank');
+    actions.append(logBtn);
+  }
+  if (job.status === 'running' || job.status === 'queued') {
+    const stopJobBtn = document.createElement('button');
+    stopJobBtn.className = 'btn tiny danger';
+    stopJobBtn.textContent = T('action.stop');
+    stopJobBtn.onclick = async () => {
+      try { await api(`/api/jobs/${job.id}/cancel`, { method: 'POST' }); await refreshJobs(); }
+      catch (e) { showError(e.message); }
+    };
+    actions.append(stopJobBtn);
+  }
+  if (job.status === 'failed') {
+    const retryBtn = document.createElement('button');
+    retryBtn.className = 'btn tiny';
+    retryBtn.textContent = T('action.retry');
+    retryBtn.onclick = async () => {
+      retryBtn.disabled = true;
+      try {
+        await api(`/api/jobs/${job.id}/retry`, { method: 'POST' });
+        await refreshJobs();
+      } catch (e) {
+        showError(e.message);
+        retryBtn.disabled = false;
+      }
+    };
+    actions.append(retryBtn);
+  }
+  meta.append(actions);
+  details.append(meta);
+  const streamBlock = window.renderSelectedStreams ? window.renderSelectedStreams(job) : null;
+  if (streamBlock) details.append(streamBlock);
+  const activeBlock = window.renderActiveStream ? window.renderActiveStream(job) : null;
+  if (activeBlock) details.append(activeBlock);
+  li.append(top, details);
+  return li;
+}
+
 function renderJobs(jobs) {
-  renderJobList(jobs, 'ndl', streamhubsJobsEl, streamhubsJobCount);
-  renderJobList(jobs, 'youtube', videohubJobsEl, videohubJobCount);
+  const maxTasks = (window.__maxTasksSetting != null ? window.__maxTasksSetting : 5);
+  const ndlJobs = jobs.filter(j => (j.kind || 'ndl') === 'ndl');
+  const youtubeJobs = jobs.filter(j => (j.kind || 'youtube') === 'youtube');
+  const busy = [...ndlJobs, ...youtubeJobs].filter(j => ['running', 'queued', 'needs_selection'].includes(j.status)).slice(0, maxTasks);
+  const finished = [...ndlJobs, ...youtubeJobs].filter(j => ['done', 'failed', 'cancelled'].includes(j.status)).slice(0, maxTasks);
+  busyJobsEl.innerHTML = '';
+  finishedJobsEl.innerHTML = '';
+  busyJobCount.textContent = busy.length ? `(${busy.length})` : '';
+  finishedJobCount.textContent = finished.length ? `(${finished.length})` : '';
+  if (!busy.length) busyJobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
+  else {
+    for (const job of busy) {
+      busyJobsEl.appendChild(renderJobItem(job, false));
+    }
+  }
+  if (!finished.length) finishedJobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
+  else {
+    for (const job of finished) {
+      finishedJobsEl.appendChild(renderJobItem(job, true));
+    }
+  }
 }
 
 const QUEUE_FIELDS = [
@@ -815,7 +932,7 @@ async function submitJob(queue) {
       body: JSON.stringify({ command, queue })
     });
     await refreshJobs();
-    if (isMobile) streamhubsJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (isMobile && busyJobsEl) busyJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
     showError(e.message);
   } finally {
@@ -840,9 +957,6 @@ function switchTab(name) {
     button.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   Object.entries(tabPanels).forEach(([key, panel]) => {
-    if (panel) panel.hidden = key !== target;
-  });
-  Object.entries(taskPanels).forEach(([key, panel]) => {
     if (panel) panel.hidden = key !== target;
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
@@ -891,8 +1005,8 @@ async function submitYoutube(queue) {
       })
     });
     await refreshJobs();
-    if (window.matchMedia('(max-width: 720px)').matches) {
-      videohubJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (window.matchMedia('(max-width: 720px)').matches && busyJobsEl) {
+      busyJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   } catch (e) {
     showYoutubeError(e.message);
@@ -976,7 +1090,18 @@ window.addEventListener('languagechange', () => {
   refreshFiles();
 });
 
-refreshJobs();
-refreshFiles();
+async function loadAppSettings() {
+  try {
+    const res = await fetch('/api/settings');
+    const data = await res.json();
+    window.__maxTasksSetting = data.max_tasks || 5;
+  } catch (e) {
+    window.__maxTasksSetting = 5;
+  }
+}
+loadAppSettings().then(() => {
+  refreshJobs();
+  refreshFiles();
+});
 setInterval(refreshJobs, 2500);
 setInterval(refreshFiles, 6000);

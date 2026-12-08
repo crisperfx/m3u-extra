@@ -1153,6 +1153,7 @@ class SettingsAndQueueTests(unittest.TestCase):
                         "folder_uploader_tag": False,
                         "folder_resolution_tag": False,
                         "avoid_dv_video": True,
+                        "max_tasks": 5,
                     },
                 )
 
@@ -2401,16 +2402,14 @@ class StaticAssetTests(unittest.TestCase):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         for marker in (
-            'id="streamhubs-jobs"',
-            'id="streamhubs-job-count"',
-            'id="videohub-jobs"',
-            'id="videohub-job-count"',
-            'id="streamhubs-tasks-panel" data-task-tab="ndl"',
-            'id="videohub-tasks-panel" data-task-tab="youtube" hidden',
+            'id="busy-jobs"',
+            'id="busy-job-count"',
+            'id="finished-jobs"',
+            'id="finished-job-count"',
         ):
             self.assertIn(marker, html)
-        self.assertIn("renderJobList(jobs, 'ndl', streamhubsJobsEl", js)
-        self.assertIn("renderJobList(jobs, 'youtube', videohubJobsEl", js)
+        self.assertIn("renderJobItem(job, false)", js)
+        self.assertIn("renderJobItem(job, true)", js)
 
     def test_visible_app_uses_streamhub_and_videohub_names(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
@@ -2486,7 +2485,7 @@ class StaticAssetTests(unittest.TestCase):
         js = app_module.STATIC_DIR.joinpath("options.js").read_text(encoding="utf-8")
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
-        self.assertEqual(html.count('class="options-group"'), 5)
+        self.assertEqual(html.count('class="options-group"'), 6)
         self.assertIn('class="options-actions"', html)
         self.assertIn('data-i18n="options.subtitle">Instellingen</span>', html)
         self.assertIn('class="option-item', html)

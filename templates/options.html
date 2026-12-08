@@ -90,6 +90,14 @@
             <small data-i18n="options.autoStartHelp">Uit: nieuwe downloads gaan naar de wachtrij en starten pas via Wachtrij starten.</small>
           </div>
         </section>
+        <section class="options-group">
+          <h3 data-i18n="options.groupTasks">Takenlijsten</h3>
+          <div class="option-item column">
+            <label class="option-label" for="maxTasks" data-i18n="options.maxTasks">Max. taken per lijst</label>
+            <input type="number" id="maxTasks" class="text-box" min="1" max="100" value="5">
+            <small data-i18n="options.maxTasksHelp">Beperkt het aantal getoonde taken in de actieve en afgewerkte lijst (standaard 5).</small>
+          </div>
+        </section>
         <div class="options-actions">
           <p id="error" class="error"></p>
           <button id="saveOptions" class="btn primary" data-i18n="action.save">Opslaan</button>

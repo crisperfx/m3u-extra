@@ -63,6 +63,7 @@ DEFAULT_SETTINGS = {
     "folder_uploader_tag": False,
     "folder_resolution_tag": False,
     "avoid_dv_video": True,
+    "max_tasks": 5,
 }
 JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
@@ -226,6 +227,13 @@ def save_settings(data):
             current["folder_resolution_tag"] = bool(data.get("folder_resolution_tag"))
         if "avoid_dv_video" in data:
             current["avoid_dv_video"] = bool(data.get("avoid_dv_video"))
+        if "max_tasks" in data:
+            try:
+                max_tasks = int(data.get("max_tasks"))
+            except (TypeError, ValueError):
+                raise ValueError("Ongeldig max aantal taken")
+            max_tasks = max(1, min(100, max_tasks))
+            current["max_tasks"] = max_tasks
     with _settings_lock:
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         SETTINGS_FILE.write_text(

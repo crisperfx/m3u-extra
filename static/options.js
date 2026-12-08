@@ -6,6 +6,7 @@ const folderUploaderEl = document.getElementById('folderUploaderTag');
 const folderResolutionEl = document.getElementById('folderResolutionTag');
 const avoidDvVideoEl = document.getElementById('avoidDvVideo');
 const autoStartEl = document.getElementById('autoStart');
+const maxTasksEl = document.getElementById('maxTasks');
 const saveBtn = document.getElementById('saveOptions');
 const errorEl = document.getElementById('error');
 const savedEl = document.getElementById('saved');
@@ -33,6 +34,7 @@ async function loadOptions() {
     folderResolutionEl.checked = data.folder_resolution_tag === true;
     avoidDvVideoEl.checked = data.avoid_dv_video !== false;
     autoStartEl.checked = data.auto_start !== false;
+    maxTasksEl.value = String(data.max_tasks || 5);
     savedEl.hidden = true;
   } catch (e) {
     errorEl.textContent = e.message;
@@ -54,7 +56,8 @@ saveBtn.onclick = async () => {
         folder_uploader_tag: folderUploaderEl.checked,
         folder_resolution_tag: folderResolutionEl.checked,
         avoid_dv_video: avoidDvVideoEl.checked,
-        auto_start: autoStartEl.checked
+        auto_start: autoStartEl.checked,
+        max_tasks: parseInt(maxTasksEl.value, 10)
       })
     });
     const data = await response.json();
