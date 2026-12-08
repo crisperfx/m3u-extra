@@ -2423,7 +2423,7 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("'panel.ndlQueue': 'Streamhub-wachtrij'", i18n)
         self.assertIn("'panel.youtubeTasks': 'VideoHub-taken'", i18n)
         self.assertNotIn("StreamHubs", i18n)
-        self.assertIn("`VideoHub · ${job.title || job.url}`", js)
+        self.assertIn("`VideoHub - ${job.title || job.url}`", js)
 
     def test_youtube_queue_editor_and_subtitle_langs_present(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")

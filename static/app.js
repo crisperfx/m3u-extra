@@ -8,8 +8,10 @@ const errorEl = document.getElementById('error');
 const healthEl = document.getElementById('health');
 const busyJobsEl = document.getElementById('busy-jobs');
 const busyJobCount = document.getElementById('busy-job-count');
+const busyJobsPagerEl = document.getElementById('busy-jobs-pager');
 const finishedJobsEl = document.getElementById('finished-jobs');
 const finishedJobCount = document.getElementById('finished-job-count');
+const finishedJobsPagerEl = document.getElementById('finished-jobs-pager');
 const queueEl = document.getElementById('queue');
 const queuePanel = document.getElementById('queuePanel');
 const queueCount = document.getElementById('queue-count');
@@ -50,6 +52,8 @@ let editingJobId = null;
 const queueDrafts = {};
 const collapsedJobs = new Set();
 const jobStatuses = new Map();
+let busyPage = 0;
+let finishedPage = 0;
 let healthOk = null;
 let healthKey = 'health.connecting';
 
@@ -101,127 +105,29 @@ function setActiveJob(job) {
   openLogBtn.dataset.job = job ? job.id : '';
 }
 
-function renderJobList(jobs, kind, listEl, countEl) {
-  const matching = jobs.filter(job => (job.kind || 'ndl') === kind);
-  listEl.innerHTML = '';
-  countEl.textContent = matching.length ? `(${matching.length})` : '';
-  if (!matching.length) {
-    listEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
-    return;
-  }
-  for (const job of matching) {
-    const li = document.createElement('li');
-    li.className = 'job';
-
-    const top = document.createElement('div');
-    top.className = 'job-top';
-    if (!jobStatuses.has(job.id)) {
-      if (job.status !== 'running') collapsedJobs.add(job.id);
-      jobStatuses.set(job.id, job.status);
-    } else if (job.status === 'running' && jobStatuses.get(job.id) !== 'running') {
-      collapsedJobs.delete(job.id);
-      jobStatuses.set(job.id, job.status);
-    } else if (job.status !== jobStatuses.get(job.id)) {
-      jobStatuses.set(job.id, job.status);
-    }
-    const collapsed = collapsedJobs.has(job.id);
-    const toggle = document.createElement('button');
-    toggle.className = 'job-toggle';
-    toggle.textContent = collapsed ? '+' : '-';
-    toggle.title = T('action.toggleDetails');
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.onclick = () => {
-      if (collapsed) collapsedJobs.delete(job.id); else collapsedJobs.add(job.id);
-      renderJobs(lastJobs);
-    };
-    const title = document.createElement('span');
-    title.className = 'job-title';
-    title.textContent = job.kind === 'youtube' ? `VideoHub · ${job.title || job.url}` : (job.title || job.command);
-    title.title = job.command;
-    const phase = document.createElement('span');
-    phase.className = `job-phase chip ${statusClass(job)}`;
-    phase.textContent = phaseLabel(job);
-    const pctTop = document.createElement('span');
-    pctTop.className = `job-pct${job.progress == null ? '' : ' has-value'}`;
-    pctTop.textContent = job.progress == null ? T('common.dash') : `${job.progress}%`;
-    top.append(toggle, title, phase, pctTop);
-
-    const details = document.createElement('div');
-    details.className = 'job-details';
-    details.hidden = collapsed;
-    const meta = document.createElement('div');
-    meta.className = 'job-meta';
-    const time = document.createElement('span');
-    time.textContent = formatTime(job.created);
-    meta.append(time);
-    if (job.detail) {
-      const detail = document.createElement('span');
-      detail.className = 'job-detail';
-      detail.textContent = job.detail.length > 60 ? `${job.detail.slice(0, 60)}…` : job.detail;
-      detail.title = job.detail;
-      meta.append(detail);
-    }
-    const mini = document.createElement('span');
-    mini.className = 'mini';
-    const fill = document.createElement('i');
-    fill.style.width = `${job.progress == null ? 0 : job.progress}%`;
-    mini.append(fill);
-    meta.append(mini);
-
-    const actions = document.createElement('div');
-    actions.className = 'job-actions';
-    if (job.status !== 'queued') {
-      const logBtn = document.createElement('button');
-      logBtn.className = 'btn tiny';
-      logBtn.textContent = T('action.log');
-      logBtn.onclick = () => window.open(`/log/${job.id}`, '_blank');
-      actions.append(logBtn);
-    }
-    if (job.status === 'running' || job.status === 'queued') {
-      const stopJobBtn = document.createElement('button');
-      stopJobBtn.className = 'btn tiny danger';
-      stopJobBtn.textContent = T('action.stop');
-      stopJobBtn.onclick = async () => {
-        try { await api(`/api/jobs/${job.id}/cancel`, { method: 'POST' }); await refreshJobs(); }
-        catch (e) { showError(e.message); }
-      };
-      actions.append(stopJobBtn);
-    }
-    if (job.status === 'failed') {
-      const retryBtn = document.createElement('button');
-      retryBtn.className = 'btn tiny';
-      retryBtn.textContent = T('action.retry');
-      retryBtn.onclick = async () => {
-        retryBtn.disabled = true;
+async function removeJob(job) {
+  if (!confirm(T('confirm.deleteJob'))) return;
+  try {
+    if (job.status === 'running') {
+      await api(`/api/jobs/${job.id}/cancel`, { method: 'POST' });
+      let removed = false;
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise(resolve => setTimeout(resolve, 250));
         try {
-          await api(`/api/jobs/${job.id}/retry`, { method: 'POST' });
-          await refreshJobs();
+          await api(`/api/jobs/${job.id}`, { method: 'DELETE' });
+          removed = true;
+          break;
         } catch (e) {
-          showError(e.message);
-          retryBtn.disabled = false;
+          if (i === 19) throw e;
         }
-      };
-      actions.append(retryBtn);
+      }
+      if (!removed) return;
+    } else {
+      await api(`/api/jobs/${job.id}`, { method: 'DELETE' });
     }
-    if (isFinishedList) {
-      const delBtn = document.createElement('button');
-      delBtn.className = 'btn tiny danger';
-      delBtn.textContent = T('action.delete');
-      delBtn.onclick = async () => {
-        if (!confirm(T('confirm.deleteJob'))) return;
-        try { await api(`/api/jobs/${job.id}`, { method: 'DELETE' }); await refreshJobs(); }
-        catch (e) { showError(e.message); }
-      };
-      actions.append(delBtn);
-    }
-    meta.append(actions);
-    details.append(meta);
-    const streamBlock = window.renderSelectedStreams ? window.renderSelectedStreams(job) : null;
-    if (streamBlock) details.append(streamBlock);
-    const activeBlock = window.renderActiveStream ? window.renderActiveStream(job) : null;
-    if (activeBlock) details.append(activeBlock);
-    li.append(top, details);
-    listEl.append(li);
+    await refreshJobs();
+  } catch (e) {
+    showError(e.message);
   }
 }
 
@@ -290,7 +196,7 @@ function renderJobItem(job, isFinishedList) {
     logBtn.onclick = () => window.open(`/log/${job.id}`, '_blank');
     actions.append(logBtn);
   }
-  if (job.status === 'running' || job.status === 'queued') {
+  if (job.status === 'running') {
     const stopJobBtn = document.createElement('button');
     stopJobBtn.className = 'btn tiny danger';
     stopJobBtn.textContent = T('action.stop');
@@ -316,6 +222,11 @@ function renderJobItem(job, isFinishedList) {
     };
     actions.append(retryBtn);
   }
+  const delBtn = document.createElement('button');
+  delBtn.className = 'btn tiny danger';
+  delBtn.textContent = T('action.delete');
+  delBtn.onclick = () => removeJob(job);
+  actions.append(delBtn);
   meta.append(actions);
   details.append(meta);
   const streamBlock = window.renderSelectedStreams ? window.renderSelectedStreams(job) : null;
@@ -326,28 +237,69 @@ function renderJobItem(job, isFinishedList) {
   return li;
 }
 
+function renderPager(el, total, page, pageSize, onPage) {
+  if (!el) return;
+  el.innerHTML = '';
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (totalPages <= 1) return;
+  const prev = document.createElement('button');
+  prev.className = 'btn tiny';
+  prev.type = 'button';
+  prev.textContent = '‹';
+  prev.disabled = page <= 0;
+  prev.onclick = () => onPage(page - 1);
+  const info = document.createElement('span');
+  info.className = 'pager-info';
+  info.textContent = `${page + 1} / ${totalPages}`;
+  const next = document.createElement('button');
+  next.className = 'btn tiny';
+  next.type = 'button';
+  next.textContent = '›';
+  next.disabled = page >= totalPages - 1;
+  next.onclick = () => onPage(page + 1);
+  el.append(prev, info, next);
+}
+
+function paginate(all, page, pageSize) {
+  const totalPages = Math.max(1, Math.ceil(all.length / pageSize));
+  const clamped = Math.min(Math.max(page, 0), totalPages - 1);
+  return { items: all.slice(clamped * pageSize, clamped * pageSize + pageSize), page: clamped, totalPages };
+}
+
 function renderJobs(jobs) {
   const maxTasks = (window.__maxTasksSetting != null ? window.__maxTasksSetting : 5);
   const kind = activeTab === 'youtube' ? 'youtube' : 'ndl';
   const list = jobs.filter(j => (j.kind || 'ndl') === kind);
-  const busy = list.filter(j => ['running', 'queued', 'needs_selection'].includes(j.status)).slice(0, maxTasks);
-  const finished = list.filter(j => ['done', 'failed', 'cancelled'].includes(j.status)).slice(0, maxTasks);
+  const busyAll = list.filter(j => ['running', 'queued', 'needs_selection'].includes(j.status));
+  const finishedAll = list.filter(j => ['done', 'failed', 'cancelled'].includes(j.status));
+  const busy = paginate(busyAll, busyPage, maxTasks);
+  const finished = paginate(finishedAll, finishedPage, maxTasks);
+  busyPage = busy.page;
+  finishedPage = finished.page;
   busyJobsEl.innerHTML = '';
   finishedJobsEl.innerHTML = '';
-  busyJobCount.textContent = busy.length ? `(${busy.length})` : '';
-  finishedJobCount.textContent = finished.length ? `(${finished.length})` : '';
-  if (!busy.length) busyJobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
+  busyJobCount.textContent = busyAll.length ? `(${busyAll.length})` : '';
+  finishedJobCount.textContent = finishedAll.length ? `(${finishedAll.length})` : '';
+  if (!busy.items.length) busyJobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
   else {
-    for (const job of busy) {
+    for (const job of busy.items) {
       busyJobsEl.appendChild(renderJobItem(job, false));
     }
   }
-  if (!finished.length) finishedJobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
+  if (!finished.items.length) finishedJobsEl.innerHTML = `<li class="empty">${T('empty.noJobs')}</li>`;
   else {
-    for (const job of finished) {
+    for (const job of finished.items) {
       finishedJobsEl.appendChild(renderJobItem(job, true));
     }
   }
+  renderPager(busyJobsPagerEl, busyAll.length, busyPage, maxTasks, (page) => {
+    busyPage = page;
+    renderJobs(lastJobs);
+  });
+  renderPager(finishedJobsPagerEl, finishedAll.length, finishedPage, maxTasks, (page) => {
+    finishedPage = page;
+    renderJobs(lastJobs);
+  });
 }
 
 const QUEUE_FIELDS = [
@@ -970,6 +922,8 @@ function switchTab(name) {
     if (panel) panel.hidden = key !== target;
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
+  busyPage = 0;
+  finishedPage = 0;
   renderJobs(lastJobs);
   renderQueue(lastJobs);
   renderFiles(lastFiles);
