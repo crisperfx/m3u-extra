@@ -8,6 +8,7 @@ const avoidDvVideoEl = document.getElementById('avoidDvVideo');
 const autoStartEl = document.getElementById('autoStart');
 const maxTasksEl = document.getElementById('maxTasks');
 const saveBtn = document.getElementById('saveOptions');
+const clearHistoryBtn = document.getElementById('clearHistory');
 const errorEl = document.getElementById('error');
 const savedEl = document.getElementById('saved');
 
@@ -70,6 +71,22 @@ saveBtn.onclick = async () => {
     saveBtn.disabled = false;
   }
 };
+
+if (clearHistoryBtn) {
+  clearHistoryBtn.onclick = async () => {
+    if (!confirm(T('confirm.clearHistory'))) return;
+    clearHistoryBtn.disabled = true;
+    try {
+      const response = await fetch('/api/jobs', { method: 'DELETE' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      showSaved();
+    } catch (e) {
+      errorEl.textContent = TR(e.message);
+    } finally {
+      clearHistoryBtn.disabled = false;
+    }
+  };
+}
 
 window.addEventListener('languagechange', () => {
   savedEl.textContent = T('options.saved');

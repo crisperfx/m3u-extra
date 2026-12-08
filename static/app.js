@@ -3,7 +3,6 @@ const startBtn = document.getElementById('start');
 const queueBtn = document.getElementById('queueJob');
 const startQueueBtn = document.getElementById('startQueue');
 const stopBtn = document.getElementById('stop');
-const clearBtn = document.getElementById('clear');
 const openLogBtn = document.getElementById('openLog');
 const errorEl = document.getElementById('error');
 const healthEl = document.getElementById('health');
@@ -1065,13 +1064,6 @@ stopBtn.onclick = async () => {
   stopBtn.disabled = true;
   try { await api(`/api/jobs/${activeJobId}/cancel`, { method: 'POST' }); await refreshJobs(); }
   catch (e) { showError(e.message); }
-};
-
-clearBtn.onclick = async () => {
-  try {
-    await api('/api/jobs', { method: 'DELETE' });
-    await refreshJobs();
-  } catch (e) { showError(e.message); }
 };
 
 openLogBtn.onclick = () => {

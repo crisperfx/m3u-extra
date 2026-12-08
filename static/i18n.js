@@ -113,6 +113,10 @@
       'options.groupTasks': 'Takenlijsten',
       'options.maxTasks': 'Max. taken per lijst',
       'options.maxTasksHelp': 'Beperkt het aantal getoonde taken in de actieve en afgewerkte lijst (standaard 5).',
+      'options.dangerGroup': 'Gevarenzone',
+      'options.dangerGroupHelp': 'Onomkeerbare acties. Actieve en wachtende taken blijven behouden.',
+      'options.clearHistory': 'Geschiedenis + logs wissen',
+      'options.clearHistoryHelp': 'Verwijdert alle afgewerkte taken en hun logboeken.',
       'options.saved': 'Opgeslagen',
       'phase.queued': 'In wachtrij',
       'phase.needsSelection': 'Kies streams',
@@ -169,7 +173,8 @@
       'error.invalidToken': 'Ongeldige token',
       'error.jobDone': 'Taak is al klaar',
       'confirm.deleteFile': '{name} verwijderen?',
-      'confirm.deleteJob': 'Deze taak verwijderen?'
+      'confirm.deleteJob': 'Deze taak verwijderen?',
+      'confirm.clearHistory': 'Alle afgewerkte taken en logs verwijderen?'
     },
     en: {
       'app.title': 'Crisperfx Stream Studio',
@@ -280,6 +285,10 @@
       'options.groupTasks': 'Task lists',
       'options.maxTasks': 'Max tasks per list',
       'options.maxTasksHelp': 'Limit number of tasks shown in active and finished lists (default 5).',
+      'options.dangerGroup': 'Danger zone',
+      'options.dangerGroupHelp': 'Irreversible actions. Active and queued tasks are kept.',
+      'options.clearHistory': 'Clear history + logs',
+      'options.clearHistoryHelp': 'Removes all finished tasks and their logs.',
       'options.saved': 'Saved',
       'phase.queued': 'Queued',
       'phase.needsSelection': 'Choose streams',
@@ -336,7 +345,8 @@
       'error.invalidToken': 'Invalid token',
       'error.jobDone': 'Job is already finished',
       'confirm.deleteFile': 'Delete {name}?',
-      'confirm.deleteJob': 'Delete this task?'
+      'confirm.deleteJob': 'Delete this task?',
+      'confirm.clearHistory': 'Delete all finished tasks and logs?'
     },
     fr: {
       'app.title': 'Crisperfx Stream Studio',
