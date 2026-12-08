@@ -143,6 +143,7 @@ function renderJobItem(job, isFinishedList) {
     collapsedJobs.delete(job.id);
     jobStatuses.set(job.id, job.status);
   } else if (job.status !== jobStatuses.get(job.id)) {
+    if (['done', 'failed', 'cancelled'].includes(job.status)) collapsedJobs.add(job.id);
     jobStatuses.set(job.id, job.status);
   }
   const collapsed = collapsedJobs.has(job.id);
