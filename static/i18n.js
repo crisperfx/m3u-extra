@@ -168,7 +168,8 @@
       'error.maxConcurrent': 'Maximaal {count} gelijktijdige taken',
       'error.invalidToken': 'Ongeldige token',
       'error.jobDone': 'Taak is al klaar',
-      'confirm.deleteFile': '{name} verwijderen?'
+      'confirm.deleteFile': '{name} verwijderen?',
+      'confirm.deleteJob': 'Deze taak verwijderen?'
     },
     en: {
       'app.title': 'Crisperfx Stream Studio',
@@ -334,7 +335,8 @@
       'error.maxConcurrent': 'At most {count} concurrent jobs',
       'error.invalidToken': 'Invalid token',
       'error.jobDone': 'Job is already finished',
-      'confirm.deleteFile': 'Delete {name}?'
+      'confirm.deleteFile': 'Delete {name}?',
+      'confirm.deleteJob': 'Delete this task?'
     },
     fr: {
       'app.title': 'Crisperfx Stream Studio',
