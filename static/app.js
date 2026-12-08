@@ -318,10 +318,10 @@ function renderJobItem(job, isFinishedList) {
 
 function renderJobs(jobs) {
   const maxTasks = (window.__maxTasksSetting != null ? window.__maxTasksSetting : 5);
-  const ndlJobs = jobs.filter(j => (j.kind || 'ndl') === 'ndl');
-  const youtubeJobs = jobs.filter(j => (j.kind || 'youtube') === 'youtube');
-  const busy = [...ndlJobs, ...youtubeJobs].filter(j => ['running', 'queued', 'needs_selection'].includes(j.status)).slice(0, maxTasks);
-  const finished = [...ndlJobs, ...youtubeJobs].filter(j => ['done', 'failed', 'cancelled'].includes(j.status)).slice(0, maxTasks);
+  const kind = activeTab === 'youtube' ? 'youtube' : 'ndl';
+  const list = jobs.filter(j => (j.kind || 'ndl') === kind);
+  const busy = list.filter(j => ['running', 'queued', 'needs_selection'].includes(j.status)).slice(0, maxTasks);
+  const finished = list.filter(j => ['done', 'failed', 'cancelled'].includes(j.status)).slice(0, maxTasks);
   busyJobsEl.innerHTML = '';
   finishedJobsEl.innerHTML = '';
   busyJobCount.textContent = busy.length ? `(${busy.length})` : '';
@@ -960,6 +960,7 @@ function switchTab(name) {
     if (panel) panel.hidden = key !== target;
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
+  renderJobs(lastJobs);
   renderQueue(lastJobs);
   renderFiles(lastFiles);
 }
