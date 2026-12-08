@@ -204,6 +204,17 @@ function renderJobList(jobs, kind, listEl, countEl) {
       };
       actions.append(retryBtn);
     }
+    if (isFinishedList) {
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn tiny danger';
+      delBtn.textContent = T('action.delete');
+      delBtn.onclick = async () => {
+        if (!confirm(T('confirm.deleteJob'))) return;
+        try { await api(`/api/jobs/${job.id}`, { method: 'DELETE' }); await refreshJobs(); }
+        catch (e) { showError(e.message); }
+      };
+      actions.append(delBtn);
+    }
     meta.append(actions);
     details.append(meta);
     const streamBlock = window.renderSelectedStreams ? window.renderSelectedStreams(job) : null;
