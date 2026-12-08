@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.16"
+APP_VERSION = "1.3.17"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -114,6 +114,22 @@ YOUTUBE_CONTAINERS = {"mkv", "mp4"}
 DEFAULT_YOUTUBE_SUBTITLE_LANGS = "nl.*,en.*"
 YOUTUBE_SUBTITLE_LANGS_PATTERN = re.compile(r"^[A-Za-z0-9_.*,\-]+$")
 YOUTUBE_PROGRESS_PATTERN = re.compile(r"\[download\]\s+(\d{1,3}(?:\.\d+)?)%")
+YOUTUBE_DESTINATION_PATTERN = re.compile(r"\[download\]\s+Destination:\s+(.+?)\s*$")
+YOUTUBE_SIZE_PATTERN = re.compile(r"of\s+~?\s*([\d.]+)\s*([KMGTP]?i?B)", re.I)
+YOUTUBE_FORMATS_PATTERN = re.compile(r"Downloading\s+\d+\s+format\(s\):\s*([^\r\n]+)", re.I)
+YOUTUBE_SIZE_UNITS = {
+    "B": 1,
+    "KB": 1000,
+    "KIB": 1024,
+    "MB": 1000 ** 2,
+    "MIB": 1024 ** 2,
+    "GB": 1000 ** 3,
+    "GIB": 1024 ** 3,
+    "TB": 1000 ** 4,
+    "TIB": 1024 ** 4,
+    "PB": 1000 ** 5,
+    "PIB": 1024 ** 5,
+}
 YOUTUBE_TITLE_SUFFIX_PATTERN = re.compile(r"\s*[-|]\s*YouTube(?:\s+Music)?\s*$", re.I)
 YOUTUBE_AUDIO_SUFFIXES = {
     ".m4a",
@@ -2155,6 +2171,38 @@ def youtube_format_selector(quality):
     )
 
 
+def youtube_parse_size(text):
+    match = YOUTUBE_SIZE_PATTERN.search(text or "")
+    if not match:
+        return 0
+    try:
+        value = float(match.group(1))
+    except ValueError:
+        return 0
+    return int(value * YOUTUBE_SIZE_UNITS.get(match.group(2).upper(), 1))
+
+
+def youtube_destination_label(path):
+    name = Path(str(path or "")).name
+    parts = name.split(".")
+    if len(parts) >= 2 and parts[-2]:
+        return parts[-2]
+    return Path(name).stem or name
+
+
+def youtube_destination_kind(path, media_index, quality):
+    suffix = Path(str(path or "")).suffix.lower()
+    if suffix in YOUTUBE_SUBTITLE_SUFFIXES:
+        return "subtitle", media_index
+    if suffix in YOUTUBE_AUDIO_SUFFIXES:
+        return "audio", media_index
+    if str(quality or "").lower() == "audio":
+        return "audio", media_index
+    if media_index == 0:
+        return "video", media_index + 1
+    return "audio", media_index + 1
+
+
 def save_uploaded_youtube_cookies(value):
     text = str(value or "")
     if not text.strip():
@@ -2697,6 +2745,8 @@ class YoutubeJob(Job):
         self.needs_stream_selection = False
         self.key_kids = {}
         self.manifest_kids = {}
+        self.youtube_media_index = 0
+        self.youtube_current = None
 
     def cleanup_cookies_file(self):
         path = self.cookies_file
@@ -2790,15 +2840,62 @@ class YoutubeJob(Job):
         if not line:
             return
         changed = False
-        match = YOUTUBE_PROGRESS_PATTERN.search(line)
-        if match:
-            progress = min(100, max(0, int(float(match.group(1)))))
+
+        if YOUTUBE_FORMATS_PATTERN.search(line):
+            if any(self.progress_streams.values()) or self.active_stream is not None:
+                self.progress_streams = {"video": [], "audio": [], "subtitle": []}
+                self.active_stream = None
+                changed = True
+            self.youtube_media_index = 0
+            self.youtube_current = None
+
+        destination = YOUTUBE_DESTINATION_PATTERN.search(line)
+        if destination:
+            path = destination.group(1).strip()
+            kind, index = youtube_destination_kind(
+                path, self.youtube_media_index, self.youtube.get("quality", "best")
+            )
+            self.youtube_media_index = index
+            label = youtube_destination_label(path)
+            items = self.progress_streams[kind]
+            item = next((entry for entry in items if entry.get("label") == label), None)
+            if item is None:
+                item = {
+                    "kind": kind,
+                    "label": label,
+                    "current": 0,
+                    "total": 0,
+                    "percent": 0.0,
+                    "tail": "",
+                    "text": line,
+                }
+                items.append(item)
+            else:
+                item["text"] = line
+            self.youtube_current = item
+            self.active_stream = item
             if self.phase != "downloading":
                 self.phase = "downloading"
-                changed = True
-            if self.progress != progress:
-                self.progress = progress
-                changed = True
+            changed = True
+
+        match = YOUTUBE_PROGRESS_PATTERN.search(line)
+        if match:
+            percent = min(100.0, max(0.0, float(match.group(1))))
+            item = self.youtube_current
+            if item is not None:
+                item["percent"] = percent
+                total = youtube_parse_size(line)
+                if total:
+                    item["total"] = total
+                if item.get("total"):
+                    item["current"] = int(item["total"] * percent / 100)
+                item["tail"] = line.split("]", 1)[-1].strip()
+                item["text"] = line
+                normalize_progress_item(item)
+                self.active_stream = item
+            if self.phase != "downloading":
+                self.phase = "downloading"
+            changed = True
         elif line.startswith(("[Merger]", "[ExtractAudio]", "[VideoConvertor]", "[FixupM3u8]", "[EmbedSubtitle]", "[Metadata]")):
             if self.phase != "muxing":
                 self.phase = "muxing"
@@ -2807,6 +2904,19 @@ class YoutubeJob(Job):
             if self.phase != "downloading":
                 self.phase = "downloading"
                 changed = True
+
+        aggregate = aggregate_stream_progress(self.progress_streams)
+        if aggregate is not None:
+            self.aggregate_ready = True
+            next_progress = aggregate
+        elif match:
+            next_progress = min(100, max(0, int(float(match.group(1)))))
+        else:
+            next_progress = self.progress
+        if next_progress is not None and next_progress != self.progress:
+            self.progress = next_progress
+            changed = True
+
         if self.detail != line[-200:]:
             self.detail = line[-200:]
             changed = True
@@ -3481,6 +3591,20 @@ def delete_job(job_id):
 @app.get("/api/jobs/<job_id>")
 def job_detail(job_id):
     return jsonify(get_job(job_id).info())
+
+
+@app.get("/api/jobs/<job_id>/log")
+def job_log_text(job_id):
+    job = get_job(job_id)
+    text = ""
+    path = log_file_path(job_id)
+    if path.is_file():
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            text = ""
+    return jsonify({"log": text, "info": job.info()})
 
 
 @app.get("/api/jobs/<job_id>/stream")

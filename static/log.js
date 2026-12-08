@@ -16,10 +16,7 @@ const T = (key, vars) => (window.t ? window.t(key, vars) : key);
 const TP = value => (window.tp ? window.tp(value) : value);
 const TR = value => (window.tr ? window.tr(value) : value);
 
-const ansiPattern = /\x1b\[[0-9;?]*[ -\/]*[@-~]/g;
-
 let logText = '';
-let progressLine = false;
 let logStarted = false;
 let lastJob = null;
 let lastStatusKey = '';
@@ -59,27 +56,6 @@ function scheduleLayoutRefresh() {
     layoutTimer = null;
     refreshLayout();
   }, 200);
-}
-
-function writeLog(text) {
-  if (!logStarted) {
-    logEl.textContent = '';
-    logStarted = true;
-  }
-  const isProgress = text.endsWith('\r');
-  const clean = text.replace(ansiPattern, '').replace(/\r$/, '');
-  if (isProgress && progressLine) {
-    const index = logText.lastIndexOf('\n');
-    logText = logText.slice(0, index + 1) + clean;
-  } else {
-    if (progressLine) logText += '\n';
-    logText += clean;
-    if (!isProgress) logText += '\n';
-    progressLine = isProgress;
-  }
-  logEl.textContent = logText;
-  followLog();
-  scheduleLayoutRefresh();
 }
 
 function statusKey(job) {
@@ -132,21 +108,32 @@ async function refreshStatus() {
   }
 }
 
-const source = new EventSource(`/api/jobs/${jobId}/stream`);
-source.onmessage = (event) => {
-  try { writeLog(JSON.parse(event.data).line); }
-  catch (e) { writeLog(`${event.data}\n`); }
-};
-source.addEventListener('status', (event) => {
-  try { setJob(JSON.parse(event.data)); } catch (e) {}
-});
-source.addEventListener('end', (event) => {
-  try { setJob(JSON.parse(event.data)); } catch (e) {}
-  source.close();
-  if (statusTimer) clearInterval(statusTimer);
-  refreshStatus();
-  refreshLayout();
-});
+let lastLogText = null;
+
+async function refreshLog() {
+  try {
+    const response = await fetch(`/api/jobs/${jobId}/log`);
+    if (!response.ok) return;
+    const data = await response.json();
+    if (typeof data.log === 'string' && data.log !== lastLogText) {
+      lastLogText = data.log;
+      logText = data.log;
+      logStarted = true;
+      logEl.textContent = data.log;
+      followLog();
+      scheduleLayoutRefresh();
+    }
+    if (data.info) {
+      setJob(data.info);
+      if (['done', 'failed', 'cancelled'].includes(data.info.status) && statusTimer) {
+        clearInterval(statusTimer);
+        statusTimer = null;
+      }
+    }
+  } catch (e) {
+    errorEl.textContent = TR(e.message);
+  }
+}
 
 copyLog.onclick = async () => {
   try {
@@ -173,5 +160,6 @@ window.addEventListener('languagechange', () => {
 
 window.addEventListener('load', refreshLayout);
 
+statusTimer = setInterval(refreshLog, 1500);
+refreshLog();
 refreshStatus();
-statusTimer = setInterval(refreshStatus, 3000);

@@ -294,6 +294,49 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(info["progress"], 100)
         self.assertEqual(info["active_stream"]["percent"], 100.0)
 
+    def _youtube_job(self):
+        return app_module.YoutubeJob(
+            "https://youtu.be/x",
+            ["yt-dlp"],
+            "Title",
+            {"quality": "best", "audio": "best", "subtitles": "embed"},
+            app_module.DOWNLOAD_DIR,
+            "Title CrFX",
+            None,
+        )
+
+    def test_youtube_progress_tracks_separate_downloads(self):
+        job = self._youtube_job()
+        for line in [
+            "[info] x: Downloading subtitles: nl, en",
+            "[info] x: Downloading 1 format(s): 399+251",
+            "[download] Destination: Title CrFX.en.vtt",
+            "[download]   12.44KiB at 1.44MiB/s (00:00:00)",
+            "[download] Destination: Title CrFX.f399.mp4",
+            "[download]  42.5% of   50.00MiB at 2.00MiB/s ETA 00:20",
+            "[download] Destination: Title CrFX.f251.webm",
+            "[download]  10.0% of   5.00MiB at 1.00MiB/s ETA 00:04",
+        ]:
+            job.observe_youtube(line)
+        info = job.info()
+        self.assertEqual([item["label"] for item in info["progress_streams"]["video"]], ["f399"])
+        self.assertEqual([item["label"] for item in info["progress_streams"]["audio"]], ["f251"])
+        self.assertEqual([item["label"] for item in info["progress_streams"]["subtitle"]], ["en"])
+        self.assertAlmostEqual(info["progress_streams"]["video"][0]["percent"], 42.5)
+        self.assertAlmostEqual(info["progress_streams"]["audio"][0]["percent"], 10.0)
+        self.assertEqual(info["active_stream"]["kind"], "audio")
+        self.assertGreater(info["progress"], 0)
+
+    def test_youtube_progress_rows_reset_on_new_format_list(self):
+        job = self._youtube_job()
+        job.observe_youtube("[download] Destination: Title CrFX.f399.mp4")
+        job.observe_youtube("[download]  50.0% of   50.00MiB at 2.00MiB/s ETA 00:20")
+        self.assertTrue(job.info()["progress_streams"]["video"])
+        job.observe_youtube("[info] y: Downloading 1 format(s): 137+140")
+        info = job.info()
+        self.assertEqual(info["progress_streams"]["video"], [])
+        self.assertIsNone(info["active_stream"])
+
 
 class ArchiveTests(unittest.TestCase):
     def test_finished_job_log_can_be_reopened_and_cleared(self):
@@ -335,6 +378,22 @@ class ArchiveTests(unittest.TestCase):
         with app_module.app.test_client() as client:
             stream = client.get(f"/api/jobs/{job.id}/stream").get_data(as_text=True)
         self.assertIn("Saved live line", stream)
+
+    def test_job_log_endpoint_returns_polled_log_and_status(self):
+        job = app_module.Job("N_m3u8DL-RE poll", ["N_m3u8DL-RE"])
+        job.append_log("INFO : Polled line\n")
+        job.close_log()
+        job.status = "running"
+        app_module._jobs[job.id] = job
+        self.addCleanup(app_module._jobs.pop, job.id, None)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        with app_module.app.test_client() as client:
+            response = client.get(f"/api/jobs/{job.id}/log")
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+        self.assertIn("Polled line", data["log"])
+        self.assertEqual(data["info"]["id"], job.id)
+        self.assertEqual(data["info"]["status"], "running")
 
     def test_clear_history_preserves_probe_job_logs(self):
         job = app_module.Job("N_m3u8DL-RE probe", ["N_m3u8DL-RE"], probe_streams=True)
