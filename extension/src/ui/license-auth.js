@@ -7,7 +7,7 @@
   const AUTH_KEYS = ["dt-custom-data", "x-dt-custom-data", "x-dt-auth-token"];
 
   function hasAuth(headers) {
-    return AUTH_KEYS.some((name) => Boolean(headers && headers[name]));
+    return Boolean(headers && headers.authorization) || AUTH_KEYS.some((name) => Boolean(headers && headers[name]));
   }
 
   async function activeTabId() {
