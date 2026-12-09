@@ -801,7 +801,7 @@ class PlayReadyResolverTests(unittest.TestCase):
             "https://disney-entertainment.playback.edge.bamgrid.com/"
             "playready/v1/obtain-license.asmx",
         )
-        self.assertIn(captured, urls)
+        self.assertNotIn(captured, urls)
 
     def test_playready_license_urls_derives_from_widevine(self):
         class Header:
@@ -819,6 +819,18 @@ class PlayReadyResolverTests(unittest.TestCase):
             urls[0],
             "https://edge.example.com/playready/v1/obtain-license.asmx?token=1",
         )
+        self.assertNotIn(captured, urls)
+
+    def test_playready_license_urls_keeps_raw_when_not_derivable(self):
+        class Header:
+            def dumps(self):
+                return "<WRMHEADER><DATA></DATA></WRMHEADER>"
+
+        captured = "https://lic.example.com/pr/RightsManager.asmx"
+        with mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+            urls = app_module._playready_license_urls(
+                Header(), {"url": captured}
+            )
         self.assertIn(captured, urls)
 
     def test_parse_playready_tracks_extracts_kid_and_pssh(self):
