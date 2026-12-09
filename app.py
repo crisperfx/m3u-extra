@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.24"
+APP_VERSION = "1.3.25"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2103,7 +2103,10 @@ def _playready_url_from_widevine(candidate):
     )
     if new_path == path:
         return ""
-    return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
+    netloc = parts.netloc
+    if netloc.lower() == "disney.playback.edge.bamgrid.com":
+        netloc = "disney-entertainment.playback.edge.bamgrid.com"
+    return urlunsplit((parts.scheme, netloc, new_path, parts.query, parts.fragment))
 
 
 def _playready_license_urls(header, license_auth):

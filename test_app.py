@@ -784,6 +784,25 @@ class PlayReadyResolverTests(unittest.TestCase):
             {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
         )
 
+    def test_playready_license_urls_disney_remap_to_playready_service(self):
+        class Header:
+            def dumps(self):
+                return "<WRMHEADER><DATA></DATA></WRMHEADER>"
+
+        captured = (
+            "https://disney.playback.edge.bamgrid.com/widevine/v1/obtain-license"
+        )
+        with mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+            urls = app_module._playready_license_urls(
+                Header(), {"url": captured}
+            )
+        self.assertEqual(
+            urls[0],
+            "https://disney-entertainment.playback.edge.bamgrid.com/"
+            "playready/v1/obtain-license.asmx",
+        )
+        self.assertIn(captured, urls)
+
     def test_playready_license_urls_derives_from_widevine(self):
         class Header:
             def dumps(self):
