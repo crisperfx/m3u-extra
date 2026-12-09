@@ -993,6 +993,49 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertTrue(calls)
         self.assertEqual(calls[0], RevocationList.SupportedListIds)
 
+    def test_acquire_playready_keys_retries_without_revocation_lists_on_bad_request(self):
+        calls = []
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.wrm_headers = [object()]
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(
+                self, session_id, wrm, rev_lists=None, **kwargs
+            ):
+                calls.append(rev_lists)
+                if rev_lists is not None:
+                    raise RuntimeError(
+                        'licentieserver HTTP 400: {"code":"bad-license-request"}'
+                    )
+                raise RuntimeError("stop")
+
+        from pyplayready.misc.revocation_list import RevocationList
+
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch(
+            "pyplayready.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pyplayready.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pyplayready.system.pssh.PSSH", FakePSSH
+        ), mock.patch.object(
+            app_module, "_playready_license_urls", return_value=["https://x"]
+        ):
+            with self.assertRaises(RuntimeError):
+                app_module.acquire_playready_keys(
+                    [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
+                )
+        self.assertEqual(calls, [RevocationList.SupportedListIds, None])
+
     def test_augment_adds_missing_playready_keys(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
         pending = [{"kid": self.KID_TWO, "pssh": "AAAA"}]

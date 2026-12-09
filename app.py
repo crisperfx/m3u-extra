@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.34"
+APP_VERSION = "1.3.35"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2279,45 +2279,62 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
             continue
         headers = _playready_license_headers(manifest_headers, license_auth)
         for url in urls:
-            session_id = cdm.open()
-            try:
-                challenge = cdm.get_license_challenge(
-                    session_id,
-                    wrm,
-                    rev_lists=RevocationList.SupportedListIds,
-                )
-                response_text = _post_playready_license(url, challenge, headers)
-                cdm.parse_license(session_id, response_text)
-                returned_kids = []
-                for key in cdm.get_keys(session_id):
-                    key_hex = key.key.hex()
-                    variants = _kid_variants(key.key_id)
-                    returned_kids.extend(variants)
-                    for candidate in variants:
-                        if candidate in requested:
-                            resolved[candidate] = key_hex
-                if kid in resolved:
-                    break
-                returned_set = sorted(set(returned_kids))
-                failures.append(
-                    f"{kid} @ {url}: geen matching key in respons ({returned_set})"
-                )
-                app.logger.warning(
-                    "PlayReady respons zonder match kid=%s url=%s returned=%s",
-                    kid,
-                    url,
-                    returned_set,
-                )
-            except Exception as exc:
-                failures.append(f"{kid} @ {url}: {exc}")
-                app.logger.warning(
-                    "PlayReady poging mislukt kid=%s url=%s err=%s", kid, url, exc
-                )
-            finally:
+            for rev_lists in (RevocationList.SupportedListIds, None):
+                rev_tag = "on" if rev_lists else "off"
+                session_id = cdm.open()
                 try:
-                    cdm.close(session_id)
-                except Exception:
-                    pass
+                    challenge = cdm.get_license_challenge(
+                        session_id,
+                        wrm,
+                        rev_lists=rev_lists,
+                    )
+                    response_text = _post_playready_license(url, challenge, headers)
+                    cdm.parse_license(session_id, response_text)
+                    returned_kids = []
+                    for key in cdm.get_keys(session_id):
+                        key_hex = key.key.hex()
+                        variants = _kid_variants(key.key_id)
+                        returned_kids.extend(variants)
+                        for candidate in variants:
+                            if candidate in requested:
+                                resolved[candidate] = key_hex
+                    if kid in resolved:
+                        break
+                    returned_set = sorted(set(returned_kids))
+                    failures.append(
+                        f"{kid} @ {url} [rev={rev_tag}]: "
+                        f"geen matching key in respons ({returned_set})"
+                    )
+                    app.logger.warning(
+                        "PlayReady respons zonder match kid=%s url=%s rev=%s returned=%s",
+                        kid,
+                        url,
+                        rev_tag,
+                        returned_set,
+                    )
+                except Exception as exc:
+                    failures.append(
+                        f"{kid} @ {url} [rev={rev_tag}]: {exc}"
+                    )
+                    app.logger.warning(
+                        "PlayReady poging mislukt kid=%s url=%s rev=%s err=%s",
+                        kid,
+                        url,
+                        rev_tag,
+                        exc,
+                    )
+                    if (
+                        rev_lists is None
+                        or "bad-license-request" not in str(exc).lower()
+                    ):
+                        break
+                finally:
+                    try:
+                        cdm.close(session_id)
+                    except Exception:
+                        pass
+            if kid in resolved:
+                break
         if kid not in resolved:
             app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
     if failures and not resolved:
