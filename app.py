@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.35"
+APP_VERSION = "1.3.36"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1864,6 +1864,16 @@ def _playready_kids_from_pssh(pssh_b64):
         return []
     kids = []
     for header in getattr(pssh, "wrm_headers", []) or []:
+        key_ids = getattr(header, "key_ids", []) or []
+        if key_ids:
+            for key_id in key_ids:
+                value = getattr(key_id, "value", None)
+                if value is None:
+                    continue
+                kid = value.hex
+                if kid not in kids:
+                    kids.append(kid)
+            continue
         for kid in _playready_kids_from_header(header):
             if kid not in kids:
                 kids.append(kid)

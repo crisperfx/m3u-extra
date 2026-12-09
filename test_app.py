@@ -763,6 +763,23 @@ class PlayReadyResolverTests(unittest.TestCase):
             {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
         )
 
+    def test_playready_kids_from_pssh_ignores_custom_kids_when_key_ids(self):
+        custom_value = base64.b64encode(uuid.UUID(self.KID_TWO).bytes_le).decode("ascii")
+        header = mock.Mock()
+        header.key_ids = [mock.Mock(value=uuid.UUID(self.KID_ONE))]
+        header.dumps.return_value = (
+            '<WRMHEADER version="4.0.0.0"><DATA><PROTECTINFO><KEYLEN>16</KEYLEN>'
+            "<ALGID>AESCTR</ALGID></PROTECTINFO><KID>x</KID><CUSTOMATTRIBUTES>"
+            '<KIDS><KID ALGID="AESCTR" VALUE="'
+            + custom_value
+            + '"></KID></KIDS></CUSTOMATTRIBUTES></DATA></WRMHEADER>'
+        )
+        pssh = mock.Mock(wrm_headers=[header])
+        with mock.patch("pyplayready.system.pssh.PSSH", return_value=pssh):
+            kids = app_module._playready_kids_from_pssh("AAAA")
+        self.assertEqual(kids, [self.KID_ONE])
+        self.assertNotIn(self.KID_TWO, kids)
+
     def test_discover_playready_tracks_merges_master_and_variant_keys(self):
         master_url = "https://cdn.example.com/path/master.m3u8"
         video_url = "https://cdn.example.com/path/video.m3u8"
