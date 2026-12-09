@@ -3441,13 +3441,12 @@ class ManifestUrlNormalizationTests(unittest.TestCase):
         "/ps01/disney/id/una-ctr-all-id.m3u8?r=720&v=1&hash=78ff5ab1"
     )
 
-    def test_strips_disney_resolution_lock_query(self):
-        cleaned = app_module._clean_manifest_url(self.LOCKED)
-        self.assertNotIn("?", cleaned)
-        self.assertTrue(cleaned.endswith(".m3u8"))
-        self.assertTrue(
-            cleaned.startswith("https://vod-ftc-eu-west-1.media.dssott.com/dvt3=")
-        )
+    def test_preserves_disney_resolution_lock_query(self):
+        preserved = app_module._clean_manifest_url(self.LOCKED)
+        self.assertEqual(preserved, self.LOCKED)
+        self.assertIn("r=720", preserved)
+        self.assertIn("v=1", preserved)
+        self.assertIn("hash=78ff5ab1", preserved)
 
     def test_keeps_unrelated_query_params(self):
         url = self.LOCKED.replace("?r=720&v=1&hash=78ff5ab1", "?token=abc")
@@ -3457,17 +3456,19 @@ class ManifestUrlNormalizationTests(unittest.TestCase):
         url = "https://cdn.example.com/movie.m3u8?r=720&v=1&hash=abc"
         self.assertEqual(app_module._clean_manifest_url(url), url)
 
-    def test_normalizes_url_in_command_and_leaves_headers(self):
+    def test_preserves_url_in_command_and_leaves_headers(self):
         command = (
             'N_m3u8DL-RE "'
             + self.LOCKED
             + '" --save-name "Home" -H "Referer: https://www.disneyplus.com/" '
             "-M format=mkv"
         )
-        cleaned = app_module.normalize_manifest_urls_in_command(command)
-        self.assertNotIn("r=720", cleaned)
-        self.assertIn('una-ctr-all-id.m3u8"', cleaned)
-        self.assertIn("Referer: https://www.disneyplus.com/", cleaned)
+        preserved = app_module.normalize_manifest_urls_in_command(command)
+        self.assertIn("r=720", preserved)
+        self.assertIn("v=1", preserved)
+        self.assertIn("hash=78ff5ab1", preserved)
+        self.assertIn("una-ctr-all-id.m3u8?r=720", preserved)
+        self.assertIn("Referer: https://www.disneyplus.com/", preserved)
 
 
 if __name__ == "__main__":
