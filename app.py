@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.33"
+APP_VERSION = "1.3.34"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2248,6 +2248,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
         )
     from pyplayready.cdm import Cdm
     from pyplayready.device import Device
+    from pyplayready.misc.revocation_list import RevocationList
     from pyplayready.system.pssh import PSSH
 
     requested = {}
@@ -2280,7 +2281,11 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
         for url in urls:
             session_id = cdm.open()
             try:
-                challenge = cdm.get_license_challenge(session_id, wrm)
+                challenge = cdm.get_license_challenge(
+                    session_id,
+                    wrm,
+                    rev_lists=RevocationList.SupportedListIds,
+                )
                 response_text = _post_playready_license(url, challenge, headers)
                 cdm.parse_license(session_id, response_text)
                 returned_kids = []
