@@ -1051,7 +1051,53 @@ class PlayReadyResolverTests(unittest.TestCase):
                 app_module.acquire_playready_keys(
                     [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
                 )
-        self.assertEqual(calls, [RevocationList.SupportedListIds, None])
+        self.assertEqual(calls, [RevocationList.SupportedListIds, None, None])
+
+    def test_acquire_playready_keys_retries_quoted_soapaction(self):
+        post_calls = []
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.wrm_headers = [object()]
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(
+                self, session_id, wrm, rev_lists=None, **kwargs
+            ):
+                return "xml"
+
+        def fake_post(url, challenge, headers):
+            post_calls.append(headers)
+            raise RuntimeError("licentieserver HTTP 400: bad-license-request")
+
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch(
+            "pyplayready.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pyplayready.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pyplayready.system.pssh.PSSH", FakePSSH
+        ), mock.patch.object(
+            app_module, "_playready_license_urls", return_value=["https://x"]
+        ), mock.patch.object(
+            app_module, "_post_playready_license", side_effect=fake_post
+        ):
+            with self.assertRaises(RuntimeError):
+                app_module.acquire_playready_keys(
+                    [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
+                )
+        self.assertEqual(len(post_calls), 3)
+        original_action = post_calls[0]["SOAPAction"]
+        self.assertFalse(original_action.startswith('"'))
+        self.assertEqual(post_calls[1]["SOAPAction"], original_action)
+        self.assertEqual(post_calls[2]["SOAPAction"], '"' + original_action + '"')
 
     def test_augment_adds_missing_playready_keys(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"

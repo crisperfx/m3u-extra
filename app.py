@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.36"
+APP_VERSION = "1.3.37"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2289,6 +2289,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
             continue
         headers = _playready_license_headers(manifest_headers, license_auth)
         for url in urls:
+            bad_license_request = False
             for rev_lists in (RevocationList.SupportedListIds, None):
                 rev_tag = "on" if rev_lists else "off"
                 session_id = cdm.open()
@@ -2333,6 +2334,8 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         rev_tag,
                         exc,
                     )
+                    if "bad-license-request" in str(exc).lower():
+                        bad_license_request = True
                     if (
                         rev_lists is None
                         or "bad-license-request" not in str(exc).lower()
@@ -2345,6 +2348,54 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         pass
             if kid in resolved:
                 break
+            if bad_license_request:
+                session_id = cdm.open()
+                try:
+                    challenge = cdm.get_license_challenge(
+                        session_id,
+                        wrm,
+                        rev_lists=None,
+                    )
+                    soap_headers = dict(headers)
+                    soap_action = soap_headers.get("SOAPAction") or (
+                        "http://schemas.microsoft.com/DRM/2007/03/protocols/"
+                        "AcquireLicense"
+                    )
+                    if not (
+                        soap_action.startswith('"') and soap_action.endswith('"')
+                    ):
+                        soap_headers["SOAPAction"] = '"' + soap_action + '"'
+                    response_text = _post_playready_license(
+                        url, challenge, soap_headers
+                    )
+                    cdm.parse_license(session_id, response_text)
+                    for key in cdm.get_keys(session_id):
+                        key_hex = key.key.hex()
+                        variants = _kid_variants(key.key_id)
+                        for candidate in variants:
+                            if candidate in requested:
+                                resolved[candidate] = key_hex
+                    if kid in resolved:
+                        break
+                    failures.append(
+                        f"{kid} @ {url} [rev=off,soap=quoted]: "
+                        "geen matching key in respons"
+                    )
+                except Exception as exc:
+                    failures.append(
+                        f"{kid} @ {url} [rev=off,soap=quoted]: {exc}"
+                    )
+                    app.logger.warning(
+                        "PlayReady poging mislukt kid=%s url=%s soap=quoted err=%s",
+                        kid,
+                        url,
+                        exc,
+                    )
+                finally:
+                    try:
+                        cdm.close(session_id)
+                    except Exception:
+                        pass
         if kid not in resolved:
             app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
     if failures and not resolved:
