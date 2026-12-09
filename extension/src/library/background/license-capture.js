@@ -1,11 +1,7 @@
 const LICENSE_URL_PATTERNS = [
   "*://*/license*",
   "*://*/RightsManager*",
-  "*://*/licensing*",
-  "*://*/*license*",
-  "*://*/*RightsManager*",
-  "*://*/*playready*",
-  "*://*/*widevine*"
+  "*://*/licensing*"
 ];
 
 const LICENSE_AUTH_HEADERS = [
@@ -51,7 +47,7 @@ function hostOf(url) {
 }
 
 function hasLicenseAuth(headers) {
-  return Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]));
+  return LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]));
 }
 
 function pruneEntries(map) {
