@@ -234,6 +234,10 @@ function renderJobItem(job, isFinishedList) {
   if (streamBlock) details.append(streamBlock);
   const activeBlock = window.renderActiveStream ? window.renderActiveStream(job) : null;
   if (activeBlock) details.append(activeBlock);
+  if (job.kind === 'youtube') {
+    const progressBlock = window.renderStreamProgress ? window.renderStreamProgress(job) : null;
+    if (progressBlock) details.append(progressBlock);
+  }
   li.append(top, details);
   return li;
 }

@@ -61,8 +61,13 @@
   }
 
   function progressText(item) {
-    if (item.text) return item.text;
-    const parts = [item.label, `${item.current}/${item.total}`, `${item.percent}%`, item.tail];
+    const label = item.label || '';
+    const base = String(item.text || '').replace(/^\[download\]\s*/i, '').trim();
+    if (base) {
+      if (label && !base.includes(label)) return `${label} · ${base}`;
+      return base;
+    }
+    const parts = [label, `${item.current}/${item.total}`, `${item.percent}%`, item.tail];
     return parts.filter(Boolean).join(' ');
   }
 

@@ -319,9 +319,9 @@ class ProgressTests(unittest.TestCase):
         ]:
             job.observe_youtube(line)
         info = job.info()
-        self.assertEqual([item["label"] for item in info["progress_streams"]["video"]], ["f399"])
-        self.assertEqual([item["label"] for item in info["progress_streams"]["audio"]], ["f251"])
-        self.assertEqual([item["label"] for item in info["progress_streams"]["subtitle"]], ["en"])
+        self.assertEqual([item["label"] for item in info["progress_streams"]["video"]], ["Video f399"])
+        self.assertEqual([item["label"] for item in info["progress_streams"]["audio"]], ["Audio f251"])
+        self.assertEqual([item["label"] for item in info["progress_streams"]["subtitle"]], ["Ondertitel en"])
         self.assertAlmostEqual(info["progress_streams"]["video"][0]["percent"], 42.5)
         self.assertAlmostEqual(info["progress_streams"]["audio"][0]["percent"], 10.0)
         self.assertEqual(info["active_stream"]["kind"], "audio")

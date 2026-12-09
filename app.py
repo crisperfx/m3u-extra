@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.17"
+APP_VERSION = "1.3.18"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2182,12 +2182,17 @@ def youtube_parse_size(text):
     return int(value * YOUTUBE_SIZE_UNITS.get(match.group(2).upper(), 1))
 
 
-def youtube_destination_label(path):
+def youtube_destination_label(path, kind=""):
     name = Path(str(path or "")).name
     parts = name.split(".")
-    if len(parts) >= 2 and parts[-2]:
-        return parts[-2]
-    return Path(name).stem or name
+    code = parts[-2] if len(parts) >= 2 and parts[-2] else Path(name).stem
+    code = str(code or "").strip()
+    kind_label = {"video": "Video", "audio": "Audio", "subtitle": "Ondertitel"}.get(kind, "")
+    if code.startswith("f") and code[1:].isdigit():
+        return f"{kind_label} {code}" if kind_label else code
+    if kind == "subtitle" and code:
+        return f"Ondertitel {code}"
+    return f"{kind_label} {code}".strip() if kind_label else code
 
 
 def youtube_destination_kind(path, media_index, quality):
@@ -2856,7 +2861,7 @@ class YoutubeJob(Job):
                 path, self.youtube_media_index, self.youtube.get("quality", "best")
             )
             self.youtube_media_index = index
-            label = youtube_destination_label(path)
+            label = youtube_destination_label(path, kind)
             items = self.progress_streams[kind]
             item = next((entry for entry in items if entry.get("label") == label), None)
             if item is None:
@@ -2867,11 +2872,11 @@ class YoutubeJob(Job):
                     "total": 0,
                     "percent": 0.0,
                     "tail": "",
-                    "text": line,
+                    "text": Path(path).name,
                 }
                 items.append(item)
             else:
-                item["text"] = line
+                item["text"] = Path(path).name
             self.youtube_current = item
             self.active_stream = item
             if self.phase != "downloading":
