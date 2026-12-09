@@ -763,6 +763,27 @@ class PlayReadyResolverTests(unittest.TestCase):
             {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
         )
 
+    def test_discover_playready_tracks_merges_master_and_variant_keys(self):
+        master_url = "https://cdn.example.com/path/master.m3u8"
+        video_url = "https://cdn.example.com/path/video.m3u8"
+        texts = {
+            master_url: (
+                "#EXTM3U\n"
+                + self._hls_line(self.KID_ONE)
+                + "\n#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n"
+            ),
+            video_url: self._variant(self.KID_TWO),
+        }
+        with mock.patch.object(
+            app_module,
+            "fetch_manifest_text",
+            side_effect=lambda url, headers: texts.get(url),
+        ):
+            tracks, _ = app_module.discover_playready_tracks([master_url])
+        self.assertEqual(
+            {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
+        )
+
     def test_playready_license_urls_derives_from_widevine(self):
         class Header:
             def dumps(self):
@@ -877,6 +898,55 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(notes, [])
         self.assertIn(f'--key "{self.KID_TWO}:{self.KEY_TWO}"', result)
         self.assertIn(f"--key {self.KID_ONE}:{self.KEY_ONE}", result)
+
+    def test_augment_reports_unresolved_kids_when_partial(self):
+        command = self.BASE
+        pending = [
+            {"kid": self.KID_ONE, "pssh": "AAAA"},
+            {"kid": self.KID_TWO, "pssh": "BBBB"},
+        ]
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=(pending, {})
+        ), mock.patch.object(
+            app_module,
+            "acquire_playready_keys",
+            return_value={self.KID_ONE: self.KEY_ONE},
+        ):
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                command, {"headers": {"dt-custom-data": "x"}}
+            )
+        self.assertEqual(added, [self.KID_ONE])
+        self.assertIn(f'--key "{self.KID_ONE}:{self.KEY_ONE}"', result)
+        self.assertNotIn(self.KID_TWO, result)
+        self.assertTrue(any(self.KID_TWO in note for note in notes))
+        self.assertIn("geen sleutels verkregen", " ".join(notes))
+
+    def test_augment_partial_includes_failure_details(self):
+        pending = [
+            {"kid": self.KID_ONE, "pssh": "AAAA"},
+            {"kid": self.KID_TWO, "pssh": "BBBB"},
+        ]
+        resolution = app_module.PlayReadyResolution(
+            {self.KID_ONE: self.KEY_ONE},
+            failures=[f"{self.KID_TWO} @ https://x: HTTP 403"],
+        )
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=(pending, {})
+        ), mock.patch.object(
+            app_module, "acquire_playready_keys", return_value=resolution
+        ):
+            _, added, notes = app_module.augment_command_with_playready_keys(
+                self.BASE, {"headers": {"dt-custom-data": "x"}}
+            )
+        self.assertEqual(added, [self.KID_ONE])
+        diagnostic = " ".join(notes)
+        self.assertIn("PlayReady-diagnostiek", diagnostic)
+        self.assertIn("HTTP 403", diagnostic)
+        self.assertIn(self.KID_TWO, diagnostic)
 
     def test_augment_skips_when_key_already_present(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"

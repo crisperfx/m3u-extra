@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.23"
+APP_VERSION = "1.3.24"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2042,10 +2042,7 @@ def discover_playready_tracks(tokens):
         text = fetch_manifest_text(source, headers)
         if not text:
             continue
-        parsed = parse_playready_tracks(text)
-        add_tracks(parsed)
-        if parsed:
-            continue
+        add_tracks(parse_playready_tracks(text))
         sub_urls = _hls_sub_playlist_urls(text, source)
         if sub_urls:
             for sub_text in _fetch_manifest_texts(sub_urls, headers):
@@ -2207,6 +2204,13 @@ def _post_playready_license(url, challenge, headers):
         raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
 
 
+class PlayReadyResolution(dict):
+    def __init__(self, resolved=None, failures=None, kids=None):
+        super().__init__(resolved or {})
+        self.failures = list(failures or [])
+        self.kids = list(kids or [])
+
+
 def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     device_path = playready_device_path()
     if not device_path:
@@ -2224,6 +2228,8 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     cdm = Cdm.from_device(device)
     resolved = {}
     failures = []
+    kids_found = list(requested)
+    app.logger.warning("PlayReady KIDs ontdekt: %s", kids_found)
     for kid, track in requested.items():
         if kid in resolved:
             continue
@@ -2248,15 +2254,31 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                 challenge = cdm.get_license_challenge(session_id, wrm)
                 response_text = _post_playready_license(url, challenge, headers)
                 cdm.parse_license(session_id, response_text)
+                returned_kids = []
                 for key in cdm.get_keys(session_id):
                     key_hex = key.key.hex()
-                    for candidate in _kid_variants(key.key_id):
+                    variants = _kid_variants(key.key_id)
+                    returned_kids.extend(variants)
+                    for candidate in variants:
                         if candidate in requested:
                             resolved[candidate] = key_hex
                 if kid in resolved:
                     break
+                returned_set = sorted(set(returned_kids))
+                failures.append(
+                    f"{kid} @ {url}: geen matching key in respons ({returned_set})"
+                )
+                app.logger.warning(
+                    "PlayReady respons zonder match kid=%s url=%s returned=%s",
+                    kid,
+                    url,
+                    returned_set,
+                )
             except Exception as exc:
                 failures.append(f"{kid} @ {url}: {exc}")
+                app.logger.warning(
+                    "PlayReady poging mislukt kid=%s url=%s err=%s", kid, url, exc
+                )
             finally:
                 try:
                     cdm.close(session_id)
@@ -2266,7 +2288,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
             app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
     if failures and not resolved:
         raise RuntimeError("; ".join(failures[-4:]))
-    return resolved
+    return PlayReadyResolution(resolved, failures=failures, kids=kids_found)
 
 
 def normalize_license_auth(value):
@@ -2346,11 +2368,21 @@ def augment_command_with_playready_keys(command, license_auth=None):
         additions.append(f' --key "{kid}:{key}"')
         existing.add(kid)
         added.append(kid)
-    if not additions:
+    unresolved = [track["kid"] for track in missing if track["kid"] not in existing]
+    if unresolved:
         notes.append(
             "PlayReady: geen sleutels verkregen voor ontbrekende KID(s): "
-            + ", ".join(track["kid"] for track in missing)
+            + ", ".join(unresolved)
         )
+        details = list(getattr(resolved, "failures", []) or [])
+        matching = []
+        for item in details:
+            failed_kid = item.split(" @", 1)[0].split(":", 1)[0].strip()
+            if failed_kid in unresolved:
+                matching.append(item)
+        if matching:
+            notes.append("PlayReady-diagnostiek: " + "; ".join(matching[-8:]))
+    if not additions:
         return command, added, notes
     return command.rstrip() + "".join(additions), added, notes
 
