@@ -1,0 +1,65 @@
+name: Keep latest 3 extension versions
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'extension/CrisperfxStreamStudio-*'
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prune-extension-versions
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Remove older extension packages
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          ext = Path("extension")
+          pattern = re.compile(r"^CrisperfxStreamStudio-(\d+)\.(\d+)\.(\d+)\.(crx|zip)$")
+          versions = {}
+
+          for path in ext.iterdir():
+              match = pattern.match(path.name)
+              if not match or not path.is_file():
+                  continue
+              version = tuple(int(match.group(index)) for index in (1, 2, 3))
+              versions.setdefault(version, []).append(path)
+
+          keep = sorted(versions, reverse=True)[:3]
+          removed = []
+
+          for version, paths in versions.items():
+              if version in keep:
+                  continue
+              for path in paths:
+                  path.unlink()
+                  removed.append(str(path))
+
+          print("Keeping versions:", ", ".join(".".join(str(part) for part in version) for version in keep))
+          print("Removed:", "\n".join(removed) if removed else "nothing")
+          PY
+
+      - name: Commit removals
+        run: |
+          git add -A extension
+          if ! git diff --cached --quiet extension; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Keep latest 3 extension versions [skip ci]"
+            git push
+          fi
