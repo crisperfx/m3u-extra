@@ -2160,6 +2160,39 @@ class JobStreamEditTests(unittest.TestCase):
         )
         self.assertEqual(selected, {"p0-720", "p15-720"})
 
+    def test_update_streams_remembers_selected_tracks(self):
+        command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
+        argv = app_module.parse_command(command)
+        job = app_module.Job(command, argv)
+        self.addCleanup(job.close_log)
+        job.status = "needs_selection"
+        job.streams.feed(
+            "22:50:30.001 INFO : Vid Original | 1920x1080 | 5000 Kbps | 1 | avc1.640028 | 358 Segments | Main\n"
+            "22:50:30.002 INFO : Vid Original | 1280x720 | 3000 Kbps | 2 | avc1.4d401f | 358 Segments | Main\n"
+            "22:50:30.003 INFO : Aud Nederlands | 128 Kbps | 15 | aac | 358 Segments | Main\n"
+            "22:50:30.004 INFO : Aud English | 128 Kbps | 16 | aac | 358 Segments | Main\n"
+            "22:50:31.885 INFO : Selected streams:\n"
+            "22:50:31.886 INFO : Vid Original | 1920x1080 | 5000 Kbps | 1 | avc1.640028 | 358 Segments | Main\n"
+            "22:50:31.887 INFO : Vid Original | 1280x720 | 3000 Kbps | 2 | avc1.4d401f | 358 Segments | Main\n"
+            "22:50:31.888 INFO : Aud Nederlands | 128 Kbps | 15 | aac | 358 Segments | Main\n"
+            "22:50:31.889 INFO : Aud English | 128 Kbps | 16 | aac | 358 Segments | Main\n"
+            "22:50:31.890 WARN : Writing meta json\n"
+        )
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+            mock.patch.object(
+                app_module,
+                "load_settings",
+                return_value=dict(app_module.DEFAULT_SETTINGS),
+            ),
+        ):
+            info = job.update_streams(
+                {"video": "id=^(2)$:for=all", "audio": "id=^(16)$:for=all"}
+            )
+        self.assertEqual([item["track"] for item in info["streams"]["video"]], ["2"])
+        self.assertEqual([item["track"] for item in info["streams"]["audio"]], ["16"])
+        self.assertEqual(len(info["streams"]["available_streams"]["video"]), 2)
+
     def test_edit_streams_endpoint_accepts_tracks(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
         job = app_module.Job(command, ["N_m3u8DL-RE", "https://example.com/index.mpd"])
@@ -3066,6 +3099,41 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
             "DV-video vervangen",
             Path(app_module.log_file_path(job.id)).read_text(encoding="utf-8"),
         )
+
+
+class ManifestUrlNormalizationTests(unittest.TestCase):
+    LOCKED = (
+        "https://vod-ftc-eu-west-1.media.dssott.com/dvt3=abc~kid=k02~hmac=def"
+        "/ps01/disney/id/una-ctr-all-id.m3u8?r=720&v=1&hash=78ff5ab1"
+    )
+
+    def test_strips_disney_resolution_lock_query(self):
+        cleaned = app_module._clean_manifest_url(self.LOCKED)
+        self.assertNotIn("?", cleaned)
+        self.assertTrue(cleaned.endswith(".m3u8"))
+        self.assertTrue(
+            cleaned.startswith("https://vod-ftc-eu-west-1.media.dssott.com/dvt3=")
+        )
+
+    def test_keeps_unrelated_query_params(self):
+        url = self.LOCKED.replace("?r=720&v=1&hash=78ff5ab1", "?token=abc")
+        self.assertEqual(app_module._clean_manifest_url(url), url)
+
+    def test_ignores_non_disney_hosts(self):
+        url = "https://cdn.example.com/movie.m3u8?r=720&v=1&hash=abc"
+        self.assertEqual(app_module._clean_manifest_url(url), url)
+
+    def test_normalizes_url_in_command_and_leaves_headers(self):
+        command = (
+            'N_m3u8DL-RE "'
+            + self.LOCKED
+            + '" --save-name "Home" -H "Referer: https://www.disneyplus.com/" '
+            "-M format=mkv"
+        )
+        cleaned = app_module.normalize_manifest_urls_in_command(command)
+        self.assertNotIn("r=720", cleaned)
+        self.assertIn('una-ctr-all-id.m3u8"', cleaned)
+        self.assertIn("Referer: https://www.disneyplus.com/", cleaned)
 
 
 if __name__ == "__main__":

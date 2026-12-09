@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.20"
+APP_VERSION = "1.3.21"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2919,6 +2919,34 @@ class Job:
         self._run()
         return True
 
+    def _apply_selected_streams(self, selectors):
+        available = self.streams.available
+        for kind in ("video", "audio", "subtitle"):
+            selector = selectors.get(kind)
+            if selector is None:
+                continue
+            text = str(selector).strip()
+            pool = available.get(kind) or list(getattr(self.streams, kind))
+            if text.lower().startswith("for=all"):
+                chosen = list(pool)
+            else:
+                ids = selected_track_ids(text)
+                if ids:
+                    chosen = [item for item in pool if str(item.get("track")) in ids]
+                else:
+                    match = re.match(
+                        r"res=\^([0-9]{3,4})[xX]([0-9]{3,4})\$", text
+                    )
+                    if not match:
+                        continue
+                    wanted = f"{match.group(1)}x{match.group(2)}".lower()
+                    chosen = [
+                        item
+                        for item in pool
+                        if str(item.get("resolution") or "").lower() == wanted
+                    ]
+            setattr(self.streams, kind, [dict(item) for item in chosen])
+
     def update_streams(self, selectors):
         selectors = dict(selectors)
         if load_settings().get("avoid_dv_video", True):
@@ -2951,6 +2979,7 @@ class Job:
         with _jobs_lock:
             if self.status not in ("queued", "needs_selection"):
                 raise RuntimeError("Taak is al gestart")
+            self._apply_selected_streams(selectors)
             self.command = command
             self.argv = argv
             self.title = extract_title(argv)
@@ -3490,6 +3519,35 @@ def queued_count(kind):
     )
 
 
+_MANIFEST_URL_RE = re.compile(r'''https?://[^\s"']+''')
+
+
+def _clean_manifest_url(url):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    host = (parts.hostname or "").lower()
+    if host != "dssott.com" and not host.endswith(".dssott.com"):
+        return url
+    if not parts.path.lower().endswith(".m3u8"):
+        return url
+    query_keys = {key for key, _ in parse_qsl(parts.query, keep_blank_values=True)}
+    if {"r", "v", "hash"} <= query_keys:
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", parts.fragment))
+    return url
+
+
+def normalize_manifest_urls_in_command(command):
+    if not command:
+        return command
+
+    def replace(match):
+        return _clean_manifest_url(match.group(0))
+
+    return _MANIFEST_URL_RE.sub(replace, command)
+
+
 def enqueue_job(
     command,
     argv,
@@ -3498,6 +3556,13 @@ def enqueue_job(
     probe_now=None,
     license_auth=None,
 ):
+    cleaned_command = normalize_manifest_urls_in_command(command)
+    if cleaned_command != command:
+        command = cleaned_command
+        try:
+            argv = parse_command(command, title_override=title_override)
+        except ValueError:
+            pass
     added_keys = []
     playready_notes = []
     augmented, added_keys, playready_notes = augment_command_with_playready_keys(
