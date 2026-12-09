@@ -1053,7 +1053,7 @@ class PlayReadyResolverTests(unittest.TestCase):
                 )
         self.assertEqual(calls, [RevocationList.SupportedListIds, None, None])
 
-    def test_acquire_playready_keys_retries_quoted_soapaction(self):
+    def test_acquire_playready_keys_retries_content_type_utf8(self):
         post_calls = []
 
         class FakePSSH:
@@ -1094,10 +1094,12 @@ class PlayReadyResolverTests(unittest.TestCase):
                     [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
                 )
         self.assertEqual(len(post_calls), 3)
-        original_action = post_calls[0]["SOAPAction"]
-        self.assertFalse(original_action.startswith('"'))
-        self.assertEqual(post_calls[1]["SOAPAction"], original_action)
-        self.assertEqual(post_calls[2]["SOAPAction"], '"' + original_action + '"')
+        original_type = post_calls[0]["Content-Type"]
+        self.assertNotEqual(original_type, "text/xml; charset=utf-8")
+        self.assertEqual(post_calls[1]["Content-Type"], original_type)
+        self.assertEqual(
+            post_calls[2]["Content-Type"], "text/xml; charset=utf-8"
+        )
 
     def test_augment_adds_missing_playready_keys(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"

@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.37"
+APP_VERSION = "1.3.38"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2356,17 +2356,14 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         wrm,
                         rev_lists=None,
                     )
-                    soap_headers = dict(headers)
-                    soap_action = soap_headers.get("SOAPAction") or (
-                        "http://schemas.microsoft.com/DRM/2007/03/protocols/"
-                        "AcquireLicense"
+                    content_type_headers = dict(headers)
+                    _set_header(
+                        content_type_headers,
+                        "Content-Type",
+                        "text/xml; charset=utf-8",
                     )
-                    if not (
-                        soap_action.startswith('"') and soap_action.endswith('"')
-                    ):
-                        soap_headers["SOAPAction"] = '"' + soap_action + '"'
                     response_text = _post_playready_license(
-                        url, challenge, soap_headers
+                        url, challenge, content_type_headers
                     )
                     cdm.parse_license(session_id, response_text)
                     for key in cdm.get_keys(session_id):
@@ -2378,15 +2375,15 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     if kid in resolved:
                         break
                     failures.append(
-                        f"{kid} @ {url} [rev=off,soap=quoted]: "
+                        f"{kid} @ {url} [rev=off,content-type=utf-8]: "
                         "geen matching key in respons"
                     )
                 except Exception as exc:
                     failures.append(
-                        f"{kid} @ {url} [rev=off,soap=quoted]: {exc}"
+                        f"{kid} @ {url} [rev=off,content-type=utf-8]: {exc}"
                     )
                     app.logger.warning(
-                        "PlayReady poging mislukt kid=%s url=%s soap=quoted err=%s",
+                        "PlayReady poging mislukt kid=%s url=%s content-type=utf-8 err=%s",
                         kid,
                         url,
                         exc,
