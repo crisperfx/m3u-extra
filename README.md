@@ -17,6 +17,7 @@ docker run -d \
   --name ndl-web \
   -p 8000:8000 \
   -v /path/to/downloads:/downloads \
+  -v /path/to/settings:/settings \
   -e TZ=Europe/Brussels \
   crisperfx/m3u-extra:latest
 ```
@@ -56,28 +57,54 @@ Copy `.env.example` to `.env` when using Docker Compose. Fill in only what you n
 | `TZ` | Container time zone | `Europe/Brussels` in the example |
 | `MAX_CONCURRENT` | Number of downloads that can run at the same time | `3` |
 | `LOG_DIR` | Folder for saved logs and job history | `/downloads/.logs` |
-| `SETTINGS_DIR` | Folder for `settings.json` with the uploader tag, resolution, folder and auto-start settings | `/settings` |
+| `SETTINGS_DIR` | Container folder for `settings.json`, `playready.prd`, `youtube-cookies.txt`, etc.; mount persistent host storage at `/settings`. | `/settings` |
 | `WEB_USER` and `WEB_PASSWORD` | Basic login. Leave both empty to disable login protection. | empty |
 | `EXT_TOKEN` | Secret token for the browser extension. Only needed if you want to start downloads from the extension. | empty |
 | `YOUTUBE_DL_BINARY` | Path to the `yt-dlp` binary. The Docker image sets this automatically; override it for a custom install. | `yt-dlp` on `PATH` |
 | `YOUTUBE_COOKIES_FILE` | Optional Netscape-format cookies file for `yt-dlp`. Use it when YouTube returns `429 Too Many Requests` or requires a login. | `/settings/youtube-cookies.txt` |
 | `YOUTUBE_PROXY` | Optional proxy passed to `yt-dlp` as `--proxy`, e.g. `socks5://user:pass@host:1080` or `http://host:8080`. It is added only when `yt-dlp` starts, so it never appears in the job command or history. | empty |
-| `PLAYREADY_DEVICE` | Path to a PlayReady `.prd` device inside the container. When present, missing HD/4K keys are fetched server-side and appended as `--key` entries to DRM jobs that already contain keys. | `/settings/playready.prd` |
-| `PLAYREADY_LICENSE_URL` | Override the PlayReady license URL from the manifest. Usually not needed, because the URL is read from the MPD's PlayReady header. | empty |
+| `PLAYREADY_DEVICE` | Path to a trusted PlayReady `.prd` device inside the container. When present, missing keys are discovered and fetched server-side; matching `--key` entries are added to encrypted jobs. | `/settings/playready.prd` |
+| `PLAYREADY_LICENSE_URL` | Override the PlayReady license URL. Usually not needed; it is read from WRM `LA_URL`, derived from a captured Widevine `obtain-license` URL, or read from captured auth. | empty |
 | `PLAYREADY_LICENSE_HEADERS` | Extra license-request headers when the browser extension cannot capture them. JSON object or `Name: value` lines, e.g. `{"dt-custom-data":"..."}`. | empty |
 
 `SETTINGS_FILE` is still accepted if you need to override the exact settings-file path.
 
-The browser extension captures `dt-custom-data`/`x-dt-auth-token` (and cookies) from the page's license request and forwards them with the submission, so server-side PlayReady key acquisition works for DRMtoday streams without entering headers manually. Chrome/Edge Widevine L3 often returns only SD keys; with a PlayReady `.prd` device the server requests the missing HD/4K keys and adds them before the download starts.
+The browser extension captures `authorization`, `dt-custom-data`, `x-dt-custom-data`, `x-dt-auth-token`, `accept`, `content-type`, `origin`, `referer`, `user-agent`, `soapaction`, `cookie` (when available) and related PlayReady/Widevine license URLs, and forwards what it can with the submission. `authorization`-only requests are accepted. Chrome/Edge Widevine L3 often returns only SD keys; with a trusted PlayReady `.prd` device the server requests missing keys and adds them before the download starts when Disney/service accepts your `.prd`.
 
 For the browser extension, set the server URL to the address you use to open the web UI, for example `http://<server-or-nas-ip>:8000` (or `:7890` with the included Dockhand stack). Use the same value as `EXT_TOKEN` for the API token; leave it empty only if `EXT_TOKEN` is empty.
+
+### PlayReady `.prd` (server-side key acquisition)
+
+Some encrypted HLS/DASH titles need a **trusted, provisioned PlayReady device `.prd`** on the server. Disney+ PlayReady streams, for example, can reject an untrusted device even when KIDs are discovered correctly.
+
+**Docker Compose (included `docker-compose.yml`):**
+
+1. Create `settings/` next to `docker-compose.yml`.
+2. Put your `.prd` at **`settings/playready.prd`** (or set `PLAYREADY_DEVICE` to another **container** path).
+3. The included mount exposes it inside the container as **`/settings/playready.prd`**:
+   ```yaml
+   volumes:
+     - ./downloads:/downloads
+     - ./settings:/settings
+   ```
+4. Keep `SETTINGS_DIR=/settings` and `PLAYREADY_DEVICE=/settings/playready.prd`, then `docker compose up -d`. The `settings/` folder is mounted, **not** rebuilt into the image.
+
+```bash
+mkdir -p settings
+cp /path/to/playready.prd settings/playready.prd
+docker compose up -d
+```
+
+**Plain `docker run`:** add `-v /path/to/settings:/settings`. On the host, place the key at `/path/to/settings/playready.prd`; inside the container it is `/settings/playready.prd`. You can override with `-e PLAYREADY_DEVICE=/settings/playready.prd` (default).
+
+**Important:** `.prd` must contain real PlayReady provisioning (device keys + trusted certificate chain); test/software keys may receive `playready-device-untrusted`. **SL2000/SL3000 is required only when the service requires it; SL3000 local output does not guarantee service acceptance.** Service access can also depend on `PLAYREADY_LICENSE_URL`, `PLAYREADY_LICENSE_HEADERS`, or browser-captured `authorization`, `dt-custom-data`, `x-dt-custom-data`, `x-dt-auth-token`. **Never commit `.prd`, license tokens or secrets.**
 
 ## Browser extension
 
 The modified extension is included in `extension/`:
 
-- `CrisperfxStreamStudio-1.3.10.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `CrisperfxStreamStudio-1.3.10.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.16.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.16.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
 The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. Choose the interface language (Nederlands, English or Français) at the top of the options page. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 
