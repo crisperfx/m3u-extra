@@ -1036,9 +1036,10 @@ class PlayReadyResolverTests(unittest.TestCase):
                 command, {"headers": {"dt-custom-data": "x"}}
             )
         self.assertEqual(added, [])
-        self.assertEqual(notes, [])
+        self.assertTrue(any("stage=not-missing" in note for note in notes))
         self.assertEqual(result, command)
         acquire.assert_not_called()
+
 
     def test_augment_skips_without_auth_source(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"

@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.31"
+APP_VERSION = "1.3.33"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2347,6 +2347,49 @@ def playready_auth_configured(license_auth):
     return bool(PLAYREADY_LICENSE_HEADERS or PLAYREADY_LICENSE_URL)
 
 
+def _playready_device_security_level():
+    if not playready_device_path():
+        return "-"
+    try:
+        from pyplayready.device import Device
+
+        return str(Device.load(playready_device_path()).security_level)
+    except Exception:
+        return "error"
+
+
+def _playready_diagnostic(stage, tracks=None, existing=None, license_auth=None, missing=None):
+    tracks = list(tracks or [])
+    existing = set(existing or [])
+    missing = list(missing or [])
+    kids = sorted(str(track.get("kid") or "") for track in tracks if track.get("kid"))
+    auth = license_auth or {}
+    auth_headers = auth.get("headers") if isinstance(auth.get("headers"), dict) else {}
+    auth_keys = sorted(str(name).lower() for name in auth_headers if name)
+    return (
+        "PlayReady-diagnostiek: stage="
+        + stage
+        + "; tracks="
+        + str(len(tracks))
+        + "; kids="
+        + (",".join(kids) or "-")
+        + "; existing="
+        + (",".join(sorted(existing)) or "-")
+        + "; missing="
+        + str(len(missing))
+        + "; auth="
+        + str(bool(license_auth))
+        + "; auth-keys="
+        + (",".join(auth_keys) or "-")
+        + "; license-url="
+        + str(bool(str(auth.get("url") or "").strip()))
+        + "; device="
+        + str(bool(playready_device_path()))
+        + "; device-security-level="
+        + _playready_device_security_level()
+    )
+
+
 def augment_command_with_playready_keys(command, license_auth=None):
     added = []
     notes = []
@@ -2355,8 +2398,10 @@ def augment_command_with_playready_keys(command, license_auth=None):
     try:
         tokens = shlex.split(command, posix=True)
     except ValueError:
+        notes.append(_playready_diagnostic("command-parse-error", license_auth=license_auth))
         return command, added, notes
     if not tokens:
+        notes.append(_playready_diagnostic("no-tokens", license_auth=license_auth))
         return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
@@ -2364,10 +2409,20 @@ def augment_command_with_playready_keys(command, license_auth=None):
         tracks, manifest_headers = discover_playready_tracks(args)
     except Exception as exc:
         notes.append(f"PlayReady: manifest niet leesbaar ({exc}).")
+        notes.append(
+            _playready_diagnostic(
+                "discover-error", existing=existing, license_auth=license_auth
+            )
+        )
         app.logger.warning("PlayReady-manifest niet gelezen: %s", exc)
         return command, added, notes
     missing = [track for track in tracks if track["kid"] not in existing]
     if not missing:
+        notes.append(
+            _playready_diagnostic(
+                "not-missing", tracks, existing, license_auth, missing
+            )
+        )
         return command, added, notes
     if not playready_auth_configured(license_auth):
         notes.append(
@@ -2375,17 +2430,32 @@ def augment_command_with_playready_keys(command, license_auth=None):
             "in dezelfde tab en verstuur dan via de extensie, of zet "
             "PLAYREADY_LICENSE_HEADERS/PLAYREADY_LICENSE_URL."
         )
+        notes.append(
+            _playready_diagnostic(
+                "no-license-auth", tracks, existing, license_auth, missing
+            )
+        )
         return command, added, notes
     if not playready_device_path():
         notes.append(
             "PlayReady: device niet gevonden (PLAYREADY_DEVICE="
             f"{PLAYREADY_DEVICE!r}). Zet playready.prd in /settings en mount die map."
         )
+        notes.append(
+            _playready_diagnostic(
+                "no-device", tracks, existing, license_auth, missing
+            )
+        )
         return command, added, notes
     try:
         resolved = acquire_playready_keys(missing, manifest_headers, license_auth)
     except Exception as exc:
         notes.append(f"PlayReady: sleutels ophalen mislukt ({exc}).")
+        notes.append(
+            _playready_diagnostic(
+                "acquire-error", tracks, existing, license_auth, missing
+            )
+        )
         app.logger.warning("PlayReady-sleutels niet opgehaald: %s", exc)
         return command, added, notes
     additions = []
