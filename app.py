@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.26"
+APP_VERSION = "1.3.27"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -79,6 +79,7 @@ DEFAULT_SETTINGS = {
     "avoid_dv_video": True,
     "max_tasks": 5,
 }
+KID_OUTPUT_PATTERN = re.compile(r"\bKID:\s*([0-9a-fA-F]{32})")
 JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
 RESOLUTION_TAG_PATTERN = re.compile(r"(?<!\S)\d{3,4}p(?!\S)", re.I)
@@ -1786,6 +1787,29 @@ def decryption_key_kids(tokens):
     return result
 
 
+def decryption_key_value_kids(tokens):
+    result = set()
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--key" and index + 1 < len(tokens):
+            value = tokens[index + 1]
+            index += 2
+        elif token.startswith("--key="):
+            value = token[len("--key=") :]
+            index += 1
+        else:
+            index += 1
+            continue
+        if ":" not in value:
+            continue
+        kid, key_value = value.split(":", 1)
+        kid = normalize_kid(kid)
+        if key_value.strip() and re.fullmatch(r"[0-9a-f]{32}", kid):
+            result.add(kid)
+    return result
+
+
 def playready_device_path():
     path = PLAYREADY_DEVICE
     if not path or not os.path.exists(path):
@@ -2973,7 +2997,9 @@ class Job:
         self.argv = argv
         self.title_override = title_override
         self.key_kids = decryption_key_kids(argv)
+        self.key_value_kids = decryption_key_value_kids(argv)
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
+        self._kid_checks = set()
         self.needs_stream_selection = bool(probe_streams)
         self.no_matched_streams = False
         self.selected_streams_seen = False
@@ -3058,6 +3084,20 @@ class Job:
         )
         if selected_seen:
             self.selected_streams_seen = True
+        for match in KID_OUTPUT_PATTERN.finditer(clean_stream):
+            kid = match.group(1).lower()
+            if kid in self._kid_checks:
+                continue
+            self._kid_checks.add(kid)
+            if kid in self.key_value_kids:
+                key_status = "value-set"
+            elif kid in self.key_kids:
+                key_status = "key-entry-no-value"
+            else:
+                key_status = "missing"
+            message = f"[webserver] KID-check {kid}: key={key_status}\n"
+            self.append_log(message)
+            self.output.put(("log", message))
         streams_before = self.streams.info()
         streams_changed = self.streams.feed(raw_stream)
         if streams_changed:
@@ -3865,6 +3905,22 @@ def enqueue_job(
         job.detail = message.strip()
         job.append_log(message)
         job.output.put(("log", message))
+    kids = ",".join(sorted(job.key_kids)) or "-"
+    keys_with_value = ",".join(sorted(job.key_value_kids)) or "-"
+    key_message = (
+        "[webserver] Key-diagnostiek: kids="
+        + kids
+        + "; key-value-set="
+        + keys_with_value
+        + "; PlayReady-added="
+        + (",".join(added_keys) or "-")
+        + "; PlayReady-notes="
+        + str(len(playready_notes))
+        + "\n"
+    )
+    job.detail = key_message.strip()
+    job.append_log(key_message)
+    job.output.put(("log", key_message))
     for note in playready_notes:
         message = f"[webserver] {note}\n"
         job.detail = message.strip()

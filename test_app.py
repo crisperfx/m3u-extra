@@ -898,6 +898,49 @@ class PlayReadyResolverTests(unittest.TestCase):
             base,
         )
 
+    def test_kid_check_reports_key_status_without_printing_secret(self):
+        kid_one = "e315a0db6aae3454b95b8de43f650393"
+        kid_two = "d2de49accc243ea79af5ba0213cf7608"
+        kid_three = "0123456789abcdef0123456789abcdef"
+        key_value = "fedcba9876543210fedcba9876543210"
+        with mock.patch.object(app_module, "manifest_kid_map", return_value={}):
+            job = app_module.Job(
+                "x",
+                [
+                    "N_m3u8DL-RE",
+                    "https://example.com/index.m3u8",
+                    "--key",
+                    kid_one + ":" + key_value,
+                    "--key",
+                    kid_two + ":",
+                ],
+            )
+        job.observe(f"KID: {kid_one}\nKID: {kid_two}\nKID: {kid_three}\n")
+        output = []
+        while not job.output.empty():
+            kind, data = job.output.get()
+            if kind == "log":
+                output.append(data)
+        text = "".join(output)
+        self.assertIn(f"KID-check {kid_one}: key=value-set", text)
+        self.assertIn(f"KID-check {kid_two}: key=key-entry-no-value", text)
+        self.assertIn(f"KID-check {kid_three}: key=missing", text)
+        self.assertNotIn(key_value, text)
+        job.close_log()
+
+    def test_decryption_key_value_kids_requires_nonempty_value(self):
+        kid_one = "e315a0db6aae3454b95b8de43f650393"
+        kid_two = "d2de49accc243ea79af5ba0213cf7608"
+        argv = [
+            "N_m3u8DL-RE",
+            "x",
+            "--key",
+            kid_one + ":value",
+            "--key",
+            kid_two + ":",
+        ]
+        self.assertEqual(app_module.decryption_key_value_kids(argv), {kid_one})
+
     def test_augment_adds_missing_playready_keys(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
         pending = [{"kid": self.KID_TWO, "pssh": "AAAA"}]
