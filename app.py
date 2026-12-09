@@ -13,13 +13,14 @@ import uuid
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.22"
+APP_VERSION = "1.3.23"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1930,6 +1931,49 @@ def _parse_hls_playready_tracks(text):
     return tracks
 
 
+def _hls_sub_playlist_urls(text, base_url):
+    if not text:
+        return []
+    urls = []
+    seen = set()
+    pending_stream = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.upper().startswith("#EXT-X-STREAM-INF"):
+            pending_stream = True
+            continue
+        if line.upper().startswith("#EXT-X-MEDIA:"):
+            attributes = parse_hls_attribute_list(line.split(":", 1)[1])
+            if str(attributes.get("TYPE") or "").upper() == "SUBTITLES":
+                continue
+            uri = attributes.get("URI")
+            if uri:
+                resolved = urljoin(base_url, uri.strip())
+                if resolved not in seen:
+                    seen.add(resolved)
+                    urls.append(resolved)
+            continue
+        if line.startswith("#"):
+            continue
+        if pending_stream:
+            pending_stream = False
+            resolved = urljoin(base_url, line)
+            if resolved not in seen:
+                seen.add(resolved)
+                urls.append(resolved)
+    return urls
+
+
+def _fetch_manifest_texts(urls, headers):
+    if not urls:
+        return []
+    workers = min(16, len(urls))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda url: fetch_manifest_text(url, headers), urls))
+
+
 def parse_playready_tracks(text):
     tracks = []
     if not text:
@@ -1986,15 +2030,27 @@ def discover_playready_tracks(tokens):
         sources.append(outer)
     tracks = []
     seen = set()
-    for source in sources:
-        text = fetch_manifest_text(source, headers)
-        if not text:
-            continue
-        for track in parse_playready_tracks(text):
+
+    def add_tracks(parsed):
+        for track in parsed:
             if track["kid"] in seen:
                 continue
             seen.add(track["kid"])
             tracks.append(track)
+
+    for source in sources:
+        text = fetch_manifest_text(source, headers)
+        if not text:
+            continue
+        parsed = parse_playready_tracks(text)
+        add_tracks(parsed)
+        if parsed:
+            continue
+        sub_urls = _hls_sub_playlist_urls(text, source)
+        if sub_urls:
+            for sub_text in _fetch_manifest_texts(sub_urls, headers):
+                if sub_text:
+                    add_tracks(parse_playready_tracks(sub_text))
     return tracks, headers
 
 
@@ -2030,6 +2086,49 @@ def _playready_license_url(header, license_auth):
     return candidate
 
 
+def _playready_url_from_widevine(candidate):
+    candidate = str(candidate or "").strip()
+    if not candidate:
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path = parts.path or ""
+    lower = path.lower()
+    if "widevine" not in lower and "fairplay" not in lower:
+        return ""
+    new_path = re.sub(r"/(?:widevine|fairplay)/", "/playready/", path, count=1, flags=re.I)
+    new_path = re.sub(
+        r"/obtain-license(?:\.asmx)?/?$", "/obtain-license.asmx", new_path, flags=re.I
+    )
+    if new_path == path:
+        return ""
+    return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
+
+
+def _playready_license_urls(header, license_auth):
+    urls = []
+
+    def add(value):
+        value = str(value or "").strip()
+        if value and value not in urls:
+            urls.append(value)
+
+    if PLAYREADY_LICENSE_URL:
+        add(PLAYREADY_LICENSE_URL)
+        return urls
+    add(_wrm_la_url(header))
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if candidate:
+        add(_playready_url_from_widevine(candidate))
+        add(_playready_license_url(header, license_auth))
+        add(candidate)
+    return urls
+
+
 def _parse_header_lines(value):
     headers = {}
     if not value:
@@ -2060,6 +2159,9 @@ def _set_header(headers, name, value):
     headers[name] = value
 
 
+PLAYREADY_LICENSE_SKIP_HEADERS = {"content-type", "content-length", "accept", "soapaction"}
+
+
 def _playready_license_headers(manifest_headers, license_auth):
     headers = {}
     for name, value in (manifest_headers or {}).items():
@@ -2067,17 +2169,26 @@ def _playready_license_headers(manifest_headers, license_auth):
             _set_header(headers, str(name), str(value))
     if not any(name.lower() == "user-agent" for name in headers):
         headers["User-Agent"] = "Mozilla/5.0"
-    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
-    if not any(name.lower() == "soapaction" for name in headers):
-        headers["SOAPAction"] = (
-            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense"
-        )
     for name, value in _parse_header_lines(PLAYREADY_LICENSE_HEADERS).items():
         _set_header(headers, name, value)
     auth = license_auth or {}
     for name, value in (auth.get("headers") or {}).items():
-        if name and value is not None:
-            _set_header(headers, str(name), str(value))
+        if not name or value is None:
+            continue
+        if str(name).strip().lower() in PLAYREADY_LICENSE_SKIP_HEADERS:
+            continue
+        _set_header(headers, str(name), str(value))
+    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+    _set_header(
+        headers,
+        "SOAPAction",
+        "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+    )
+    _set_header(
+        headers,
+        "Accept",
+        "application/xml, application/vnd.media-service+json; version=2",
+    )
     return headers
 
 
@@ -2112,35 +2223,49 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     device = Device.load(device_path)
     cdm = Cdm.from_device(device)
     resolved = {}
+    failures = []
     for kid, track in requested.items():
         if kid in resolved:
             continue
-        session_id = cdm.open()
         try:
             pssh = PSSH(track["pssh"])
-            wrm_headers = getattr(pssh, "wrm_headers", []) or []
-            if not wrm_headers:
-                continue
-            wrm = wrm_headers[0]
-            challenge = cdm.get_license_challenge(session_id, wrm)
-            url = PLAYREADY_LICENSE_URL or _playready_license_url(wrm, license_auth)
-            if not url:
-                continue
-            headers = _playready_license_headers(manifest_headers, license_auth)
-            response_text = _post_playready_license(url, challenge, headers)
-            cdm.parse_license(session_id, response_text)
-            for key in cdm.get_keys(session_id):
-                key_hex = key.key.hex()
-                for candidate in _kid_variants(key.key_id):
-                    if candidate in requested:
-                        resolved[candidate] = key_hex
         except Exception as exc:
-            app.logger.warning("PlayReady-licentie mislukt voor KID %s: %s", kid, exc)
-        finally:
+            failures.append(f"{kid}: PSSH {exc}")
+            continue
+        wrm_headers = getattr(pssh, "wrm_headers", []) or []
+        if not wrm_headers:
+            failures.append(f"{kid}: geen WRM-header")
+            continue
+        wrm = wrm_headers[0]
+        urls = _playready_license_urls(wrm, license_auth)
+        if not urls:
+            failures.append(f"{kid}: geen licentie-URL")
+            continue
+        headers = _playready_license_headers(manifest_headers, license_auth)
+        for url in urls:
+            session_id = cdm.open()
             try:
-                cdm.close(session_id)
-            except Exception:
-                pass
+                challenge = cdm.get_license_challenge(session_id, wrm)
+                response_text = _post_playready_license(url, challenge, headers)
+                cdm.parse_license(session_id, response_text)
+                for key in cdm.get_keys(session_id):
+                    key_hex = key.key.hex()
+                    for candidate in _kid_variants(key.key_id):
+                        if candidate in requested:
+                            resolved[candidate] = key_hex
+                if kid in resolved:
+                    break
+            except Exception as exc:
+                failures.append(f"{kid} @ {url}: {exc}")
+            finally:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+        if kid not in resolved:
+            app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
+    if failures and not resolved:
+        raise RuntimeError("; ".join(failures[-4:]))
     return resolved
 
 

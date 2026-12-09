@@ -714,6 +714,73 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(attributes["KEYFORMAT"], "com.microsoft.playready")
         self.assertEqual(attributes["URI"], "data:x")
 
+    def _variant(self, kid_hex):
+        return (
+            "#EXTM3U\n"
+            + self._hls_line(kid_hex).replace("#EXT-X-SESSION-KEY", "#EXT-X-KEY")
+            + "\n"
+        )
+
+    def test_hls_sub_playlist_urls_skips_subtitles(self):
+        master = (
+            "#EXTM3U\n"
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",LANGUAGE="nl",URI="audio.m3u8"\n'
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",LANGUAGE="nl",URI="subs.m3u8"\n'
+            "#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\n"
+            "video/index.m3u8\n"
+        )
+        urls = app_module._hls_sub_playlist_urls(
+            master, "https://cdn.example.com/path/master.m3u8"
+        )
+        self.assertEqual(
+            urls,
+            [
+                "https://cdn.example.com/path/audio.m3u8",
+                "https://cdn.example.com/path/video/index.m3u8",
+            ],
+        )
+
+    def test_discover_playready_tracks_reads_variant_playlists(self):
+        master_url = "https://cdn.example.com/path/master.m3u8"
+        audio_url = "https://cdn.example.com/path/audio.m3u8"
+        video_url = "https://cdn.example.com/path/video.m3u8"
+        texts = {
+            master_url: (
+                "#EXTM3U\n"
+                '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",URI="audio.m3u8"\n'
+                "#EXT-X-STREAM-INF:BANDWIDTH=1\nvideo.m3u8\n"
+            ),
+            audio_url: self._variant(self.KID_ONE),
+            video_url: self._variant(self.KID_TWO),
+        }
+        with mock.patch.object(
+            app_module,
+            "fetch_manifest_text",
+            side_effect=lambda url, headers: texts.get(url),
+        ):
+            tracks, _ = app_module.discover_playready_tracks([master_url])
+        self.assertEqual(
+            {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
+        )
+
+    def test_playready_license_urls_derives_from_widevine(self):
+        class Header:
+            def dumps(self):
+                return "<WRMHEADER><DATA></DATA></WRMHEADER>"
+
+        captured = (
+            "https://edge.example.com/widevine/v1/obtain-license?token=1"
+        )
+        with mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+            urls = app_module._playready_license_urls(
+                Header(), {"url": captured}
+            )
+        self.assertEqual(
+            urls[0],
+            "https://edge.example.com/playready/v1/obtain-license.asmx?token=1",
+        )
+        self.assertIn(captured, urls)
+
     def test_parse_playready_tracks_extracts_kid_and_pssh(self):
         manifest = (
             "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
