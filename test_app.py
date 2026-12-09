@@ -1,11 +1,14 @@
 import atexit
+import base64
 import json
 import os
 import re
 import shlex
 import shutil
+import struct
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -648,6 +651,69 @@ class PlayReadyResolverTests(unittest.TestCase):
     KEY_ONE = "0123456789abcdef0123456789abcdef"
     KEY_TWO = "fedcba9876543210fedcba9876543210"
 
+    @staticmethod
+    def _pro(kid_hex, version="4.1.0.0"):
+        value = base64.b64encode(uuid.UUID(kid_hex).bytes_le).decode("ascii")
+        if version.startswith("4.0"):
+            xml = (
+                '<WRMHEADER version="4.0.0.0"><DATA>'
+                f"<KID>{value}</KID>"
+                "<PROTECTINFO><ALGID>AESCTR</ALGID></PROTECTINFO>"
+                "</DATA></WRMHEADER>"
+            )
+        elif version.startswith("4.2"):
+            xml = (
+                '<WRMHEADER version="4.2.0.0"><DATA><PROTECTINFO>'
+                f'<KIDS><KID VALUE="{value}" ALGID="AESCTR"/></KIDS>'
+                "</PROTECTINFO></DATA></WRMHEADER>"
+            )
+        else:
+            xml = (
+                '<WRMHEADER version="4.1.0.0"><DATA><PROTECTINFO>'
+                f'<KID VALUE="{value}" ALGID="AESCTR"/>'
+                "</PROTECTINFO></DATA></WRMHEADER>"
+            )
+        raw = xml.encode("utf-16-le")
+        record = struct.pack("<HH", 1, len(raw)) + raw
+        pro = struct.pack("<I", 4 + 2 + len(record)) + struct.pack("<H", 1) + record
+        return base64.b64encode(pro).decode("ascii")
+
+    def _hls_line(self, kid_hex, version="4.1.0.0", keyformat="com.microsoft.playready"):
+        return (
+            "#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES-CTR,"
+            f'KEYFORMAT="{keyformat}",KEYFORMATVERSIONS="1",'
+            'URI="data:text/plain;charset=UTF-16;base64,'
+            + self._pro(kid_hex, version)
+            + '"'
+        )
+
+    def test_parse_hls_playready_tracks_extracts_kid(self):
+        for version in ("4.0.0.0", "4.1.0.0", "4.2.0.0"):
+            with self.subTest(version=version):
+                text = "#EXTM3U\n" + self._hls_line(self.KID_ONE, version) + "\n"
+                tracks = app_module.parse_playready_tracks(text)
+                self.assertEqual(len(tracks), 1)
+                self.assertEqual(tracks[0]["kid"], self.KID_ONE)
+
+    def test_parse_hls_playready_tracks_skips_widevine_keyformat(self):
+        text = (
+            "#EXTM3U\n"
+            + self._hls_line(
+                self.KID_ONE,
+                keyformat="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+            )
+            + "\n"
+        )
+        self.assertEqual(app_module.parse_playready_tracks(text), [])
+
+    def test_parse_hls_attribute_list_handles_quoted_commas(self):
+        attributes = app_module.parse_hls_attribute_list(
+            'METHOD=SAMPLE-AES-CTR,KEYFORMAT="com.microsoft.playready",URI="data:x"'
+        )
+        self.assertEqual(attributes["METHOD"], "SAMPLE-AES-CTR")
+        self.assertEqual(attributes["KEYFORMAT"], "com.microsoft.playready")
+        self.assertEqual(attributes["URI"], "data:x")
+
     def test_parse_playready_tracks_extracts_kid_and_pssh(self):
         manifest = (
             "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
@@ -765,9 +831,14 @@ class PlayReadyResolverTests(unittest.TestCase):
 
     def test_augment_skips_without_auth_source(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
+        pending = [{"kid": self.KID_TWO, "pssh": "AAAA"}]
         with mock.patch.object(
             app_module, "PLAYREADY_LICENSE_HEADERS", ""
-        ), mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+        ), mock.patch.object(
+            app_module, "PLAYREADY_LICENSE_URL", ""
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=(pending, {})
+        ):
             result, added, notes = app_module.augment_command_with_playready_keys(
                 command
             )
@@ -776,24 +847,34 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertTrue(notes)
         self.assertIn("geen licentie-headers", notes[0])
 
-    def test_augment_skips_without_existing_keys(self):
+    def test_augment_adds_keys_without_existing_keys(self):
         command = self.BASE
+        pending = [{"kid": self.KID_ONE, "pssh": "AAAA"}]
         with mock.patch.object(
             app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=(pending, {})
+        ), mock.patch.object(
+            app_module,
+            "acquire_playready_keys",
+            return_value={self.KID_ONE: self.KEY_ONE},
         ):
             result, added, notes = app_module.augment_command_with_playready_keys(
                 command, {"headers": {"dt-custom-data": "x"}}
             )
-        self.assertEqual(added, [])
+        self.assertEqual(added, [self.KID_ONE])
         self.assertEqual(notes, [])
-        self.assertEqual(result, command)
+        self.assertIn(f'--key "{self.KID_ONE}:{self.KEY_ONE}"', result)
 
     def test_augment_reports_missing_device(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
-        with mock.patch.object(
-            app_module, "PLAYREADY_DEVICE", r"/settings/missing.prd"
-        ), mock.patch.object(
-            app_module, "playready_device_path", return_value=None
+        pending = [{"kid": self.KID_TWO, "pssh": "AAAA"}]
+        with (
+            mock.patch.object(app_module, "PLAYREADY_DEVICE", r"/settings/missing.prd"),
+            mock.patch.object(app_module, "playready_device_path", return_value=None),
+            mock.patch.object(
+                app_module, "discover_playready_tracks", return_value=(pending, {})
+            ),
         ):
             result, added, notes = app_module.augment_command_with_playready_keys(
                 command, {"headers": {"dt-custom-data": "x"}}
@@ -2193,6 +2274,32 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertEqual([item["track"] for item in info["streams"]["audio"]], ["16"])
         self.assertEqual(len(info["streams"]["available_streams"]["video"]), 2)
 
+    def test_update_streams_does_not_expand_for_all_into_every_track(self):
+        command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
+        argv = app_module.parse_command(command)
+        job = app_module.Job(command, argv)
+        self.addCleanup(job.close_log)
+        job.status = "needs_selection"
+        job.streams.feed(
+            "22:50:30.001 INFO : Aud Nederlands | 128 Kbps | 15 | aac | 358 Segments | Main\n"
+            "22:50:30.002 INFO : Aud English | 128 Kbps | 16 | aac | 358 Segments | Main\n"
+            "22:50:30.003 INFO : Aud Deutsch | 128 Kbps | 17 | aac | 358 Segments | Main\n"
+            "22:50:31.885 INFO : Selected streams:\n"
+            "22:50:31.886 INFO : Aud Nederlands | 128 Kbps | 15 | aac | 358 Segments | Main\n"
+            "22:50:31.887 WARN : Writing meta json\n"
+        )
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+            mock.patch.object(
+                app_module,
+                "load_settings",
+                return_value=dict(app_module.DEFAULT_SETTINGS),
+            ),
+        ):
+            info = job.update_streams({"audio": "for=all"})
+        self.assertEqual([item["track"] for item in info["streams"]["audio"]], ["15"])
+        self.assertEqual(len(info["streams"]["available_streams"]["audio"]), 3)
+
     def test_edit_streams_endpoint_accepts_tracks(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
         job = app_module.Job(command, ["N_m3u8DL-RE", "https://example.com/index.mpd"])
@@ -2869,6 +2976,15 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
       </Period>
     </MPD>
     """
+    HLS_WITH_ALTERNATIVE = """
+    #EXTM3U
+    #EXT-X-STREAM-INF:BANDWIDTH=4307499,CODECS="dvh1.05.06,ec-3",RESOLUTION=1920x1080
+    video_dv.m3u8
+    #EXT-X-STREAM-INF:BANDWIDTH=8573426,CODECS="hvc1.2.4.L150,ec-3",RESOLUTION=1920x1080
+    video_hdr.m3u8
+    #EXT-X-STREAM-INF:BANDWIDTH=8444487,CODECS="avc1.640028,mp4a.40.2",RESOLUTION=1920x1080
+    video_sdr.m3u8
+    """
 
     def test_manifest_video_codecs_detects_dv_and_normal_video(self):
         codecs = app_module.manifest_video_codecs(self.MPD_WITH_ALTERNATIVE)
@@ -2914,6 +3030,24 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
         ):
             result = app_module.drop_dv_video_if_alternative(args)
         self.assertEqual(result, args)
+
+    def test_drop_dv_video_detects_hls_alternative(self):
+        args = ["https://example.com/index.m3u8"]
+        with (
+            mock.patch.object(
+                app_module, "fetch_manifest_text", return_value=self.HLS_WITH_ALTERNATIVE
+            ),
+            mock.patch.object(
+                app_module,
+                "load_settings",
+                return_value=dict(app_module.DEFAULT_SETTINGS),
+            ),
+        ):
+            result = app_module.drop_dv_video_if_alternative(args)
+        self.assertEqual(
+            result,
+            args + ["-dv", "codecs=^(dvh1|dvhe|dva1|dvav)"],
+        )
 
     def test_drop_dv_video_can_be_disabled(self):
         args = ["https://example.com/index.mpd"]
@@ -3048,7 +3182,7 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
         selectors = {"video": "codecs=dvh1:for=best"}
         self.assertEqual(app_module.prefer_non_dv_selectors(selectors, streams), selectors)
 
-    def test_update_streams_swaps_dv_track_after_probe(self):
+    def test_update_streams_swaps_explicit_dv_track(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
         argv = app_module.parse_command(command)
         job = app_module.Job(command, argv)
@@ -3071,6 +3205,7 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
         ):
             job.update_streams({"video": "id=^(1)$:for=all"})
         self.assertIn("id=^(11)$:for=all", job.argv)
+        self.assertNotIn("id=^(1)$:for=all", job.argv)
 
     def test_update_streams_swaps_dv_from_available_probe_log(self):
         command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'

@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import queue
@@ -18,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.21"
+APP_VERSION = "1.3.22"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -60,6 +61,12 @@ PLAYREADY_DEVICE = os.environ.get(
 PLAYREADY_LICENSE_URL = os.environ.get("PLAYREADY_LICENSE_URL", "").strip()
 PLAYREADY_LICENSE_HEADERS = os.environ.get("PLAYREADY_LICENSE_HEADERS", "").strip()
 PLAYREADY_SYSTEM_ID = "9a04f079-9840-4286-ab92-e65be0885f95"
+PLAYREADY_KEYFORMAT = "com.microsoft.playready"
+PLAYREADY_KEYFORMAT_UUID = "urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95"
+PLAYREADY_DATA_URI_PATTERN = re.compile(r"^data:[^,]*;base64,(.*)$", re.I | re.S)
+HLS_KEY_LINE_PATTERN = re.compile(r"^#EXT-X-(?:SESSION-)?KEY:(.*)$", re.I)
+WRM_KID_VALUE_PATTERN = re.compile(r'<KID[^>]*\bVALUE="([^"]+)"', re.I)
+WRM_KID_TEXT_PATTERN = re.compile(r"<KID>(.*?)</KID>", re.I | re.S)
 DEFAULT_SETTINGS = {
     "uploader_tag": "",
     "resolution_tag": True,
@@ -1739,7 +1746,8 @@ def detect_manifest_video_codecs(tokens):
     sources = []
     for candidate in manifest_urls(tokens):
         path = urlparse(candidate).path if "://" in candidate else candidate
-        if path.lower().endswith(".mpd") and candidate not in sources:
+        lower = path.lower()
+        if (lower.endswith(".mpd") or lower.endswith(".m3u8")) and candidate not in sources:
             sources.append(candidate)
     outer = find_manifest_input(tokens)
     if outer and outer not in sources:
@@ -1796,48 +1804,139 @@ def _kid_variants(value):
     return {item for item in variants if re.fullmatch(r"[0-9a-f]{32}", item or "")}
 
 
-def _playready_kid_from_pssh(pssh_b64):
+def _decode_playready_kid(value):
     try:
-        import base64
+        raw = base64.b64decode(value)
+    except Exception:
+        return None
+    if isinstance(raw, (bytes, bytearray)) and len(raw) == 16:
+        return uuid.UUID(bytes_le=bytes(raw)).hex
+    return None
 
+
+def _playready_kids_from_header(header):
+    try:
+        text = header.dumps() if hasattr(header, "dumps") else str(header)
+    except Exception:
+        text = str(header)
+    kids = []
+    seen = set()
+    for pattern in (WRM_KID_VALUE_PATTERN, WRM_KID_TEXT_PATTERN):
+        for match in pattern.finditer(text or ""):
+            kid = _decode_playready_kid(match.group(1).strip())
+            if kid and kid not in seen:
+                seen.add(kid)
+                kids.append(kid)
+    return kids
+
+
+def _playready_kids_from_pssh(pssh_b64):
+    try:
         from pyplayready.system.pssh import PSSH
 
         pssh = PSSH(pssh_b64)
     except Exception:
-        return None
+        return []
+    kids = []
     for header in getattr(pssh, "wrm_headers", []) or []:
-        raw = None
-        try:
-            text = header.dumps() if hasattr(header, "dumps") else str(header)
-        except Exception:
-            text = str(header)
-        match = re.search(r"<KID>(.*?)</KID>", text or "", re.S)
-        if match:
+        for kid in _playready_kids_from_header(header):
+            if kid not in kids:
+                kids.append(kid)
+        if kids:
+            continue
+        getter = getattr(header, "get_kid", None)
+        if callable(getter):
             try:
-                raw = base64.b64decode(match.group(1))
+                raw = getter()
             except Exception:
                 raw = None
-        if not raw:
-            getter = getattr(header, "get_kid", None)
-            if callable(getter):
-                try:
-                    raw = getter()
-                except Exception:
-                    raw = None
-        if isinstance(raw, str):
-            try:
-                raw = base64.b64decode(raw)
-            except Exception:
+            if isinstance(raw, str):
+                raw = _decode_playready_kid(raw)
+            elif isinstance(raw, (bytes, bytearray)) and len(raw) == 16:
+                raw = uuid.UUID(bytes_le=bytes(raw)).hex
+            else:
                 raw = None
-        if isinstance(raw, (bytes, bytearray)) and len(raw) == 16:
-            return uuid.UUID(bytes_le=bytes(raw)).hex
-    return None
+            if raw and raw not in kids:
+                kids.append(raw)
+    return kids
+
+
+def _playready_kid_from_pssh(pssh_b64):
+    kids = _playready_kids_from_pssh(pssh_b64)
+    return kids[0] if kids else None
+
+
+def parse_hls_attribute_list(value):
+    attributes = {}
+    if not value:
+        return attributes
+    index = 0
+    length = len(value)
+    while index < length:
+        while index < length and value[index] in " ,":
+            index += 1
+        start = index
+        while index < length and value[index] not in "=,":
+            index += 1
+        name = value[start:index].strip()
+        if not name or index >= length or value[index] != "=":
+            break
+        index += 1
+        if index < length and value[index] == '"':
+            index += 1
+            start = index
+            while index < length and value[index] != '"':
+                index += 1
+            item = value[start:index]
+            index += 1
+        else:
+            start = index
+            while index < length and value[index] != ",":
+                index += 1
+            item = value[start:index].strip()
+        attributes[name.upper()] = item
+    return attributes
+
+
+def _playready_pssh_from_data_uri(uri):
+    match = PLAYREADY_DATA_URI_PATTERN.match((uri or "").strip())
+    if not match:
+        return None
+    return match.group(1).strip()
+
+
+def _parse_hls_playready_tracks(text):
+    tracks = []
+    seen = set()
+    for line in text.splitlines():
+        match = HLS_KEY_LINE_PATTERN.match(line.strip())
+        if not match:
+            continue
+        attributes = parse_hls_attribute_list(match.group(1))
+        keyformat = str(attributes.get("KEYFORMAT") or "").strip().lower()
+        if (
+            PLAYREADY_KEYFORMAT not in keyformat
+            and PLAYREADY_KEYFORMAT_UUID not in keyformat
+        ):
+            continue
+        pssh = _playready_pssh_from_data_uri(attributes.get("URI") or "")
+        if not pssh:
+            continue
+        for kid in _playready_kids_from_pssh(pssh):
+            if kid in seen:
+                continue
+            seen.add(kid)
+            tracks.append({"kid": kid, "pssh": pssh})
+    return tracks
 
 
 def parse_playready_tracks(text):
     tracks = []
     if not text:
         return tracks
+    stripped = text.lstrip("\ufeff \t\r\n")
+    if stripped.startswith("#EXTM3U") or "#EXT-X-" in stripped[:4096]:
+        return _parse_hls_playready_tracks(text)
     try:
         root = ET.fromstring(text)
     except ET.ParseError:
@@ -1879,7 +1978,8 @@ def discover_playready_tracks(tokens):
     sources = []
     for candidate in manifest_urls(tokens):
         path = urlparse(candidate).path if "://" in candidate else candidate
-        if path.lower().endswith(".mpd") and candidate not in sources:
+        lower = path.lower()
+        if (lower.endswith(".mpd") or lower.endswith(".m3u8")) and candidate not in sources:
             sources.append(candidate)
     outer = find_manifest_input(tokens)
     if outer and outer not in sources:
@@ -2084,7 +2184,14 @@ def augment_command_with_playready_keys(command, license_auth=None):
         return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
-    if not existing:
+    try:
+        tracks, manifest_headers = discover_playready_tracks(args)
+    except Exception as exc:
+        notes.append(f"PlayReady: manifest niet leesbaar ({exc}).")
+        app.logger.warning("PlayReady-manifest niet gelezen: %s", exc)
+        return command, added, notes
+    missing = [track for track in tracks if track["kid"] not in existing]
+    if not missing:
         return command, added, notes
     if not playready_auth_configured(license_auth):
         notes.append(
@@ -2098,15 +2205,6 @@ def augment_command_with_playready_keys(command, license_auth=None):
             "PlayReady: device niet gevonden (PLAYREADY_DEVICE="
             f"{PLAYREADY_DEVICE!r}). Zet playready.prd in /settings en mount die map."
         )
-        return command, added, notes
-    try:
-        tracks, manifest_headers = discover_playready_tracks(args)
-    except Exception as exc:
-        notes.append(f"PlayReady: manifest niet leesbaar ({exc}).")
-        app.logger.warning("PlayReady-manifest niet gelezen: %s", exc)
-        return command, added, notes
-    missing = [track for track in tracks if track["kid"] not in existing]
-    if not missing:
         return command, added, notes
     try:
         resolved = acquire_playready_keys(missing, manifest_headers, license_auth)
@@ -2926,25 +3024,24 @@ class Job:
             if selector is None:
                 continue
             text = str(selector).strip()
-            pool = available.get(kind) or list(getattr(self.streams, kind))
             if text.lower().startswith("for=all"):
-                chosen = list(pool)
+                # "for=all" downloads every matching track; keep the current
+                # selection so the editor does not light up every stream.
+                continue
+            pool = available.get(kind) or list(getattr(self.streams, kind))
+            ids = selected_track_ids(text)
+            if ids:
+                chosen = [item for item in pool if str(item.get("track")) in ids]
             else:
-                ids = selected_track_ids(text)
-                if ids:
-                    chosen = [item for item in pool if str(item.get("track")) in ids]
-                else:
-                    match = re.match(
-                        r"res=\^([0-9]{3,4})[xX]([0-9]{3,4})\$", text
-                    )
-                    if not match:
-                        continue
-                    wanted = f"{match.group(1)}x{match.group(2)}".lower()
-                    chosen = [
-                        item
-                        for item in pool
-                        if str(item.get("resolution") or "").lower() == wanted
-                    ]
+                match = re.match(r"res=\^([0-9]{3,4})[xX]([0-9]{3,4})\$", text)
+                if not match:
+                    continue
+                wanted = f"{match.group(1)}x{match.group(2)}".lower()
+                chosen = [
+                    item
+                    for item in pool
+                    if str(item.get("resolution") or "").lower() == wanted
+                ]
             setattr(self.streams, kind, [dict(item) for item in chosen])
 
     def update_streams(self, selectors):
