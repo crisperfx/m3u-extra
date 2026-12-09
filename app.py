@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.29"
+APP_VERSION = "1.3.30"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3822,6 +3822,26 @@ _MANIFEST_URL_RE = re.compile(r'''https?://[^\s"']+''')
 
 
 def _clean_manifest_url(url):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    host = (parts.hostname or "").lower()
+    if host != "dssott.com" and not host.endswith(".dssott.com"):
+        return url
+    if not parts.path.lower().endswith(".m3u8"):
+        return url
+    query_parts = parse_qsl(parts.query, keep_blank_values=True)
+    query_keys = {key.lower() for key, _ in query_parts}
+    if {"r", "v", "hash"} <= query_keys:
+        query = urlencode(
+            [
+                (key, value)
+                for key, value in query_parts
+                if key.lower() not in {"a", "r", "v", "hash"}
+            ]
+        )
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
     return url
 
 
