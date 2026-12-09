@@ -641,6 +641,147 @@ class DecryptionKeyTests(unittest.TestCase):
         self.assertEqual(result["video"], "id=^(3)$:for=all")
 
 
+class PlayReadyResolverTests(unittest.TestCase):
+    BASE = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
+    KID_ONE = "e315a0db6aae3454b95b8de43f650393"
+    KID_TWO = "d2de49accc243ea79af5ba0213cf7608"
+    KEY_ONE = "0123456789abcdef0123456789abcdef"
+    KEY_TWO = "fedcba9876543210fedcba9876543210"
+
+    def test_parse_playready_tracks_extracts_kid_and_pssh(self):
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<Representation id='1'>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE.upper()}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95'>"
+            "<cenc:pssh>AAAA</cenc:pssh>"
+            "</ContentProtection></Representation>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        tracks = app_module.parse_playready_tracks(manifest)
+        self.assertEqual(tracks, [{"kid": self.KID_ONE, "pssh": "AAAA"}])
+
+    def test_parse_playready_tracks_skips_widevine_only(self):
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<Representation id='1'>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed'>"
+            "<cenc:pssh>AAAA</cenc:pssh>"
+            "</ContentProtection></Representation>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        self.assertEqual(app_module.parse_playready_tracks(manifest), [])
+
+    def test_normalize_license_auth_drops_invalid(self):
+        self.assertIsNone(app_module.normalize_license_auth(None))
+        self.assertIsNone(app_module.normalize_license_auth({"headers": {}}))
+        result = app_module.normalize_license_auth(
+            {"url": " u ", "headers": {"dt-custom-data": "abc", "x": None}}
+        )
+        self.assertEqual(result["url"], "u")
+        self.assertEqual(result["headers"], {"dt-custom-data": "abc"})
+
+    def test_license_headers_add_soapaction_and_override_case_insensitive(self):
+        headers = app_module._playready_license_headers(
+            {"User-Agent": "UA"},
+            {"headers": {"user-agent": "custom", "dt-custom-data": "abc"}},
+        )
+        self.assertEqual(headers.get("user-agent"), "custom")
+        self.assertNotIn("User-Agent", headers)
+        self.assertEqual(headers["dt-custom-data"], "abc")
+        self.assertEqual(headers["Content-Type"], "text/xml; charset=UTF-8")
+        self.assertIn("SOAPAction", headers)
+
+    def test_license_url_reuses_captured_url_for_playready_path(self):
+        class Header:
+            def dumps(self):
+                return (
+                    "<WRMHEADER><LA_URL>"
+                    "https://lic.example.com/pr/RightsManager.asmx"
+                    "</LA_URL></WRMHEADER>"
+                )
+
+        header = Header()
+        base = "https://lic.example.com/pr/RightsManager.asmx"
+        same = base + "?assetId=1"
+        self.assertEqual(
+            app_module._playready_license_url(header, {"url": same}), same
+        )
+        self.assertEqual(
+            app_module._playready_license_url(
+                header, {"url": "https://evil.example.com/pr/RightsManager.asmx"}
+            ),
+            base,
+        )
+        self.assertEqual(
+            app_module._playready_license_url(
+                header, {"url": "https://lic.example.com/pr/widevine/cenc/?x=1"}
+            ),
+            base,
+        )
+
+    def test_augment_adds_missing_playready_keys(self):
+        command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
+        pending = [{"kid": self.KID_TWO, "pssh": "AAAA"}]
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=(pending, {})
+        ), mock.patch.object(
+            app_module,
+            "acquire_playready_keys",
+            return_value={self.KID_TWO: self.KEY_TWO},
+        ):
+            result, added = app_module.augment_command_with_playready_keys(
+                command, {"headers": {"dt-custom-data": "x"}}
+            )
+        self.assertEqual(added, [self.KID_TWO])
+        self.assertIn(f'--key "{self.KID_TWO}:{self.KEY_TWO}"', result)
+        self.assertIn(f"--key {self.KID_ONE}:{self.KEY_ONE}", result)
+
+    def test_augment_skips_when_key_already_present(self):
+        command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
+        pending = [{"kid": self.KID_ONE, "pssh": "AAAA"}]
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=(pending, {})
+        ), mock.patch.object(
+            app_module, "acquire_playready_keys"
+        ) as acquire:
+            result, added = app_module.augment_command_with_playready_keys(
+                command, {"headers": {"dt-custom-data": "x"}}
+            )
+        self.assertEqual(added, [])
+        self.assertEqual(result, command)
+        acquire.assert_not_called()
+
+    def test_augment_skips_without_auth_source(self):
+        command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
+        with mock.patch.object(
+            app_module, "PLAYREADY_LICENSE_HEADERS", ""
+        ), mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+            result, added = app_module.augment_command_with_playready_keys(command)
+        self.assertEqual(added, [])
+        self.assertEqual(result, command)
+
+    def test_augment_skips_without_existing_keys(self):
+        command = self.BASE
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ):
+            result, added = app_module.augment_command_with_playready_keys(
+                command, {"headers": {"dt-custom-data": "x"}}
+            )
+        self.assertEqual(added, [])
+        self.assertEqual(result, command)
+
+
 class TitleMetadataTests(unittest.TestCase):
     def test_series_title_from_meta(self):
         self.assertEqual(

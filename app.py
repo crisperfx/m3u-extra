@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.18"
+APP_VERSION = "1.3.19"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -54,6 +54,12 @@ except OSError:
     pass
 SETTINGS_FILE = Path(os.environ.get("SETTINGS_FILE", str(SETTINGS_DIR / "settings.json")))
 LEGACY_SETTINGS_FILE = DOWNLOAD_DIR / ".settings.json"
+PLAYREADY_DEVICE = os.environ.get(
+    "PLAYREADY_DEVICE", str(SETTINGS_DIR / "playready.prd")
+).strip()
+PLAYREADY_LICENSE_URL = os.environ.get("PLAYREADY_LICENSE_URL", "").strip()
+PLAYREADY_LICENSE_HEADERS = os.environ.get("PLAYREADY_LICENSE_HEADERS", "").strip()
+PLAYREADY_SYSTEM_ID = "9a04f079-9840-4286-ab92-e65be0885f95"
 DEFAULT_SETTINGS = {
     "uploader_tag": "",
     "resolution_tag": True,
@@ -1771,6 +1777,343 @@ def decryption_key_kids(tokens):
     return result
 
 
+def playready_device_path():
+    path = PLAYREADY_DEVICE
+    if not path or not os.path.exists(path):
+        return None
+    return path
+
+
+def _kid_variants(value):
+    variants = set()
+    try:
+        variants.add(value.hex)
+        variants.add(uuid.UUID(bytes_le=value.bytes).hex)
+    except Exception:
+        text = str(value or "").replace("-", "").strip().lower()
+        if text:
+            variants.add(text)
+    return {item for item in variants if re.fullmatch(r"[0-9a-f]{32}", item or "")}
+
+
+def _playready_kid_from_pssh(pssh_b64):
+    try:
+        import base64
+
+        from pyplayready.system.pssh import PSSH
+
+        pssh = PSSH(pssh_b64)
+    except Exception:
+        return None
+    for header in getattr(pssh, "wrm_headers", []) or []:
+        raw = None
+        try:
+            text = header.dumps() if hasattr(header, "dumps") else str(header)
+        except Exception:
+            text = str(header)
+        match = re.search(r"<KID>(.*?)</KID>", text or "", re.S)
+        if match:
+            try:
+                raw = base64.b64decode(match.group(1))
+            except Exception:
+                raw = None
+        if not raw:
+            getter = getattr(header, "get_kid", None)
+            if callable(getter):
+                try:
+                    raw = getter()
+                except Exception:
+                    raw = None
+        if isinstance(raw, str):
+            try:
+                raw = base64.b64decode(raw)
+            except Exception:
+                raw = None
+        if isinstance(raw, (bytes, bytearray)) and len(raw) == 16:
+            return uuid.UUID(bytes_le=bytes(raw)).hex
+    return None
+
+
+def parse_playready_tracks(text):
+    tracks = []
+    if not text:
+        return tracks
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return tracks
+    for representation in root.iter():
+        if local_name(representation.tag) != "Representation":
+            continue
+        kid = None
+        pssh = None
+        for protection in representation.iter():
+            if local_name(protection.tag) != "ContentProtection":
+                continue
+            scheme = str(protection.get("schemeIdUri") or "").lower()
+            for name, value in protection.attrib.items():
+                if local_name(name).lower() != "default_kid":
+                    continue
+                candidate = normalize_kid(value)
+                if re.fullmatch(r"[0-9a-f]{32}", candidate):
+                    kid = kid or candidate
+            if PLAYREADY_SYSTEM_ID in scheme or "playready" in scheme:
+                for child in protection.iter():
+                    if local_name(child.tag).lower() != "pssh":
+                        continue
+                    value = (child.text or "").strip()
+                    if value:
+                        pssh = value
+        if not pssh:
+            continue
+        if not kid:
+            kid = _playready_kid_from_pssh(pssh)
+        if not kid:
+            continue
+        tracks.append({"kid": kid, "pssh": pssh})
+    return tracks
+
+
+def discover_playready_tracks(tokens):
+    headers = extract_headers(tokens)
+    sources = []
+    for candidate in manifest_urls(tokens):
+        path = urlparse(candidate).path if "://" in candidate else candidate
+        if path.lower().endswith(".mpd") and candidate not in sources:
+            sources.append(candidate)
+    outer = find_manifest_input(tokens)
+    if outer and outer not in sources:
+        sources.append(outer)
+    tracks = []
+    seen = set()
+    for source in sources:
+        text = fetch_manifest_text(source, headers)
+        if not text:
+            continue
+        for track in parse_playready_tracks(text):
+            if track["kid"] in seen:
+                continue
+            seen.add(track["kid"])
+            tracks.append(track)
+    return tracks, headers
+
+
+def _wrm_la_url(header):
+    try:
+        text = header.dumps() if hasattr(header, "dumps") else str(header)
+    except Exception:
+        text = str(header)
+    match = re.search(r"<LA_URL>(.*?)</LA_URL>", text or "", re.S)
+    if not match:
+        return ""
+    return match.group(1).strip()
+
+
+def _playready_license_url(header, license_auth):
+    base = _wrm_la_url(header)
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not base:
+        return candidate or base
+    try:
+        base_parts = urlsplit(base)
+        candidate_parts = urlsplit(candidate)
+    except ValueError:
+        return base
+    if candidate_parts.scheme not in ("http", "https") or not candidate_parts.netloc:
+        return base
+    if candidate_parts.netloc.lower() != base_parts.netloc.lower():
+        return base
+    if base_parts.path and not candidate_parts.path.lower().startswith(
+        base_parts.path.lower()
+    ):
+        return base
+    return candidate
+
+
+def _parse_header_lines(value):
+    headers = {}
+    if not value:
+        return headers
+    try:
+        data = json.loads(value)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        for name, item in data.items():
+            if item is None:
+                continue
+            headers[str(name).strip()] = str(item)
+        return headers
+    for line in value.splitlines():
+        if ":" not in line:
+            continue
+        name, item = line.split(":", 1)
+        if name.strip():
+            headers[name.strip()] = item.strip()
+    return headers
+
+
+def _set_header(headers, name, value):
+    for existing in list(headers):
+        if existing.lower() == name.lower():
+            del headers[existing]
+    headers[name] = value
+
+
+def _playready_license_headers(manifest_headers, license_auth):
+    headers = {}
+    for name, value in (manifest_headers or {}).items():
+        if name and value is not None:
+            _set_header(headers, str(name), str(value))
+    if not any(name.lower() == "user-agent" for name in headers):
+        headers["User-Agent"] = "Mozilla/5.0"
+    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+    if not any(name.lower() == "soapaction" for name in headers):
+        headers["SOAPAction"] = (
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense"
+        )
+    for name, value in _parse_header_lines(PLAYREADY_LICENSE_HEADERS).items():
+        _set_header(headers, name, value)
+    auth = license_auth or {}
+    for name, value in (auth.get("headers") or {}).items():
+        if name and value is not None:
+            _set_header(headers, str(name), str(value))
+    return headers
+
+
+def _post_playready_license(url, challenge, headers):
+    data = challenge.encode("utf-8") if isinstance(challenge, str) else challenge
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+        except Exception:
+            detail = ""
+        raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
+
+
+def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
+    device_path = playready_device_path()
+    if not device_path:
+        raise RuntimeError(
+            f"PlayReady-device niet gevonden (PLAYREADY_DEVICE={PLAYREADY_DEVICE!r})"
+        )
+    from pyplayready.cdm import Cdm
+    from pyplayready.device import Device
+    from pyplayready.system.pssh import PSSH
+
+    requested = {}
+    for track in tracks:
+        requested.setdefault(track["kid"], track)
+    device = Device.load(device_path)
+    cdm = Cdm.from_device(device)
+    resolved = {}
+    for kid, track in requested.items():
+        if kid in resolved:
+            continue
+        session_id = cdm.open()
+        try:
+            pssh = PSSH(track["pssh"])
+            wrm_headers = getattr(pssh, "wrm_headers", []) or []
+            if not wrm_headers:
+                continue
+            wrm = wrm_headers[0]
+            challenge = cdm.get_license_challenge(session_id, wrm)
+            url = PLAYREADY_LICENSE_URL or _playready_license_url(wrm, license_auth)
+            if not url:
+                continue
+            headers = _playready_license_headers(manifest_headers, license_auth)
+            response_text = _post_playready_license(url, challenge, headers)
+            cdm.parse_license(session_id, response_text)
+            for key in cdm.get_keys(session_id):
+                key_hex = key.key.hex()
+                for candidate in _kid_variants(key.key_id):
+                    if candidate in requested:
+                        resolved[candidate] = key_hex
+        except Exception as exc:
+            app.logger.warning("PlayReady-licentie mislukt voor KID %s: %s", kid, exc)
+        finally:
+            try:
+                cdm.close(session_id)
+            except Exception:
+                pass
+    return resolved
+
+
+def normalize_license_auth(value):
+    if not isinstance(value, dict):
+        return None
+    headers = value.get("headers")
+    if not isinstance(headers, dict):
+        return None
+    clean = {}
+    for name, item in headers.items():
+        name = str(name or "").strip()
+        if not name or item is None:
+            continue
+        clean[name] = str(item)[:8000]
+    if not clean:
+        return None
+    return {
+        "url": str(value.get("url") or "").strip(),
+        "headers": clean,
+        "captured_at": value.get("capturedAt") or value.get("captured_at"),
+    }
+
+
+def playready_auth_configured(license_auth):
+    if license_auth:
+        return True
+    return bool(PLAYREADY_LICENSE_HEADERS or PLAYREADY_LICENSE_URL)
+
+
+def augment_command_with_playready_keys(command, license_auth=None):
+    added = []
+    if not command or not playready_auth_configured(license_auth):
+        return command, added
+    if not playready_device_path():
+        return command, added
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return command, added
+    if not tokens:
+        return command, added
+    args = tokens[1:]
+    existing = decryption_key_kids(args)
+    if not existing:
+        return command, added
+    try:
+        tracks, manifest_headers = discover_playready_tracks(args)
+    except Exception as exc:
+        app.logger.warning("PlayReady-manifest niet gelezen: %s", exc)
+        return command, added
+    missing = [track for track in tracks if track["kid"] not in existing]
+    if not missing:
+        return command, added
+    try:
+        resolved = acquire_playready_keys(missing, manifest_headers, license_auth)
+    except Exception as exc:
+        app.logger.warning("PlayReady-sleutels niet opgehaald: %s", exc)
+        return command, added
+    additions = []
+    for track in missing:
+        kid = track["kid"]
+        key = resolved.get(kid)
+        if not key or kid in existing:
+            continue
+        additions.append(f' --key "{kid}:{key}"')
+        existing.add(kid)
+        added.append(kid)
+    if not additions:
+        return command, added
+    return command.rstrip() + "".join(additions), added
+
+
 def manifest_kid_map(tokens):
     result = {}
     headers = extract_headers(tokens)
@@ -3125,7 +3468,22 @@ def queued_count(kind):
     )
 
 
-def enqueue_job(command, argv, queue=None, title_override=None, probe_now=None):
+def enqueue_job(
+    command,
+    argv,
+    queue=None,
+    title_override=None,
+    probe_now=None,
+    license_auth=None,
+):
+    added_keys = []
+    augmented, added_keys = augment_command_with_playready_keys(command, license_auth)
+    if added_keys:
+        try:
+            argv = parse_command(augmented, title_override=title_override)
+            command = augmented
+        except ValueError:
+            added_keys = []
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
     if probe_now is None:
@@ -3148,6 +3506,18 @@ def enqueue_job(command, argv, queue=None, title_override=None, probe_now=None):
             job.status = "running"
             job.phase = "streams controleren"
         _jobs[job.id] = job
+        job.license_auth = license_auth
+    if added_keys:
+        message = (
+            "[webserver] PlayReady-sleutels toegevoegd ("
+            + str(len(added_keys))
+            + "): "
+            + ", ".join(added_keys)
+            + "\n"
+        )
+        job.detail = message.strip()
+        job.append_log(message)
+        job.output.put(("log", message))
     if not queue:
         job.launch()
     elif probe_now:
@@ -3169,6 +3539,7 @@ def requeue_without_stream_selectors(job):
         queue=True,
         title_override=job.title_override,
         probe_now=True,
+        license_auth=getattr(job, "license_auth", None),
     )
     if retried is not None:
         retried.auto_selection_retry = True
@@ -3249,6 +3620,7 @@ def create_job():
         argv,
         queue=None if queue is None else bool(queue),
         title_override=title_override,
+        license_auth=normalize_license_auth(data.get("license_auth")),
     )
     if job is None:
         return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
@@ -3335,6 +3707,7 @@ def extension_submit():
         argv,
         queue=None if queue is None else bool(queue),
         title_override=title_override,
+        license_auth=normalize_license_auth(data.get("license_auth")),
     )
     if job is None:
         return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429

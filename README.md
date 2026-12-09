@@ -62,8 +62,13 @@ Copy `.env.example` to `.env` when using Docker Compose. Fill in only what you n
 | `YOUTUBE_DL_BINARY` | Path to the `yt-dlp` binary. The Docker image sets this automatically; override it for a custom install. | `yt-dlp` on `PATH` |
 | `YOUTUBE_COOKIES_FILE` | Optional Netscape-format cookies file for `yt-dlp`. Use it when YouTube returns `429 Too Many Requests` or requires a login. | `/settings/youtube-cookies.txt` |
 | `YOUTUBE_PROXY` | Optional proxy passed to `yt-dlp` as `--proxy`, e.g. `socks5://user:pass@host:1080` or `http://host:8080`. It is added only when `yt-dlp` starts, so it never appears in the job command or history. | empty |
+| `PLAYREADY_DEVICE` | Path to a PlayReady `.prd` device inside the container. When present, missing HD/4K keys are fetched server-side and appended as `--key` entries to DRM jobs that already contain keys. | `/settings/playready.prd` |
+| `PLAYREADY_LICENSE_URL` | Override the PlayReady license URL from the manifest. Usually not needed, because the URL is read from the MPD's PlayReady header. | empty |
+| `PLAYREADY_LICENSE_HEADERS` | Extra license-request headers when the browser extension cannot capture them. JSON object or `Name: value` lines, e.g. `{"dt-custom-data":"..."}`. | empty |
 
 `SETTINGS_FILE` is still accepted if you need to override the exact settings-file path.
+
+The browser extension captures `dt-custom-data`/`x-dt-auth-token` (and cookies) from the page's license request and forwards them with the submission, so server-side PlayReady key acquisition works for DRMtoday streams without entering headers manually. Chrome/Edge Widevine L3 often returns only SD keys; with a PlayReady `.prd` device the server requests the missing HD/4K keys and adds them before the download starts.
 
 For the browser extension, set the server URL to the address you use to open the web UI, for example `http://<server-or-nas-ip>:8000` (or `:7890` with the included Dockhand stack). Use the same value as `EXT_TOKEN` for the API token; leave it empty only if `EXT_TOKEN` is empty.
 
@@ -71,8 +76,8 @@ For the browser extension, set the server URL to the address you use to open the
 
 The modified extension is included in `extension/`:
 
-- `CrisperfxStreamStudio-1.3.7.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
-- `CrisperfxStreamStudio-1.3.7.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
+- `CrisperfxStreamStudio-1.3.8.crx` — drag this file onto `chrome://extensions` with Developer mode enabled.
+- `CrisperfxStreamStudio-1.3.8.zip` — unpack it, then use **Load unpacked** and select the extracted folder (the one containing `manifest.json`).
 
 The source files are in `extension/src`. The server URL and token are not hardcoded; open the extension options and enter them yourself. Choose the interface language (Nederlands, English or Français) at the top of the options page. The manifest contains a fixed public key, so unpacked installs keep the same extension ID and keep these settings on later updates.
 
