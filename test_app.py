@@ -737,10 +737,11 @@ class PlayReadyResolverTests(unittest.TestCase):
             "acquire_playready_keys",
             return_value={self.KID_TWO: self.KEY_TWO},
         ):
-            result, added = app_module.augment_command_with_playready_keys(
+            result, added, notes = app_module.augment_command_with_playready_keys(
                 command, {"headers": {"dt-custom-data": "x"}}
             )
         self.assertEqual(added, [self.KID_TWO])
+        self.assertEqual(notes, [])
         self.assertIn(f'--key "{self.KID_TWO}:{self.KEY_TWO}"', result)
         self.assertIn(f"--key {self.KID_ONE}:{self.KEY_ONE}", result)
 
@@ -754,10 +755,11 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch.object(
             app_module, "acquire_playready_keys"
         ) as acquire:
-            result, added = app_module.augment_command_with_playready_keys(
+            result, added, notes = app_module.augment_command_with_playready_keys(
                 command, {"headers": {"dt-custom-data": "x"}}
             )
         self.assertEqual(added, [])
+        self.assertEqual(notes, [])
         self.assertEqual(result, command)
         acquire.assert_not_called()
 
@@ -766,20 +768,40 @@ class PlayReadyResolverTests(unittest.TestCase):
         with mock.patch.object(
             app_module, "PLAYREADY_LICENSE_HEADERS", ""
         ), mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
-            result, added = app_module.augment_command_with_playready_keys(command)
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                command
+            )
         self.assertEqual(added, [])
         self.assertEqual(result, command)
+        self.assertTrue(notes)
+        self.assertIn("geen licentie-headers", notes[0])
 
     def test_augment_skips_without_existing_keys(self):
         command = self.BASE
         with mock.patch.object(
             app_module, "playready_device_path", return_value="dev.prd"
         ):
-            result, added = app_module.augment_command_with_playready_keys(
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                command, {"headers": {"dt-custom-data": "x"}}
+            )
+        self.assertEqual(added, [])
+        self.assertEqual(notes, [])
+        self.assertEqual(result, command)
+
+    def test_augment_reports_missing_device(self):
+        command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
+        with mock.patch.object(
+            app_module, "PLAYREADY_DEVICE", r"/settings/missing.prd"
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ):
+            result, added, notes = app_module.augment_command_with_playready_keys(
                 command, {"headers": {"dt-custom-data": "x"}}
             )
         self.assertEqual(added, [])
         self.assertEqual(result, command)
+        self.assertTrue(notes)
+        self.assertIn("device niet gevonden", notes[0])
 
 
 class TitleMetadataTests(unittest.TestCase):

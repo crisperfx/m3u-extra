@@ -18,7 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.19"
+APP_VERSION = "1.3.20"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2073,33 +2073,47 @@ def playready_auth_configured(license_auth):
 
 def augment_command_with_playready_keys(command, license_auth=None):
     added = []
-    if not command or not playready_auth_configured(license_auth):
-        return command, added
-    if not playready_device_path():
-        return command, added
+    notes = []
+    if not command:
+        return command, added, notes
     try:
         tokens = shlex.split(command, posix=True)
     except ValueError:
-        return command, added
+        return command, added, notes
     if not tokens:
-        return command, added
+        return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
     if not existing:
-        return command, added
+        return command, added, notes
+    if not playready_auth_configured(license_auth):
+        notes.append(
+            "PlayReady: geen licentie-headers ontvangen. Speel de video eerst af "
+            "in dezelfde tab en verstuur dan via de extensie, of zet "
+            "PLAYREADY_LICENSE_HEADERS/PLAYREADY_LICENSE_URL."
+        )
+        return command, added, notes
+    if not playready_device_path():
+        notes.append(
+            "PlayReady: device niet gevonden (PLAYREADY_DEVICE="
+            f"{PLAYREADY_DEVICE!r}). Zet playready.prd in /settings en mount die map."
+        )
+        return command, added, notes
     try:
         tracks, manifest_headers = discover_playready_tracks(args)
     except Exception as exc:
+        notes.append(f"PlayReady: manifest niet leesbaar ({exc}).")
         app.logger.warning("PlayReady-manifest niet gelezen: %s", exc)
-        return command, added
+        return command, added, notes
     missing = [track for track in tracks if track["kid"] not in existing]
     if not missing:
-        return command, added
+        return command, added, notes
     try:
         resolved = acquire_playready_keys(missing, manifest_headers, license_auth)
     except Exception as exc:
+        notes.append(f"PlayReady: sleutels ophalen mislukt ({exc}).")
         app.logger.warning("PlayReady-sleutels niet opgehaald: %s", exc)
-        return command, added
+        return command, added, notes
     additions = []
     for track in missing:
         kid = track["kid"]
@@ -2110,8 +2124,12 @@ def augment_command_with_playready_keys(command, license_auth=None):
         existing.add(kid)
         added.append(kid)
     if not additions:
-        return command, added
-    return command.rstrip() + "".join(additions), added
+        notes.append(
+            "PlayReady: geen sleutels verkregen voor ontbrekende KID(s): "
+            + ", ".join(track["kid"] for track in missing)
+        )
+        return command, added, notes
+    return command.rstrip() + "".join(additions), added, notes
 
 
 def manifest_kid_map(tokens):
@@ -3444,6 +3462,10 @@ def health():
             "youtube_proxy": bool(YOUTUBE_PROXY),
             "download_dir": str(DOWNLOAD_DIR),
             "max_concurrent": MAX_CONCURRENT,
+            "playready_device": bool(playready_device_path()),
+            "playready_device_path": PLAYREADY_DEVICE,
+            "playready_license_url": bool(PLAYREADY_LICENSE_URL),
+            "playready_license_headers": bool(PLAYREADY_LICENSE_HEADERS),
         }
     )
 
@@ -3477,7 +3499,10 @@ def enqueue_job(
     license_auth=None,
 ):
     added_keys = []
-    augmented, added_keys = augment_command_with_playready_keys(command, license_auth)
+    playready_notes = []
+    augmented, added_keys, playready_notes = augment_command_with_playready_keys(
+        command, license_auth
+    )
     if added_keys:
         try:
             argv = parse_command(augmented, title_override=title_override)
@@ -3515,6 +3540,11 @@ def enqueue_job(
             + ", ".join(added_keys)
             + "\n"
         )
+        job.detail = message.strip()
+        job.append_log(message)
+        job.output.put(("log", message))
+    for note in playready_notes:
+        message = f"[webserver] {note}\n"
         job.detail = message.strip()
         job.append_log(message)
         job.output.put(("log", message))
