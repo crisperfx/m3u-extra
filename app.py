@@ -2206,7 +2206,7 @@ def _set_header(headers, name, value):
     headers[name] = value
 
 
-PLAYREADY_LICENSE_SKIP_HEADERS = {"content-type", "content-length", "accept", "soapaction"}
+PLAYREADY_LICENSE_SKIP_HEADERS = {"content-length"}
 
 
 def _playready_license_headers(manifest_headers, license_auth, url=""):
