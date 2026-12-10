@@ -2168,11 +2168,11 @@ def _playready_license_urls(header, license_auth):
                 ("widevine" in lower or "fairplay" in lower)
                 and "playready" not in lower
                 and ".asmx" not in lower
+                and "rightsmanager" not in lower
             )
-            is_playready_like = "playready" in lower
-            if not is_widevine_like and is_playready_like:
-                add(_playready_license_url(header, license_auth))
-                add(candidate)
+            if not is_widevine_like:
+                chosen = _playready_license_url(header, license_auth)
+                add(chosen or candidate)
     return urls
 
 
@@ -2209,13 +2209,20 @@ def _set_header(headers, name, value):
 PLAYREADY_LICENSE_SKIP_HEADERS = {"content-type", "content-length", "accept", "soapaction"}
 
 
-def _playready_license_headers(manifest_headers, license_auth):
+def _playready_license_headers(manifest_headers, license_auth, url=""):
     headers = {}
     for name, value in (manifest_headers or {}).items():
         if name and value is not None:
             _set_header(headers, str(name), str(value))
     if not any(name.lower() == "user-agent" for name in headers):
         headers["User-Agent"] = "Mozilla/5.0"
+    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+    if not any(name.lower() == "soapaction" for name in headers):
+        _set_header(
+            headers,
+            "SOAPAction",
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+        )
     for name, value in _parse_header_lines(PLAYREADY_LICENSE_HEADERS).items():
         _set_header(headers, name, value)
     auth = license_auth or {}
@@ -2225,17 +2232,19 @@ def _playready_license_headers(manifest_headers, license_auth):
         if str(name).strip().lower() in PLAYREADY_LICENSE_SKIP_HEADERS:
             continue
         _set_header(headers, str(name), str(value))
-    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
-    _set_header(
-        headers,
-        "SOAPAction",
-        "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
-    )
-    _set_header(
-        headers,
-        "Accept",
-        "application/xml, application/vnd.media-service+json; version=2",
-    )
+    lower = str(url or "").lower()
+    if "disney" in lower:
+        _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+        _set_header(
+            headers,
+            "SOAPAction",
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+        )
+        _set_header(
+            headers,
+            "Accept",
+            "application/xml, application/vnd.media-service+json; version=2",
+        )
     return headers
 
 
@@ -2298,9 +2307,10 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
         if not urls:
             failures.append(f"{kid}: geen licentie-URL")
             continue
-        headers = _playready_license_headers(manifest_headers, license_auth)
+        headers = None
         for url in urls:
             bad_license_request = False
+            headers = _playready_license_headers(manifest_headers, license_auth, url)
             for rev_lists in (RevocationList.SupportedListIds, None):
                 rev_tag = "on" if rev_lists else "off"
                 session_id = cdm.open()
