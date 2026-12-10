@@ -2127,21 +2127,25 @@ def _playready_url_from_widevine(candidate):
         return ""
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return ""
+    lower = candidate.lower()
+    if "playready" in lower or ".asmx" in lower:
+        return candidate
     path = parts.path or ""
-    lower = path.lower()
-    if "widevine" not in lower and "fairplay" not in lower:
+    path_lower = path.lower()
+    if "widevine" not in path_lower and "fairplay" not in path_lower:
         return ""
     host = (parts.hostname or "").lower()
-    if host != "disney.playback.edge.bamgrid.com":
+    if host not in (
+        "disney.playback.edge.bamgrid.com",
+        "disney-entertainment.playback.edge.bamgrid.com",
+    ):
         return ""
     new_path = re.sub(r"/(?:widevine|fairplay)/", "/playready/", path, count=1, flags=re.I)
     new_path = re.sub(
         r"/obtain-license(?:\.asmx)?/?$", "/obtain-license.asmx", new_path, flags=re.I
     )
-    if new_path == path:
-        return ""
     netloc = parts.netloc
-    if netloc.lower() == "disney.playback.edge.bamgrid.com":
+    if host == "disney.playback.edge.bamgrid.com":
         netloc = "disney-entertainment.playback.edge.bamgrid.com"
     return urlunsplit((parts.scheme, netloc, new_path, parts.query, parts.fragment))
 
