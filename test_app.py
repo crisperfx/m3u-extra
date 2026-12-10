@@ -844,7 +844,7 @@ class PlayReadyResolverTests(unittest.TestCase):
             urls = app_module._playready_license_urls(
                 Header(), {"url": captured}
             )
-        self.assertIn(captured, urls)
+        self.assertEqual(urls, [])
 
     def test_parse_playready_tracks_extracts_kid_and_pssh(self):
         manifest = (

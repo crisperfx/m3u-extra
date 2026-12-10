@@ -2169,7 +2169,8 @@ def _playready_license_urls(header, license_auth):
                 and "playready" not in lower
                 and ".asmx" not in lower
             )
-            if not is_widevine_like:
+            is_playready_like = "playready" in lower
+            if not is_widevine_like and is_playready_like:
                 add(_playready_license_url(header, license_auth))
                 add(candidate)
     return urls
