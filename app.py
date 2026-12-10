@@ -2206,7 +2206,7 @@ def _set_header(headers, name, value):
     headers[name] = value
 
 
-PLAYREADY_LICENSE_SKIP_HEADERS = {"content-length"}
+PLAYREADY_LICENSE_SKIP_HEADERS = {"content-type", "content-length", "accept", "soapaction"}
 
 
 def _playready_license_headers(manifest_headers, license_auth, url=""):
@@ -2216,13 +2216,6 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
             _set_header(headers, str(name), str(value))
     if not any(name.lower() == "user-agent" for name in headers):
         headers["User-Agent"] = "Mozilla/5.0"
-    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
-    if not any(name.lower() == "soapaction" for name in headers):
-        _set_header(
-            headers,
-            "SOAPAction",
-            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
-        )
     for name, value in _parse_header_lines(PLAYREADY_LICENSE_HEADERS).items():
         _set_header(headers, name, value)
     auth = license_auth or {}
@@ -2232,19 +2225,17 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
         if str(name).strip().lower() in PLAYREADY_LICENSE_SKIP_HEADERS:
             continue
         _set_header(headers, str(name), str(value))
-    lower = str(url or "").lower()
-    if "disney" in lower:
-        _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
-        _set_header(
-            headers,
-            "SOAPAction",
-            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
-        )
-        _set_header(
-            headers,
-            "Accept",
-            "application/xml, application/vnd.media-service+json; version=2",
-        )
+    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+    _set_header(
+        headers,
+        "SOAPAction",
+        "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+    )
+    _set_header(
+        headers,
+        "Accept",
+        "application/xml, application/vnd.media-service+json; version=2",
+    )
     return headers
 
 
@@ -2311,15 +2302,23 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
         for url in urls:
             bad_license_request = False
             headers = _playready_license_headers(manifest_headers, license_auth, url)
-            for rev_lists in (RevocationList.SupportedListIds, None):
-                rev_tag = "on" if rev_lists else "off"
+            attempts = [(None, "default")]
+            if "disney" in (url or "").lower():
+                attempts = [
+                    (RevocationList.SupportedListIds, "on"),
+                    (None, "off"),
+                ]
+            for rev_lists, rev_tag in attempts:
                 session_id = cdm.open()
                 try:
-                    challenge = cdm.get_license_challenge(
-                        session_id,
-                        wrm,
-                        rev_lists=rev_lists,
-                    )
+                    if rev_tag == "default":
+                        challenge = cdm.get_license_challenge(session_id, wrm)
+                    else:
+                        challenge = cdm.get_license_challenge(
+                            session_id,
+                            wrm,
+                            rev_lists=rev_lists,
+                        )
                     response_text = _post_playready_license(url, challenge, headers)
                     cdm.parse_license(session_id, response_text)
                     returned_kids = []
