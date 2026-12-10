@@ -820,7 +820,7 @@ class PlayReadyResolverTests(unittest.TestCase):
         )
         self.assertNotIn(captured, urls)
 
-    def test_playready_license_urls_derives_from_widevine(self):
+    def test_playready_license_urls_ignores_non_disney_widevine(self):
         class Header:
             def dumps(self):
                 return "<WRMHEADER><DATA></DATA></WRMHEADER>"
@@ -832,11 +832,7 @@ class PlayReadyResolverTests(unittest.TestCase):
             urls = app_module._playready_license_urls(
                 Header(), {"url": captured}
             )
-        self.assertEqual(
-            urls[0],
-            "https://edge.example.com/playready/v1/obtain-license.asmx?token=1",
-        )
-        self.assertNotIn(captured, urls)
+        self.assertEqual(urls, [])
 
     def test_playready_license_urls_keeps_raw_when_not_derivable(self):
         class Header:

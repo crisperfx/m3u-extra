@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import json
 import os
 import queue
@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.38"
+APP_VERSION = "1.3.39"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -568,7 +568,7 @@ def normalize_series_name(value):
         if not match:
             continue
         title = safe_name(match.group("title"), limit=120)
-        title = re.sub(r"[\s\-–—:|]+$", "", title).strip()
+        title = re.sub(r"[\s\-â€“â€”:|]+$", "", title).strip()
         season = int(match.group("season"))
         episode = int(match.group("episode"))
         if title and title != "download" and season and episode:
@@ -1242,7 +1242,7 @@ def parse_stream_line(raw):
         "language": language,
         "language_code": code,
         "track": track,
-        "details": " · ".join(details),
+        "details": " Â· ".join(details),
         "raw": line,
     }
 
@@ -1273,7 +1273,7 @@ def normalize_progress_item(item):
 
 
 def progress_key(item):
-    label = re.sub(r"[\s━─—-]+$", "", item.get("label", "")).strip()
+    label = re.sub(r"[\sâ”â”€â€”-]+$", "", item.get("label", "")).strip()
     return (item.get("kind"), re.sub(r"\s+", " ", label).lower())
 
 
@@ -2131,6 +2131,9 @@ def _playready_url_from_widevine(candidate):
     lower = path.lower()
     if "widevine" not in lower and "fairplay" not in lower:
         return ""
+    host = (parts.hostname or "").lower()
+    if host != "disney.playback.edge.bamgrid.com":
+        return ""
     new_path = re.sub(r"/(?:widevine|fairplay)/", "/playready/", path, count=1, flags=re.I)
     new_path = re.sub(
         r"/obtain-license(?:\.asmx)?/?$", "/obtain-license.asmx", new_path, flags=re.I
@@ -2160,8 +2163,15 @@ def _playready_license_urls(header, license_auth):
         derived = _playready_url_from_widevine(candidate)
         add(derived)
         if not derived:
-            add(_playready_license_url(header, license_auth))
-            add(candidate)
+            lower = candidate.lower()
+            is_widevine_like = (
+                ("widevine" in lower or "fairplay" in lower)
+                and "playready" not in lower
+                and ".asmx" not in lower
+            )
+            if not is_widevine_like:
+                add(_playready_license_url(header, license_auth))
+                add(candidate)
     return urls
 
 
