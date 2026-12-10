@@ -997,7 +997,9 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch(
             "pyplayready.system.pssh.PSSH", FakePSSH
         ), mock.patch.object(
-            app_module, "_playready_license_urls", return_value=["https://x"]
+            app_module,
+            "_playready_license_urls",
+            return_value=["https://disney.service/playready"],
         ):
             with self.assertRaises(RuntimeError):
                 app_module.acquire_playready_keys(
@@ -1041,7 +1043,9 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch(
             "pyplayready.system.pssh.PSSH", FakePSSH
         ), mock.patch.object(
-            app_module, "_playready_license_urls", return_value=["https://x"]
+            app_module,
+            "_playready_license_urls",
+            return_value=["https://disney.service/playready"],
         ):
             with self.assertRaises(RuntimeError):
                 app_module.acquire_playready_keys(
@@ -1081,7 +1085,9 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch(
             "pyplayready.system.pssh.PSSH", FakePSSH
         ), mock.patch.object(
-            app_module, "_playready_license_urls", return_value=["https://x"]
+            app_module,
+            "_playready_license_urls",
+            return_value=["https://disney.service/playready"],
         ), mock.patch.object(
             app_module, "_post_playready_license", side_effect=fake_post
         ):
