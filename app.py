@@ -21,6 +21,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 APP_DIR = Path(__file__).resolve().parent
 APP_VERSION = "1.3.38"
+APP_DISPLAY_VERSION = "dev-0.1"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -287,7 +288,7 @@ def static_version(filename):
 
 @app.context_processor
 def inject_static_version():
-    return {"app_version": APP_VERSION, "static_version": static_version}
+    return {"app_version": APP_DISPLAY_VERSION or APP_VERSION, "static_version": static_version}
 
 
 _jobs = {}
@@ -2305,6 +2306,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
         headers = None
         for url in urls:
             bad_license_request = False
+            throttled = False
             headers = _playready_license_headers(manifest_headers, license_auth, url)
             attempts = [(None, "default")]
             if "disney" in (url or "").lower():
@@ -2358,11 +2360,15 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         rev_tag,
                         exc,
                     )
-                    if "bad-license-request" in str(exc).lower():
+                    err = str(exc).lower()
+                    if "throttl" in err or "http 429" in err:
+                        throttled = True
+                        break
+                    if "bad-license-request" in err:
                         bad_license_request = True
                     if (
                         rev_lists is None
-                        or "bad-license-request" not in str(exc).lower()
+                        or "bad-license-request" not in err
                     ):
                         break
                 finally:
@@ -2371,6 +2377,8 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     except Exception:
                         pass
             if kid in resolved:
+                break
+            if throttled:
                 break
             if bad_license_request:
                 session_id = cdm.open()
@@ -2412,11 +2420,16 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         url,
                         exc,
                     )
+                    err = str(exc).lower()
+                    if "throttl" in err or "http 429" in err:
+                        throttled = True
                 finally:
                     try:
                         cdm.close(session_id)
                     except Exception:
                         pass
+            if throttled:
+                break
         if kid not in resolved:
             app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
     if failures and not resolved:
