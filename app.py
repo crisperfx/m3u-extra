@@ -2432,6 +2432,16 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                 break
         if kid not in resolved:
             app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
+        if throttled:
+            app.logger.warning(
+                "PlayReady gestopt na throttle voor KID %s", kid
+            )
+            break
+        if bad_license_request:
+            app.logger.warning(
+                "PlayReady gestopt na bad-license-request voor KID %s", kid
+            )
+            break
     if failures and not resolved:
         raise RuntimeError("; ".join(failures[-4:]))
     return PlayReadyResolution(resolved, failures=failures, kids=kids_found)
