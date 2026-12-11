@@ -3010,7 +3010,7 @@ class StaticAssetTests(unittest.TestCase):
 
     def test_index_shows_app_version(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
-        self.assertIn(f">v{app_module.APP_VERSION}<", html)
+        self.assertIn(f">{app_module.APP_DISPLAY_VERSION}<", html)
 
     def test_mobile_bottom_nav_css_present(self):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
