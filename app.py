@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import json
 import os
 import queue
@@ -20,7 +20,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "1.3.38"
+APP_VERSION = "2.0.0"
+APP_DISPLAY_VERSION = "2.0.0"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -287,7 +288,7 @@ def static_version(filename):
 
 @app.context_processor
 def inject_static_version():
-    return {"app_version": APP_VERSION, "static_version": static_version}
+    return {"app_version": APP_DISPLAY_VERSION or APP_VERSION, "static_version": static_version}
 
 
 _jobs = {}
@@ -568,7 +569,7 @@ def normalize_series_name(value):
         if not match:
             continue
         title = safe_name(match.group("title"), limit=120)
-        title = re.sub(r"[\s\-–—:|]+$", "", title).strip()
+        title = re.sub(r"[\s\-â€“â€”:|]+$", "", title).strip()
         season = int(match.group("season"))
         episode = int(match.group("episode"))
         if title and title != "download" and season and episode:
@@ -1242,7 +1243,7 @@ def parse_stream_line(raw):
         "language": language,
         "language_code": code,
         "track": track,
-        "details": " · ".join(details),
+        "details": " Â· ".join(details),
         "raw": line,
     }
 
@@ -1273,7 +1274,7 @@ def normalize_progress_item(item):
 
 
 def progress_key(item):
-    label = re.sub(r"[\s━─—-]+$", "", item.get("label", "")).strip()
+    label = re.sub(r"[\sâ”â”€â€”-]+$", "", item.get("label", "")).strip()
     return (item.get("kind"), re.sub(r"\s+", " ", label).lower())
 
 
@@ -2127,18 +2128,25 @@ def _playready_url_from_widevine(candidate):
         return ""
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return ""
+    lower = candidate.lower()
+    if "playready" in lower or ".asmx" in lower:
+        return candidate
     path = parts.path or ""
-    lower = path.lower()
-    if "widevine" not in lower and "fairplay" not in lower:
+    path_lower = path.lower()
+    if "widevine" not in path_lower and "fairplay" not in path_lower:
+        return ""
+    host = (parts.hostname or "").lower()
+    if host not in (
+        "disney.playback.edge.bamgrid.com",
+        "disney-entertainment.playback.edge.bamgrid.com",
+    ):
         return ""
     new_path = re.sub(r"/(?:widevine|fairplay)/", "/playready/", path, count=1, flags=re.I)
     new_path = re.sub(
         r"/obtain-license(?:\.asmx)?/?$", "/obtain-license.asmx", new_path, flags=re.I
     )
-    if new_path == path:
-        return ""
     netloc = parts.netloc
-    if netloc.lower() == "disney.playback.edge.bamgrid.com":
+    if host == "disney.playback.edge.bamgrid.com":
         netloc = "disney-entertainment.playback.edge.bamgrid.com"
     return urlunsplit((parts.scheme, netloc, new_path, parts.query, parts.fragment))
 
@@ -2160,8 +2168,16 @@ def _playready_license_urls(header, license_auth):
         derived = _playready_url_from_widevine(candidate)
         add(derived)
         if not derived:
-            add(_playready_license_url(header, license_auth))
-            add(candidate)
+            lower = candidate.lower()
+            is_widevine_like = (
+                ("widevine" in lower or "fairplay" in lower)
+                and "playready" not in lower
+                and ".asmx" not in lower
+                and "rightsmanager" not in lower
+            )
+            if not is_widevine_like:
+                chosen = _playready_license_url(header, license_auth)
+                add(chosen or candidate)
     return urls
 
 
@@ -2195,36 +2211,57 @@ def _set_header(headers, name, value):
     headers[name] = value
 
 
-PLAYREADY_LICENSE_SKIP_HEADERS = {"content-type", "content-length", "accept", "soapaction"}
+PLAYREADY_LICENSE_SKIP_HEADERS = {"content-length"}
 
 
-def _playready_license_headers(manifest_headers, license_auth):
+def _playready_license_headers(manifest_headers, license_auth, url=""):
     headers = {}
+    lower = str(url or "").lower()
+    is_disney = "disney" in lower
+    skip = set(PLAYREADY_LICENSE_SKIP_HEADERS)
+    if is_disney:
+        skip.update({"content-type", "accept", "soapaction"})
     for name, value in (manifest_headers or {}).items():
         if name and value is not None:
             _set_header(headers, str(name), str(value))
     if not any(name.lower() == "user-agent" for name in headers):
         headers["User-Agent"] = "Mozilla/5.0"
+    if not is_disney:
+        _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+        if not any(name.lower() == "soapaction" for name in headers):
+            _set_header(
+                headers,
+                "SOAPAction",
+                "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+            )
     for name, value in _parse_header_lines(PLAYREADY_LICENSE_HEADERS).items():
         _set_header(headers, name, value)
     auth = license_auth or {}
     for name, value in (auth.get("headers") or {}).items():
         if not name or value is None:
             continue
-        if str(name).strip().lower() in PLAYREADY_LICENSE_SKIP_HEADERS:
+        if str(name).strip().lower() in skip:
             continue
         _set_header(headers, str(name), str(value))
-    _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
-    _set_header(
-        headers,
-        "SOAPAction",
-        "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
-    )
-    _set_header(
-        headers,
-        "Accept",
-        "application/xml, application/vnd.media-service+json; version=2",
-    )
+    if is_disney:
+        _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+        _set_header(
+            headers,
+            "SOAPAction",
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+        )
+        _set_header(
+            headers,
+            "Accept",
+            "application/xml, application/vnd.media-service+json; version=2",
+        )
+    else:
+        _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+        _set_header(
+            headers,
+            "SOAPAction",
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+        )
     return headers
 
 
@@ -2287,18 +2324,28 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
         if not urls:
             failures.append(f"{kid}: geen licentie-URL")
             continue
-        headers = _playready_license_headers(manifest_headers, license_auth)
+        headers = None
         for url in urls:
             bad_license_request = False
-            for rev_lists in (RevocationList.SupportedListIds, None):
-                rev_tag = "on" if rev_lists else "off"
+            throttled = False
+            headers = _playready_license_headers(manifest_headers, license_auth, url)
+            attempts = [(None, "default")]
+            if "disney" in (url or "").lower():
+                attempts = [
+                    (RevocationList.SupportedListIds, "on"),
+                    (None, "off"),
+                ]
+            for rev_lists, rev_tag in attempts:
                 session_id = cdm.open()
                 try:
-                    challenge = cdm.get_license_challenge(
-                        session_id,
-                        wrm,
-                        rev_lists=rev_lists,
-                    )
+                    if rev_tag == "default":
+                        challenge = cdm.get_license_challenge(session_id, wrm)
+                    else:
+                        challenge = cdm.get_license_challenge(
+                            session_id,
+                            wrm,
+                            rev_lists=rev_lists,
+                        )
                     response_text = _post_playready_license(url, challenge, headers)
                     cdm.parse_license(session_id, response_text)
                     returned_kids = []
@@ -2334,12 +2381,14 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         rev_tag,
                         exc,
                     )
-                    if "bad-license-request" in str(exc).lower():
+                    err = str(exc).lower()
+                    if "throttl" in err or "http 429" in err:
+                        throttled = True
+                        break
+                    is_bad_request = "bad-license-request" in err or "http 400" in err
+                    if is_bad_request:
                         bad_license_request = True
-                    if (
-                        rev_lists is None
-                        or "bad-license-request" not in str(exc).lower()
-                    ):
+                    if rev_lists is None or not is_bad_request:
                         break
                 finally:
                     try:
@@ -2347,6 +2396,8 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     except Exception:
                         pass
             if kid in resolved:
+                break
+            if throttled:
                 break
             if bad_license_request:
                 session_id = cdm.open()
@@ -2388,13 +2439,28 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                         url,
                         exc,
                     )
+                    err = str(exc).lower()
+                    if "throttl" in err or "http 429" in err:
+                        throttled = True
                 finally:
                     try:
                         cdm.close(session_id)
                     except Exception:
                         pass
+            if throttled:
+                break
         if kid not in resolved:
             app.logger.warning("PlayReady-licentie mislukt voor KID %s", kid)
+        if throttled:
+            app.logger.warning(
+                "PlayReady gestopt na throttle voor KID %s", kid
+            )
+            break
+        if bad_license_request:
+            app.logger.warning(
+                "PlayReady gestopt na bad-license-request voor KID %s", kid
+            )
+            break
     if failures and not resolved:
         raise RuntimeError("; ".join(failures[-4:]))
     return PlayReadyResolution(resolved, failures=failures, kids=kids_found)

@@ -2,7 +2,7 @@ name: Build en push Docker image
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     tags: ['v*']
     paths-ignore:
       - 'README.md'
@@ -38,6 +38,7 @@ jobs:
           images: crisperfx/m3u-extra
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=ref,event=tag
             type=sha,prefix=sha-
 

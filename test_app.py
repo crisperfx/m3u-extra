@@ -820,7 +820,7 @@ class PlayReadyResolverTests(unittest.TestCase):
         )
         self.assertNotIn(captured, urls)
 
-    def test_playready_license_urls_derives_from_widevine(self):
+    def test_playready_license_urls_ignores_non_disney_widevine(self):
         class Header:
             def dumps(self):
                 return "<WRMHEADER><DATA></DATA></WRMHEADER>"
@@ -832,11 +832,7 @@ class PlayReadyResolverTests(unittest.TestCase):
             urls = app_module._playready_license_urls(
                 Header(), {"url": captured}
             )
-        self.assertEqual(
-            urls[0],
-            "https://edge.example.com/playready/v1/obtain-license.asmx?token=1",
-        )
-        self.assertNotIn(captured, urls)
+        self.assertEqual(urls, [])
 
     def test_playready_license_urls_keeps_raw_when_not_derivable(self):
         class Header:
@@ -1001,7 +997,9 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch(
             "pyplayready.system.pssh.PSSH", FakePSSH
         ), mock.patch.object(
-            app_module, "_playready_license_urls", return_value=["https://x"]
+            app_module,
+            "_playready_license_urls",
+            return_value=["https://disney.service/playready"],
         ):
             with self.assertRaises(RuntimeError):
                 app_module.acquire_playready_keys(
@@ -1045,7 +1043,9 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch(
             "pyplayready.system.pssh.PSSH", FakePSSH
         ), mock.patch.object(
-            app_module, "_playready_license_urls", return_value=["https://x"]
+            app_module,
+            "_playready_license_urls",
+            return_value=["https://disney.service/playready"],
         ):
             with self.assertRaises(RuntimeError):
                 app_module.acquire_playready_keys(
@@ -1085,7 +1085,9 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch(
             "pyplayready.system.pssh.PSSH", FakePSSH
         ), mock.patch.object(
-            app_module, "_playready_license_urls", return_value=["https://x"]
+            app_module,
+            "_playready_license_urls",
+            return_value=["https://disney.service/playready"],
         ), mock.patch.object(
             app_module, "_post_playready_license", side_effect=fake_post
         ):
@@ -3008,7 +3010,7 @@ class StaticAssetTests(unittest.TestCase):
 
     def test_index_shows_app_version(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
-        self.assertIn(f">v{app_module.APP_VERSION}<", html)
+        self.assertIn(f">{app_module.APP_DISPLAY_VERSION}<", html)
 
     def test_mobile_bottom_nav_css_present(self):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
