@@ -20,8 +20,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.0"
-APP_DISPLAY_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
+APP_DISPLAY_VERSION = "2.0.1"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -939,6 +939,16 @@ def prefer_non_dv_selectors(selectors, video_streams, selected_streams=None):
             for item in (selected_streams or [])
             if isinstance(item, dict) and stream_is_dv(item)
         ]
+        if not selected:
+            match = re.search(r"res=(?:\^)?(\d{3,4})x", str(value), re.I)
+            if match:
+                width = match.group(1)
+                selected = [
+                    item
+                    for item in streams
+                    if str(item.get("resolution") or "").startswith(width + "x")
+                    and stream_is_dv(item)
+                ]
     if not any(stream_is_dv(item) for item in selected):
         return selectors
     alternatives = [item for item in streams if stream_is_non_dv(item)]
