@@ -21,7 +21,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 APP_DIR = Path(__file__).resolve().parent
 APP_VERSION = "1.3.38"
-APP_DISPLAY_VERSION = "dev-0.6"
+APP_DISPLAY_VERSION = "dev-0.7"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2219,6 +2219,8 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
     lower = str(url or "").lower()
     is_disney = "disney" in lower
     skip = set(PLAYREADY_LICENSE_SKIP_HEADERS)
+    if is_disney:
+        skip.update({"content-type", "accept", "soapaction"})
     for name, value in (manifest_headers or {}).items():
         if name and value is not None:
             _set_header(headers, str(name), str(value))
@@ -2242,20 +2244,17 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
             continue
         _set_header(headers, str(name), str(value))
     if is_disney:
-        if not any(name.lower() == "content-type" for name in headers):
-            _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
-        if not any(name.lower() == "soapaction" for name in headers):
-            _set_header(
-                headers,
-                "SOAPAction",
-                "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
-            )
-        if not any(name.lower() == "accept" for name in headers):
-            _set_header(
-                headers,
-                "Accept",
-                "application/xml, application/vnd.media-service+json; version=2",
-            )
+        _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
+        _set_header(
+            headers,
+            "SOAPAction",
+            "http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense",
+        )
+        _set_header(
+            headers,
+            "Accept",
+            "application/xml, application/vnd.media-service+json; version=2",
+        )
     else:
         _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
         _set_header(
