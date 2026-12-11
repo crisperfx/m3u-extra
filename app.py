@@ -21,7 +21,7 @@ from flask import Flask, Response, abort, jsonify, render_template, request, sen
 
 APP_DIR = Path(__file__).resolve().parent
 APP_VERSION = "1.3.38"
-APP_DISPLAY_VERSION = "dev-0.4"
+APP_DISPLAY_VERSION = "dev-0.5"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2376,12 +2376,10 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     if "throttl" in err or "http 429" in err:
                         throttled = True
                         break
-                    if "bad-license-request" in err:
+                    is_bad_request = "bad-license-request" in err or "http 400" in err
+                    if is_bad_request:
                         bad_license_request = True
-                    if (
-                        rev_lists is None
-                        or "bad-license-request" not in err
-                    ):
+                    if rev_lists is None or not is_bad_request:
                         break
                 finally:
                     try:
