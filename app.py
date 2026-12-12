@@ -1,4 +1,4 @@
-﻿import base64
+import base64
 import json
 import os
 import queue
@@ -569,7 +569,7 @@ def normalize_series_name(value):
         if not match:
             continue
         title = safe_name(match.group("title"), limit=120)
-        title = re.sub(r"[\s\-â€“â€”:|]+$", "", title).strip()
+        title = re.sub(r"[\s\-–—:|]+$", "", title).strip()
         season = int(match.group("season"))
         episode = int(match.group("episode"))
         if title and title != "download" and season and episode:
@@ -1253,7 +1253,7 @@ def parse_stream_line(raw):
         "language": language,
         "language_code": code,
         "track": track,
-        "details": " Â· ".join(details),
+        "details": " · ".join(details),
         "raw": line,
     }
 
@@ -1284,7 +1284,7 @@ def normalize_progress_item(item):
 
 
 def progress_key(item):
-    label = re.sub(r"[\sâ”â”€â€”-]+$", "", item.get("label", "")).strip()
+    label = re.sub(r"[\s━─—-]+$", "", item.get("label", "")).strip()
     return (item.get("kind"), re.sub(r"\s+", " ", label).lower())
 
 
