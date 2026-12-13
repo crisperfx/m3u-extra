@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.11-dev"
-APP_DISPLAY_VERSION = "2.0.11-dev"
+APP_VERSION = "2.0.12-dev"
+APP_DISPLAY_VERSION = "2.0.12-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3028,6 +3028,56 @@ def _post_widevine_license(url, challenge, headers):
     )
 
 
+def _post_amazon_widevine_json(
+    url,
+    challenge,
+    headers,
+    playback_envelope,
+    session_handoff_token,
+    include_hdcp=True,
+):
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    payload = {
+        "includeHdcpTestKey": bool(include_hdcp),
+        "playbackEnvelope": playback_envelope,
+        "sessionHandoffToken": session_handoff_token,
+        "licenseChallenge": base64.b64encode(value).decode("ascii"),
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request_headers = dict(headers or {})
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
+    text = _post_amazon_license_request(url, body, request_headers)
+    if text is None:
+        raise RuntimeError("Amazon Widevine-licentie kon niet verzonden worden")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
+    license_data = data.get("widevineLicense") or data.get("widevine2License") or {}
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = data.get("license")
+    if encoded:
+        try:
+            return base64.b64decode(encoded)
+        except Exception:
+            return str(encoded).encode("utf-8")
+    error = data.get("error") or data.get("errorsByResource")
+    if isinstance(error, dict):
+        code = error.get("errorCode") or error.get("type") or error.get("code")
+        detail = error.get("message") or code
+    else:
+        detail = str(error) if error else ""
+    raise RuntimeError(
+        f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
 class PlayReadyResolution(dict):
     def __init__(self, resolved=None, failures=None, kids=None):
         super().__init__(resolved or {})
@@ -3048,19 +3098,35 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     from pywidevine.device import Device
     from pywidevine.pssh import PSSH
 
-    url = _amazon_widevine_license_url(license_auth)
+    form_url = _amazon_widevine_license_url(license_auth)
+    original_url = str((license_auth or {}).get("url") or "").strip()
+    playback_envelope = str(
+        (license_auth or {}).get("playbackEnvelope") or ""
+    ).strip()
+    session_handoff_token = str(
+        (license_auth or {}).get("sessionHandoffToken") or ""
+    ).strip()
+    include_hdcp = bool((license_auth or {}).get("includeHdcpTestKey", True))
+    use_json = bool(
+        playback_envelope
+        and session_handoff_token
+        and _is_amazon_license_url(original_url)
+    )
+    url = original_url if use_json else form_url
     if not url:
         raise RuntimeError("geen Widevine-licentie-URL")
     headers = _playready_license_headers(manifest_headers, license_auth, url)
-    customer_id = _amazon_customer_id(license_auth, headers)
-    if customer_id:
-        url = _with_query_value(url, "customerID", customer_id)
+    service_certificate = None
+    if not use_json:
+        customer_id = _amazon_customer_id(license_auth, headers)
+        if customer_id:
+            url = _with_query_value(url, "customerID", customer_id)
+        service_certificate = _amazon_widevine_service_certificate(url, headers)
     requested = {}
     for track in tracks:
         requested.setdefault(track["kid"], track)
     device = Device.load(device_path)
     cdm = Cdm.from_device(device)
-    service_certificate = _amazon_widevine_service_certificate(url, headers)
     resolved = {}
     failures = []
     for kid, track in requested.items():
@@ -3071,7 +3137,17 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
             if service_certificate:
                 cdm.set_service_certificate(session_id, service_certificate)
             challenge = cdm.get_license_challenge(session_id, pssh)
-            license_bytes = _post_widevine_license(url, challenge, headers)
+            if use_json:
+                license_bytes = _post_amazon_widevine_json(
+                    url,
+                    challenge,
+                    headers,
+                    playback_envelope,
+                    session_handoff_token,
+                    include_hdcp,
+                )
+            else:
+                license_bytes = _post_widevine_license(url, challenge, headers)
             cdm.parse_license(session_id, license_bytes)
             for key in cdm.get_keys(session_id):
                 key_hex = key.key.hex()
@@ -3317,6 +3393,12 @@ def normalize_license_auth(value):
     playback_url = str(value.get("playbackUrl") or "").strip()
     if playback_url:
         result["playbackUrl"] = playback_url
+    for field in ("playbackEnvelope", "sessionHandoffToken"):
+        item = str(value.get(field) or "").strip()
+        if item:
+            result[field] = item[:20000]
+    if "includeHdcpTestKey" in value:
+        result["includeHdcpTestKey"] = bool(value.get("includeHdcpTestKey"))
     return result
 
 

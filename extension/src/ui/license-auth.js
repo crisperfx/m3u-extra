@@ -152,11 +152,23 @@
     let entry = tabId !== null ? map["tab:" + tabId] : null;
     if (!entry) entry = map.latest;
     if (!entry || !entry.headers || !hasAuth(entry.headers, entry.url)) return null;
+    let bodyEntry = null;
+    try {
+      const bodyStored = await chrome.storage.local.get("wp2LicenseBody");
+      const bodyMap = (bodyStored && bodyStored.wp2LicenseBody) || {};
+      bodyEntry = tabId !== null ? bodyMap["tab:" + tabId] : null;
+      if (!bodyEntry) bodyEntry = bodyMap.latest;
+    } catch (error) {
+      bodyEntry = null;
+    }
     const auth = {
       url: entry.url || "",
       headers: entry.headers,
       customerID: entry.customerID || "",
       playbackUrl: entry.playbackUrl || "",
+      playbackEnvelope: (bodyEntry && bodyEntry.playbackEnvelope) || "",
+      sessionHandoffToken: (bodyEntry && bodyEntry.sessionHandoffToken) || "",
+      includeHdcpTestKey: bodyEntry ? Boolean(bodyEntry.includeHdcpTestKey) : true,
       capturedAt: entry.updatedAt || null
     };
     if (!auth.customerID && isAmazonLicenseUrl(entry.url)) {

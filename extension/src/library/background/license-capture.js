@@ -163,6 +163,62 @@ function pruneEntries(map) {
   return trimmed;
 }
 
+function decodeRequestBody(requestBody) {
+  if (!requestBody) return "";
+  if (requestBody.raw && requestBody.raw.length) {
+    const chunks = requestBody.raw.map((part) => part.bytes).filter(Boolean);
+    if (!chunks.length) return "";
+    const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const merged = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(new Uint8Array(chunk), offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder("utf-8").decode(merged);
+  }
+  if (requestBody.formData) {
+    const params = new URLSearchParams();
+    for (const [name, values] of Object.entries(requestBody.formData)) {
+      for (const value of values || []) params.append(name, value);
+    }
+    return params.toString();
+  }
+  return "";
+}
+
+function storeLicenseBody(details, text) {
+  if (!text || !isAmazonLicenseUrl(details.url)) return;
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    return;
+  }
+  if (
+    !data ||
+    (!data.playbackEnvelope &&
+      !data.sessionHandoffToken &&
+      !data.licenseChallenge)
+  ) {
+    return;
+  }
+  const entry = {
+    url: details.url,
+    tabId: details.tabId,
+    playbackEnvelope: data.playbackEnvelope || "",
+    sessionHandoffToken: data.sessionHandoffToken || "",
+    includeHdcpTestKey: Boolean(data.includeHdcpTestKey),
+    updatedAt: Date.now()
+  };
+  chrome.storage.local.get("wp2LicenseBody").then((stored) => {
+    const map = (stored && stored.wp2LicenseBody) || {};
+    if (entry.tabId >= 0) map["tab:" + entry.tabId] = entry;
+    map.latest = entry;
+    chrome.storage.local.set({ wp2LicenseBody: pruneEntries(map) });
+  });
+}
+
 function storeLicenseAuth(entry) {
   chrome.storage.local.get("wp2LicenseAuth").then((stored) => {
     const map = (stored && stored.wp2LicenseAuth) || {};
@@ -248,6 +304,22 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBe
     },
     { urls: LICENSE_URL_PATTERNS },
     ["requestHeaders", "extraHeaders"]
+  );
+}
+
+if (
+  typeof chrome !== "undefined" &&
+  chrome.webRequest &&
+  chrome.webRequest.onBeforeRequest
+) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (!details || details.tabId === undefined) return;
+      const text = decodeRequestBody(details.requestBody);
+      if (text) storeLicenseBody(details, text);
+    },
+    { urls: LICENSE_URL_PATTERNS },
+    ["requestBody"]
   );
 }
 

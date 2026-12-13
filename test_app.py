@@ -960,6 +960,9 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "headers": {"dt-custom-data": "abc", "x": None},
                 "customerID": " customer ",
                 "playbackUrl": " https://example.com/GetPlaybackResources?x=1 ",
+                "playbackEnvelope": " envelope ",
+                "sessionHandoffToken": " handoff ",
+                "includeHdcpTestKey": True,
             }
         )
         self.assertEqual(result["url"], "u")
@@ -969,6 +972,9 @@ class PlayReadyResolverTests(unittest.TestCase):
             result["playbackUrl"],
             "https://example.com/GetPlaybackResources?x=1",
         )
+        self.assertEqual(result["playbackEnvelope"], "envelope")
+        self.assertEqual(result["sessionHandoffToken"], "handoff")
+        self.assertTrue(result["includeHdcpTestKey"])
 
     def test_license_headers_add_soapaction_and_override_case_insensitive(self):
         headers = app_module._playready_license_headers(
@@ -1135,6 +1141,42 @@ class PlayReadyResolverTests(unittest.TestCase):
         body = post_mock.call_args.args[1].decode("utf-8")
         self.assertIn("widevine2Challenge=Y2hhbGxlbmdl", body)
         self.assertIn("includeHdcpTestKeyInLicense=false", body)
+
+    def test_post_amazon_widevine_json_uses_envelope_payload(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+            "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+        )
+        response_text = json.dumps(
+            {
+                "widevineLicense": {
+                    "license": base64.b64encode(b"license").decode()
+                }
+            }
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_amazon_widevine_json(
+                url,
+                b"challenge",
+                {"Accept": "application/json"},
+                "envelope",
+                "handoff",
+                True,
+            )
+        self.assertEqual(result, b"license")
+        headers = post_mock.call_args.args[2]
+        self.assertEqual(headers["Content-Type"], "text/plain")
+        self.assertEqual(headers["Accept"], "*/*")
+        body = json.loads(post_mock.call_args.args[1])
+        self.assertEqual(body["playbackEnvelope"], "envelope")
+        self.assertEqual(body["sessionHandoffToken"], "handoff")
+        self.assertTrue(body["includeHdcpTestKey"])
+        self.assertEqual(
+            body["licenseChallenge"],
+            base64.b64encode(b"challenge").decode(),
+        )
 
     def test_amazon_widevine_service_certificate_decodes_license(self):
         url = (
