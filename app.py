@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.2-dev"
-APP_DISPLAY_VERSION = "2.0.2-dev"
+APP_VERSION = "2.0.3-dev"
+APP_DISPLAY_VERSION = "2.0.3-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1531,15 +1531,16 @@ _manifest_cache = {}
 _manifest_cache_lock = threading.Lock()
 
 
-def fetch_manifest_text(url, headers):
+def fetch_manifest_text(url, headers, fresh=False):
     if not url.lower().startswith(("http://", "https://")):
         return None
     key = (url, tuple(sorted((str(k), str(v)) for k, v in headers.items())))
     now = time.time()
-    with _manifest_cache_lock:
-        cached = _manifest_cache.get(key)
-        if cached and now - cached[0] < 30:
-            return cached[1]
+    if not fresh:
+        with _manifest_cache_lock:
+            cached = _manifest_cache.get(key)
+            if cached and now - cached[0] < 30:
+                return cached[1]
     request_headers = {"User-Agent": "Mozilla/5.0"}
     for name, value in (headers or {}).items():
         if str(name).lower() == "accept-encoding":
@@ -2029,12 +2030,40 @@ def _hls_sub_playlist_urls(text, base_url):
     return urls
 
 
-def _fetch_manifest_texts(urls, headers):
+def _fetch_manifest_texts(urls, headers, fresh=False):
     if not urls:
         return []
     workers = min(16, len(urls))
     with ThreadPoolExecutor(max_workers=workers) as pool:
+        if fresh:
+            return list(
+                pool.map(lambda url: fetch_manifest_text(url, headers, fresh=True), urls)
+            )
         return list(pool.map(lambda url: fetch_manifest_text(url, headers), urls))
+
+
+def _playready_protection_info(container, inherited=None):
+    inherited_kid, inherited_pssh = inherited or (None, None)
+    kid = None
+    pssh = None
+    for protection in container:
+        if local_name(protection.tag) != "ContentProtection":
+            continue
+        scheme = str(protection.get("schemeIdUri") or "").lower()
+        for name, value in protection.attrib.items():
+            if local_name(name).lower() != "default_kid":
+                continue
+            candidate = normalize_kid(value)
+            if re.fullmatch(r"[0-9a-f]{32}", candidate):
+                kid = kid or candidate
+        if PLAYREADY_SYSTEM_ID in scheme or "playready" in scheme:
+            for child in protection.iter():
+                if local_name(child.tag).lower() != "pssh":
+                    continue
+                value = (child.text or "").strip()
+                if value:
+                    pssh = value
+    return kid or inherited_kid, pssh or inherited_pssh
 
 
 def parse_playready_tracks(text):
@@ -2048,35 +2077,21 @@ def parse_playready_tracks(text):
         root = ET.fromstring(text)
     except ET.ParseError:
         return tracks
-    for representation in root.iter():
-        if local_name(representation.tag) != "Representation":
+    for adaptation in root.iter():
+        if local_name(adaptation.tag) != "AdaptationSet":
             continue
-        kid = None
-        pssh = None
-        for protection in representation.iter():
-            if local_name(protection.tag) != "ContentProtection":
+        inherited = _playready_protection_info(adaptation)
+        for representation in adaptation:
+            if local_name(representation.tag) != "Representation":
                 continue
-            scheme = str(protection.get("schemeIdUri") or "").lower()
-            for name, value in protection.attrib.items():
-                if local_name(name).lower() != "default_kid":
-                    continue
-                candidate = normalize_kid(value)
-                if re.fullmatch(r"[0-9a-f]{32}", candidate):
-                    kid = kid or candidate
-            if PLAYREADY_SYSTEM_ID in scheme or "playready" in scheme:
-                for child in protection.iter():
-                    if local_name(child.tag).lower() != "pssh":
-                        continue
-                    value = (child.text or "").strip()
-                    if value:
-                        pssh = value
-        if not pssh:
-            continue
-        if not kid:
-            kid = _playready_kid_from_pssh(pssh)
-        if not kid:
-            continue
-        tracks.append({"kid": kid, "pssh": pssh})
+            kid, pssh = _playready_protection_info(representation, inherited)
+            if not pssh:
+                continue
+            if not kid:
+                kid = _playready_kid_from_pssh(pssh)
+            if not kid:
+                continue
+            tracks.append({"kid": kid, "pssh": pssh})
     return tracks
 
 
@@ -2093,6 +2108,7 @@ def discover_playready_tracks(tokens):
         sources.append(outer)
     tracks = []
     seen = set()
+    fresh = _is_amazon_manifest(tokens)
 
     def add_tracks(parsed):
         for track in parsed:
@@ -2102,13 +2118,16 @@ def discover_playready_tracks(tokens):
             tracks.append(track)
 
     for source in sources:
-        text = fetch_manifest_text(source, headers)
+        if fresh:
+            text = fetch_manifest_text(source, headers, fresh=True)
+        else:
+            text = fetch_manifest_text(source, headers)
         if not text:
             continue
         add_tracks(parse_playready_tracks(text))
         sub_urls = _hls_sub_playlist_urls(text, source)
         if sub_urls:
-            for sub_text in _fetch_manifest_texts(sub_urls, headers):
+            for sub_text in _fetch_manifest_texts(sub_urls, headers, fresh=fresh):
                 if sub_text:
                     add_tracks(parse_playready_tracks(sub_text))
     return tracks, headers
@@ -2140,6 +2159,12 @@ def _wrm_pssh_from_kid(kid):
     return base64.b64encode(obj).decode("ascii")
 
 
+def _amazon_playback_os(quality):
+    if str(quality or "").strip().upper() == "SD":
+        return "Linux", "unknown"
+    return "Windows", "10.0"
+
+
 def _amazon_playready_license_url(license_auth):
     candidate = str((license_auth or {}).get("url") or "").strip()
     if not candidate or not _is_amazon_license_url(candidate):
@@ -2156,9 +2181,13 @@ def _amazon_playready_license_url(license_auth):
     elif "getplaybackresources" not in path.lower():
         path = "/cdp/catalog/GetPlaybackResources"
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    title_id = str(query.get("asin") or query.get("titleId") or "").strip()
     if title_id:
-        query.setdefault("asin", title_id)
+        query["asin"] = title_id
+    query.pop("titleId", None)
+    query.pop("nerid", None)
+    quality = query.get("deviceVideoQualityOverride", "SD")
+    operating_system, operating_system_version = _amazon_playback_os(quality)
     query["desiredResources"] = "PlayReadyLicense"
     query.setdefault("consumptionType", "Streaming")
     query.setdefault("resourceUsage", "ImmediateConsumption")
@@ -2167,8 +2196,8 @@ def _amazon_playready_license_url(license_auth):
     query.setdefault("deviceStreamingTechnologyOverride", "DASH")
     query.setdefault("deviceVideoQualityOverride", "SD")
     query.setdefault("deviceHdrFormatsOverride", "None")
-    query["operatingSystemName"] = "Windows"
-    query["operatingSystemVersion"] = "10.0"
+    query["operatingSystemName"] = operating_system
+    query["operatingSystemVersion"] = operating_system_version
     query.setdefault("firmware", "1")
     query.setdefault("gascEnabled", "true")
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
@@ -2204,8 +2233,12 @@ def manifest_default_kids(tokens):
     if outer and outer not in sources:
         sources.append(outer)
     kids = set()
+    fresh = _is_amazon_manifest(tokens)
     for source in sources:
-        text = fetch_manifest_text(source, headers)
+        if fresh:
+            text = fetch_manifest_text(source, headers, fresh=True)
+        else:
+            text = fetch_manifest_text(source, headers)
         if not text:
             continue
         try:
@@ -2338,16 +2371,25 @@ def _amazon_http_get_json(url, headers):
                 impersonate="chrome",
             )
             if response.status_code >= 400:
+                app.logger.warning(
+                    "Amazon customerID-lookup HTTP %s", response.status_code
+                )
                 return None
             return json.loads(response.text)
-        except Exception:
+        except Exception as exc:
+            app.logger.warning(
+                "Amazon customerID-lookup mislukt: %s", type(exc).__name__
+            )
             return None
     try:
         request = urllib.request.Request(url, headers=request_headers)
         with urllib.request.urlopen(request, timeout=30) as response:
             text = response.read(2_000_000).decode("utf-8", "replace")
         return json.loads(text)
-    except Exception:
+    except Exception as exc:
+        app.logger.warning(
+            "Amazon customerID-lookup mislukt: %s", type(exc).__name__
+        )
         return None
 
 
@@ -2363,9 +2405,11 @@ def _amazon_customer_id(license_auth, headers):
     for name in ("customerID", "customerId"):
         if query.get(name):
             return str(query[name])
-    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    title_id = str(query.get("asin") or query.get("titleId") or "").strip()
     if not title_id:
         return ""
+    quality = query.get("deviceVideoQualityOverride", "SD")
+    operating_system, operating_system_version = _amazon_playback_os(quality)
     params = {
         "asin": title_id,
         "consumptionType": query.get("consumptionType", "Streaming"),
@@ -2393,8 +2437,8 @@ def _amazon_customer_id(license_auth, headers):
         "videoMaterialType": "Feature",
         "playerType": "html5",
         "clientId": AMAZON_BROWSER_CLIENT_ID,
-        "operatingSystemName": query.get("operatingSystemName", "Linux"),
-        "operatingSystemVersion": query.get("operatingSystemVersion", "unknown"),
+        "operatingSystemName": operating_system,
+        "operatingSystemVersion": operating_system_version,
         "deviceDrmOverride": "CENC",
         "deviceStreamingTechnologyOverride": "DASH",
         "deviceProtocolOverride": "Https",
@@ -2447,6 +2491,10 @@ def _amazon_customer_id(license_auth, headers):
     for name in ("grantedByCustomerId", "customerID", "customerId"):
         if entitlement.get(name):
             return str(entitlement[name])
+    app.logger.warning(
+        "Amazon customerID-lookup zonder grantedByCustomerId (keys=%s)",
+        ",".join(sorted(str(name) for name in payload)),
+    )
     return ""
 
 

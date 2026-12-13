@@ -863,6 +863,21 @@ class PlayReadyResolverTests(unittest.TestCase):
         tracks = app_module.parse_playready_tracks(manifest)
         self.assertEqual(tracks, [{"kid": self.KID_ONE, "pssh": "AAAA"}])
 
+    def test_parse_playready_tracks_inherits_adaptation_set_protection(self):
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE.upper()}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95'>"
+            "<cenc:pssh>AAAA</cenc:pssh>"
+            "</ContentProtection>"
+            "<Representation id='1'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        tracks = app_module.parse_playready_tracks(manifest)
+        self.assertEqual(tracks, [{"kid": self.KID_ONE, "pssh": "AAAA"}])
+
     def test_parse_playready_tracks_skips_widevine_only(self):
         manifest = (
             "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
@@ -938,6 +953,7 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
                 "GetWidevineLicense?asin=B0TEST&customerID=customer"
                 "&deviceID=device&deviceTypeID=type&token=secret"
+                "&titleId=amzn1.dv.gti.test&nerid=stale"
             )
         }
         url = app_module._amazon_playready_license_url(auth)
@@ -948,9 +964,23 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["customerID"], "customer")
         self.assertEqual(query["deviceID"], "device")
         self.assertEqual(query["token"], "secret")
+        self.assertNotIn("titleId", query)
+        self.assertNotIn("nerid", query)
+        self.assertEqual(query["operatingSystemName"], "Linux")
+        self.assertEqual(query["operatingSystemVersion"], "unknown")
+        self.assertEqual(query["asin"], "B0TEST")
+
+    def test_amazon_playready_license_url_uses_windows_for_hd(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST&deviceVideoQualityOverride=HD"
+            )
+        }
+        url = app_module._amazon_playready_license_url(auth)
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
         self.assertEqual(query["operatingSystemName"], "Windows")
         self.assertEqual(query["operatingSystemVersion"], "10.0")
-        self.assertEqual(query["asin"], "B0TEST")
 
     def test_amazon_playready_license_url_adds_asin_from_title_id(self):
         auth = {
@@ -958,15 +988,15 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
                 "GetWidevineLicense?titleId=amzn1.dv.gti.test"
                 "&deviceID=device&deviceTypeID=type"
-                "&operatingSystemName=Linux&operatingSystemVersion=unknown"
+                "&operatingSystemName=Windows&operatingSystemVersion=10.0"
             )
         }
         url = app_module._amazon_playready_license_url(auth)
         query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
         self.assertEqual(query["asin"], "amzn1.dv.gti.test")
-        self.assertEqual(query["titleId"], "amzn1.dv.gti.test")
-        self.assertEqual(query["operatingSystemName"], "Windows")
-        self.assertEqual(query["operatingSystemVersion"], "10.0")
+        self.assertNotIn("titleId", query)
+        self.assertEqual(query["operatingSystemName"], "Linux")
+        self.assertEqual(query["operatingSystemVersion"], "unknown")
 
     def test_amazon_license_headers_use_form_json(self):
         url = (
@@ -1080,6 +1110,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["marketplaceID"], "market")
         self.assertEqual(query["supportedDRMKeyScheme"], "DUAL_KEY")
         self.assertEqual(query["uxLocale"], "en_US")
+        self.assertEqual(query["operatingSystemName"], "Linux")
+        self.assertEqual(query["operatingSystemVersion"], "unknown")
 
     def test_post_amazon_license_falls_back_to_urllib(self):
         url = (
@@ -3959,6 +3991,24 @@ class ManifestFetchTests(unittest.TestCase):
                 "https://example.com/deflate.mpd", {}
             )
         self.assertEqual(text, manifest)
+
+    def test_fresh_bypasses_cached_manifest(self):
+        url = "https://example.com/rotating.mpd"
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            side_effect=[
+                self.Response(b"<MPD id='old'/>"),
+                self.Response(b"<MPD id='new'/>"),
+            ],
+        ) as urlopen:
+            first = app_module.fetch_manifest_text(url, {})
+            second = app_module.fetch_manifest_text(url, {})
+            fresh = app_module.fetch_manifest_text(url, {}, fresh=True)
+        self.assertEqual(first, "<MPD id='old'/>")
+        self.assertEqual(second, first)
+        self.assertEqual(fresh, "<MPD id='new'/>")
+        self.assertEqual(urlopen.call_count, 2)
 
 
 class ManifestUrlNormalizationTests(unittest.TestCase):
