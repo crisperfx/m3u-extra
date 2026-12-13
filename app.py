@@ -2286,6 +2286,110 @@ def _playready_url_from_widevine(candidate):
     return urlunsplit((parts.scheme, netloc, new_path, parts.query, parts.fragment))
 
 
+AMAZON_BROWSER_CLIENT_ID = "f22dbddb-ef2c-48c5-8876-bed0d47594fd"
+
+
+def _with_query_value(url, name, value):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query[name] = value
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def _amazon_http_get_json(url, headers):
+    request_headers = dict(headers or {})
+    for name in list(request_headers):
+        if name.lower() in ("accept", "content-length", "content-type", "host"):
+            del request_headers[name]
+    request_headers["Accept"] = "application/json"
+    try:
+        from curl_cffi import requests as curl_requests
+    except ImportError:
+        curl_requests = None
+    if curl_requests is not None:
+        try:
+            response = curl_requests.get(
+                url,
+                headers=request_headers,
+                timeout=30,
+                impersonate="chrome",
+            )
+            if response.status_code >= 400:
+                return None
+            return json.loads(response.text)
+        except Exception:
+            return None
+    try:
+        request = urllib.request.Request(url, headers=request_headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            text = response.read(2_000_000).decode("utf-8", "replace")
+        return json.loads(text)
+    except Exception:
+        return None
+
+
+def _amazon_customer_id(license_auth, headers):
+    auth_url = str((license_auth or {}).get("url") or "").strip()
+    if not auth_url:
+        return ""
+    try:
+        parts = urlsplit(auth_url)
+    except ValueError:
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    for name in ("customerID", "customerId"):
+        if query.get(name):
+            return str(query[name])
+    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    if not title_id:
+        return ""
+    params = {
+        "asin": title_id,
+        "consumptionType": query.get("consumptionType", "Streaming"),
+        "desiredResources": "PlaybackUrls,CatalogMetadata",
+        "deviceID": query.get("deviceID", ""),
+        "deviceTypeID": query.get("deviceTypeID", ""),
+        "firmware": query.get("firmware", "1"),
+        "gascEnabled": query.get("gascEnabled", "true"),
+        "marketplaceID": query.get("marketplaceID", ""),
+        "resourceUsage": "CacheResources",
+        "videoMaterialType": "Feature",
+        "playerType": "html5",
+        "clientId": AMAZON_BROWSER_CLIENT_ID,
+        "operatingSystemName": query.get("operatingSystemName", "Linux"),
+        "operatingSystemVersion": query.get("operatingSystemVersion", "unknown"),
+        "deviceDrmOverride": "CENC",
+        "deviceStreamingTechnologyOverride": "DASH",
+        "deviceProtocolOverride": "Https",
+        "deviceVideoCodecOverride": "H264",
+        "deviceBitrateAdaptationsOverride": "CBR",
+        "deviceVideoQualityOverride": query.get("deviceVideoQualityOverride", "SD"),
+        "deviceHdrFormatsOverride": "None",
+    }
+    if query.get("uxLocale"):
+        params["uxLocale"] = query["uxLocale"]
+    path = parts.path
+    if "getplaybackresources" not in path.lower():
+        path = "/cdp/catalog/GetPlaybackResources"
+    payload = _amazon_http_get_json(
+        urlunsplit((parts.scheme, parts.netloc, path, urlencode(params), "")),
+        headers,
+    )
+    if not isinstance(payload, dict):
+        return ""
+    rendition = payload.get("returnedTitleRendition") or {}
+    entitlement = rendition.get("selectedEntitlement") or {}
+    if not isinstance(entitlement, dict):
+        return ""
+    for name in ("grantedByCustomerId", "customerID", "customerId"):
+        if entitlement.get(name):
+            return str(entitlement[name])
+    return ""
+
+
 def _playready_license_urls(header, license_auth):
     urls = []
 
@@ -2439,7 +2543,6 @@ def _post_playready_license(url, challenge, headers):
         data = urlencode(
             {
                 "playReadyChallenge": base64.b64encode(value).decode("ascii"),
-                "includeHdcpTestKeyInLicense": "true",
             }
         ).encode("utf-8")
         text = _post_amazon_license_request(url, data, headers)
@@ -2467,16 +2570,39 @@ def _post_playready_license(url, challenge, headers):
     encoded = license_data.get("encodedLicenseResponse")
     if encoded:
         return encoded
-    error = (
-        (payload.get("errorsByResource") or {}).get("playReadyLicense")
-        or payload.get("error")
-        or {}
-    )
+    errors = payload.get("errorsByResource") or {}
+    error = None
+    if isinstance(errors, dict):
+        for name in ("PlayReadyLicense", "playReadyLicense", "Widevine2License"):
+            if errors.get(name):
+                error = errors[name]
+                break
+        if error is None and errors:
+            error = errors
+    if error is None:
+        error = payload.get("error")
+    if error is None and any(
+        payload.get(name) for name in ("message", "errorCode", "type", "code")
+    ):
+        error = payload
     if isinstance(error, dict):
-        detail = error.get("message") or error.get("errorCode") or error.get("type")
-    else:
+        message = error.get("message")
+        code = error.get("errorCode") or error.get("type") or error.get("code")
+        if message and code:
+            detail = f"{message} [{code}]"
+        else:
+            detail = message or code
+        if not detail:
+            detail = json.dumps(error, ensure_ascii=False)[:400]
+    elif isinstance(error, list):
+        detail = json.dumps(error, ensure_ascii=False)[:400]
+    elif error:
         detail = str(error)
-    raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail or 'onbekende fout'}")
+    else:
+        detail = ""
+    if not detail:
+        detail = "keys=" + ",".join(sorted(str(name) for name in payload.keys()))
+    raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail}")
 
 
 class PlayReadyResolution(dict):
@@ -2505,6 +2631,12 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     resolved = {}
     failures = []
     kids_found = list(requested)
+    amazon_customer_id = ""
+    if license_auth and _is_amazon_license_url(str((license_auth or {}).get("url") or "")):
+        amazon_customer_id = _amazon_customer_id(license_auth, manifest_headers)
+        app.logger.warning(
+            "Amazon customerID aanwezig: %s", bool(amazon_customer_id)
+        )
     app.logger.warning("PlayReady KIDs ontdekt: %s", kids_found)
     for kid, track in requested.items():
         if kid in resolved:
@@ -2520,6 +2652,13 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
             continue
         wrm = wrm_headers[0]
         urls = _playready_license_urls(wrm, license_auth)
+        if amazon_customer_id:
+            urls = [
+                _with_query_value(url, "customerID", amazon_customer_id)
+                if _is_amazon_license_url(url)
+                else url
+                for url in urls
+            ]
         if not urls:
             failures.append(f"{kid}: geen licentie-URL")
             continue

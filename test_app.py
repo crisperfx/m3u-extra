@@ -988,7 +988,72 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(result, "license")
         body = post_mock.call_args.args[1].decode("utf-8")
         self.assertIn("playReadyChallenge=PHNvYXAvPg%3D%3D", body)
-        self.assertIn("includeHdcpTestKeyInLicense=true", body)
+        self.assertNotIn("includeHdcpTestKeyInLicense", body)
+
+    def test_post_amazon_license_reports_capitalized_error_resource(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response_text = json.dumps(
+            {
+                "errorsByResource": {
+                    "PlayReadyLicense": {
+                        "errorCode": "PRS.InvalidRequest",
+                        "message": "Invalid request",
+                    }
+                }
+            }
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ):
+            with self.assertRaisesRegex(RuntimeError, "PRS.InvalidRequest"):
+                app_module._post_playready_license(
+                    url, "<soap/>", {"Accept": "application/json"}
+                )
+
+    def test_post_amazon_license_reports_top_level_error(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response_text = json.dumps(
+            {"errorCode": "PRS.NoRights.NotOwned", "message": "Not owned"}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ):
+            with self.assertRaisesRegex(RuntimeError, "PRS.NoRights.NotOwned"):
+                app_module._post_playready_license(
+                    url, "<soap/>", {"Accept": "application/json"}
+                )
+
+    def test_amazon_customer_id_from_playback_response(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?titleId=amzn1.dv.gti.test"
+                "&deviceID=device&deviceTypeID=type&marketplaceID=market"
+                "&desiredResources=PlayReadyLicense"
+            )
+        }
+        payload = {
+            "returnedTitleRendition": {
+                "selectedEntitlement": {"grantedByCustomerId": "customer"}
+            }
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ) as get_mock:
+            customer_id = app_module._amazon_customer_id(auth, {"cookie": "a=b"})
+        self.assertEqual(customer_id, "customer")
+        requested_url = get_mock.call_args.args[0]
+        query = dict(app_module.parse_qsl(app_module.urlsplit(requested_url).query))
+        self.assertEqual(query["asin"], "amzn1.dv.gti.test")
+        self.assertEqual(query["desiredResources"], "PlaybackUrls,CatalogMetadata")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertEqual(query["marketplaceID"], "market")
 
     def test_post_amazon_license_falls_back_to_urllib(self):
         url = (
