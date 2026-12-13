@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.13-dev"
-APP_DISPLAY_VERSION = "2.0.13-dev"
+APP_VERSION = "2.0.14-dev"
+APP_DISPLAY_VERSION = "2.0.14-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2945,7 +2945,11 @@ def _amazon_widevine_service_certificate(url, headers):
             "includeHdcpTestKeyInLicense": "false",
         }
     ).encode("utf-8")
-    text = _post_amazon_license_request(url, data, headers)
+    text = None
+    try:
+        text = _post_amazon_license_request(url, data, headers)
+    except Exception:
+        return None
     if text is None:
         return None
     try:
@@ -3117,11 +3121,15 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     if not url:
         raise RuntimeError("geen Widevine-licentie-URL")
     headers = _playready_license_headers(manifest_headers, license_auth, url)
-    if not use_json:
-        customer_id = _amazon_customer_id(license_auth, headers)
-        if customer_id:
-            url = _with_query_value(url, "customerID", customer_id)
-    service_certificate = _amazon_widevine_service_certificate(url, headers)
+    customer_id = _amazon_customer_id(license_auth, headers)
+    service_url = form_url or url
+    if customer_id:
+        service_url = _with_query_value(service_url, "customerID", customer_id)
+        if not use_json:
+            url = service_url
+    service_certificate = _amazon_widevine_service_certificate(
+        service_url, headers
+    )
     requested = {}
     for track in tracks:
         requested.setdefault(track["kid"], track)
