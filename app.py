@@ -2633,7 +2633,12 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     kids_found = list(requested)
     amazon_customer_id = ""
     if license_auth and _is_amazon_license_url(str((license_auth or {}).get("url") or "")):
-        amazon_customer_id = _amazon_customer_id(license_auth, manifest_headers)
+        amazon_headers = _playready_license_headers(
+            manifest_headers,
+            license_auth,
+            str((license_auth or {}).get("url") or ""),
+        )
+        amazon_customer_id = _amazon_customer_id(license_auth, amazon_headers)
         app.logger.warning(
             "Amazon customerID aanwezig: %s", bool(amazon_customer_id)
         )

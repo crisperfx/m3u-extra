@@ -1220,6 +1220,65 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertTrue(calls)
         self.assertEqual(calls[0], RevocationList.SupportedListIds)
 
+    def test_acquire_amazon_customer_id_uses_captured_auth_headers(self):
+        seen = {}
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.wrm_headers = [object()]
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(self, *args, **kwargs):
+                raise RuntimeError("stop")
+
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?titleId=amzn1.dv.gti.test"
+                "&desiredResources=PlayReadyLicense"
+            ),
+            "headers": {
+                "cookie": "session=abc",
+                "origin": "https://www.primevideo.com",
+                "user-agent": "UA",
+            },
+        }
+
+        def fake_customer_id(license_auth, headers):
+            seen.update(headers)
+            return "customer"
+
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch(
+            "pyplayready.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pyplayready.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pyplayready.system.pssh.PSSH", FakePSSH
+        ), mock.patch.object(
+            app_module,
+            "_playready_license_urls",
+            return_value=[
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?desiredResources=PlayReadyLicense"
+            ],
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", side_effect=fake_customer_id
+        ):
+            with self.assertRaises(RuntimeError):
+                app_module.acquire_playready_keys(
+                    [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}, auth
+                )
+        self.assertEqual(seen.get("cookie"), "session=abc")
+        self.assertEqual(seen.get("origin"), "https://www.primevideo.com")
+
     def test_acquire_playready_keys_retries_without_revocation_lists_on_bad_request(self):
         calls = []
 
