@@ -110,9 +110,11 @@ function licenseRank(url) {
   try {
     const parsed = new URL(url);
     const desired = (parsed.searchParams.get("desiredResources") || "").toLowerCase();
-    if (/license|widevine|playready/.test(desired)) return 2;
-    if (/license|widevine|rightsmanager/i.test(parsed.pathname)) return 2;
-    if (/getplaybackresources/i.test(parsed.pathname)) return 1;
+    const path = parsed.pathname;
+    if (desired.includes("widevine") || /widevine/i.test(path)) return 3;
+    if (/license|playready/.test(desired)) return 2;
+    if (/license|playready|rightsmanager/i.test(path)) return 2;
+    if (/getplaybackresources/i.test(path)) return 1;
     return 0;
   } catch (error) {
     return 0;

@@ -1172,8 +1172,10 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch.object(
             app_module, "_playready_license_headers", return_value={}
         ), mock.patch.object(
+            app_module, "_amazon_customer_id", return_value="customer"
+        ), mock.patch.object(
             app_module, "_post_widevine_license", return_value=b"license"
-        ), mock.patch(
+        ) as post_mock, mock.patch(
             "pywidevine.device.Device.load", return_value=object()
         ), mock.patch(
             "pywidevine.cdm.Cdm.from_device", return_value=FakeCDM()
@@ -1184,6 +1186,11 @@ class PlayReadyResolverTests(unittest.TestCase):
                 [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
             )
         self.assertEqual(resolved[self.KID_ONE], key_bytes.hex())
+        post_url = post_mock.call_args.args[0]
+        post_query = dict(
+            app_module.parse_qsl(app_module.urlsplit(post_url).query)
+        )
+        self.assertEqual(post_query["customerID"], "customer")
 
     def test_amazon_license_headers_use_form_json(self):
         url = (

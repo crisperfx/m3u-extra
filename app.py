@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.7-dev"
-APP_DISPLAY_VERSION = "2.0.7-dev"
+APP_VERSION = "2.0.8-dev"
+APP_DISPLAY_VERSION = "2.0.8-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3012,6 +3012,9 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     if not url:
         raise RuntimeError("geen Widevine-licentie-URL")
     headers = _playready_license_headers(manifest_headers, license_auth, url)
+    customer_id = _amazon_customer_id(license_auth, headers)
+    if customer_id:
+        url = _with_query_value(url, "customerID", customer_id)
     requested = {}
     for track in tracks:
         requested.setdefault(track["kid"], track)
@@ -3352,6 +3355,10 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 notes.append(f"Widevine: manifest niet leesbaar ({exc}).")
                 return command, added, notes
             wv_missing = [track for track in wv_tracks if track["kid"] not in existing]
+            widevine_parts = urlsplit(widevine_url)
+            widevine_query = dict(
+                parse_qsl(widevine_parts.query, keep_blank_values=True)
+            )
             notes.append(
                 "Widevine-diagnostiek: tracks="
                 + str(len(wv_tracks))
@@ -3359,7 +3366,10 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 + (",".join(sorted({track["kid"] for track in wv_tracks})) or "-")
                 + "; missing="
                 + str(len(wv_missing))
-                + "; device=True; license-url=True"
+                + "; device=True; license-url=True; path="
+                + (widevine_parts.path or "-")
+                + "; desired="
+                + str(widevine_query.get("desiredResources") or "-")
             )
             if not wv_missing:
                 return command, added, notes
