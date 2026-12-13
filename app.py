@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.14-dev"
-APP_DISPLAY_VERSION = "2.0.14-dev"
+APP_VERSION = "2.0.15-dev"
+APP_DISPLAY_VERSION = "2.0.15-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -65,6 +65,10 @@ PLAYREADY_DEVICE = os.environ.get(
 ).strip()
 WIDEVINE_DEVICE = os.environ.get(
     "WIDEVINE_DEVICE", str(SETTINGS_DIR / "device.wvd")
+).strip()
+WIDEVINE_SERVICE_CERTIFICATE = os.environ.get(
+    "WIDEVINE_SERVICE_CERTIFICATE",
+    str(SETTINGS_DIR / "widevine-service-cert.b64"),
 ).strip()
 PLAYREADY_LICENSE_URL = os.environ.get("PLAYREADY_LICENSE_URL", "").strip()
 PLAYREADY_LICENSE_HEADERS = os.environ.get("PLAYREADY_LICENSE_HEADERS", "").strip()
@@ -1858,6 +1862,23 @@ def widevine_device_path():
     return path
 
 
+def widevine_service_certificate():
+    value = WIDEVINE_SERVICE_CERTIFICATE
+    if not value:
+        return None
+    try:
+        if os.path.exists(value):
+            text = Path(value).read_text(encoding="utf-8")
+        elif len(value) > 100 and re.fullmatch(r"[A-Za-z0-9+/=\s]+", value):
+            text = value
+        else:
+            return None
+    except OSError:
+        return None
+    text = re.sub(r"\s+", "", text)
+    return text or None
+
+
 def _kid_variants(value):
     variants = set()
     try:
@@ -3127,9 +3148,11 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
         service_url = _with_query_value(service_url, "customerID", customer_id)
         if not use_json:
             url = service_url
-    service_certificate = _amazon_widevine_service_certificate(
-        service_url, headers
-    )
+    service_certificate = widevine_service_certificate()
+    if not service_certificate:
+        service_certificate = _amazon_widevine_service_certificate(
+            service_url, headers
+        )
     requested = {}
     for track in tracks:
         requested.setdefault(track["kid"], track)

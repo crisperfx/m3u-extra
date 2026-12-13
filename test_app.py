@@ -1195,6 +1195,19 @@ class PlayReadyResolverTests(unittest.TestCase):
             )
         self.assertEqual(certificate, b"cert")
 
+    def test_widevine_service_certificate_reads_file(self):
+        directory = tempfile.mkdtemp(prefix="m3u-extra-cert-")
+        path = Path(directory) / "cert.b64"
+        path.write_text("  AAAA\n BBBB  ", encoding="utf-8")
+        try:
+            with mock.patch.object(
+                app_module, "WIDEVINE_SERVICE_CERTIFICATE", str(path)
+            ):
+                certificate = app_module.widevine_service_certificate()
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+        self.assertEqual(certificate, "AAAABBBB")
+
     def test_acquire_widevine_keys_returns_matching_key(self):
         key_bytes = bytes.fromhex("11" * 16)
         kid = self.KID_ONE
