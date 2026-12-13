@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.15-dev"
-APP_DISPLAY_VERSION = "2.0.15-dev"
+APP_VERSION = "2.0.16-dev"
+APP_DISPLAY_VERSION = "2.0.16-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2401,6 +2401,41 @@ def _amazon_widevine_license_url(license_auth):
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
+def _amazon_widevine_webplayer_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    if not title_id:
+        return ""
+    params = {
+        "deviceID": query.get("deviceID", ""),
+        "deviceTypeID": query.get("deviceTypeID", ""),
+        "gascEnabled": query.get("gascEnabled", "true"),
+        "marketplaceID": query.get("marketplaceID", ""),
+        "uxLocale": "en_US",
+        "firmware": query.get("firmware", "1"),
+        "titleId": title_id,
+        "nerid": query.get("nerid") or uuid.uuid4().hex[:24],
+    }
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/playback/drm-vod/GetWidevineLicense",
+            urlencode(params),
+            "",
+        )
+    )
+
+
 def _is_amazon_manifest(tokens):
     sources = list(manifest_urls(tokens))
     outer = find_manifest_input(tokens)
@@ -3071,8 +3106,8 @@ def _post_amazon_widevine_json(
     }
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     request_headers = dict(headers or {})
-    _set_header(request_headers, "Content-Type", "text/plain")
-    _set_header(request_headers, "Accept", "*/*")
+    _set_header(request_headers, "Content-Type", "application/json")
+    _set_header(request_headers, "Accept", "application/json")
     text = _post_amazon_license_request(url, body, request_headers)
     if text is None:
         raise RuntimeError("Amazon Widevine-licentie kon niet verzonden worden")
@@ -3125,7 +3160,7 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     from pywidevine.pssh import PSSH
 
     form_url = _amazon_widevine_license_url(license_auth)
-    original_url = str((license_auth or {}).get("url") or "").strip()
+    webplayer_url = _amazon_widevine_webplayer_url(license_auth)
     playback_envelope = str(
         (license_auth or {}).get("playbackEnvelope") or ""
     ).strip()
@@ -3134,11 +3169,9 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     ).strip()
     include_hdcp = bool((license_auth or {}).get("includeHdcpTestKey", True))
     use_json = bool(
-        playback_envelope
-        and session_handoff_token
-        and _is_amazon_license_url(original_url)
+        playback_envelope and session_handoff_token and webplayer_url
     )
-    url = original_url if use_json else form_url
+    url = webplayer_url if use_json else form_url
     if not url:
         raise RuntimeError("geen Widevine-licentie-URL")
     headers = _playready_license_headers(manifest_headers, license_auth, url)
