@@ -946,6 +946,25 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["customerID"], "customer")
         self.assertEqual(query["deviceID"], "device")
         self.assertEqual(query["token"], "secret")
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
+        self.assertEqual(query["asin"], "B0TEST")
+
+    def test_amazon_playready_license_url_adds_asin_from_title_id(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+                "&deviceID=device&deviceTypeID=type"
+                "&operatingSystemName=Linux&operatingSystemVersion=unknown"
+            )
+        }
+        url = app_module._amazon_playready_license_url(auth)
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        self.assertEqual(query["asin"], "amzn1.dv.gti.test")
+        self.assertEqual(query["titleId"], "amzn1.dv.gti.test")
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
 
     def test_amazon_license_headers_use_form_json(self):
         url = (
@@ -1051,9 +1070,14 @@ class PlayReadyResolverTests(unittest.TestCase):
         requested_url = get_mock.call_args.args[0]
         query = dict(app_module.parse_qsl(app_module.urlsplit(requested_url).query))
         self.assertEqual(query["asin"], "amzn1.dv.gti.test")
-        self.assertEqual(query["desiredResources"], "PlaybackUrls,CatalogMetadata")
+        desired = query["desiredResources"].split(",")
+        self.assertIn("PlaybackUrls", desired)
+        self.assertIn("AudioVideoUrls", desired)
+        self.assertIn("CatalogMetadata", desired)
         self.assertEqual(query["deviceID"], "device")
         self.assertEqual(query["marketplaceID"], "market")
+        self.assertEqual(query["supportedDRMKeyScheme"], "DUAL_KEY")
+        self.assertEqual(query["uxLocale"], "en_US")
 
     def test_post_amazon_license_falls_back_to_urllib(self):
         url = (

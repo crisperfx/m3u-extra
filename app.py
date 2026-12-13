@@ -2139,6 +2139,9 @@ def _amazon_playready_license_url(license_auth):
     elif "getplaybackresources" not in path.lower():
         path = "/cdp/catalog/GetPlaybackResources"
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    if title_id:
+        query.setdefault("asin", title_id)
     query["desiredResources"] = "PlayReadyLicense"
     query.setdefault("consumptionType", "Streaming")
     query.setdefault("resourceUsage", "ImmediateConsumption")
@@ -2147,8 +2150,8 @@ def _amazon_playready_license_url(license_auth):
     query.setdefault("deviceStreamingTechnologyOverride", "DASH")
     query.setdefault("deviceVideoQualityOverride", "SD")
     query.setdefault("deviceHdrFormatsOverride", "None")
-    query.setdefault("operatingSystemName", "Linux")
-    query.setdefault("operatingSystemVersion", "unknown")
+    query["operatingSystemName"] = "Windows"
+    query["operatingSystemVersion"] = "10.0"
     query.setdefault("firmware", "1")
     query.setdefault("gascEnabled", "true")
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
@@ -2349,7 +2352,21 @@ def _amazon_customer_id(license_auth, headers):
     params = {
         "asin": title_id,
         "consumptionType": query.get("consumptionType", "Streaming"),
-        "desiredResources": "PlaybackUrls,CatalogMetadata",
+        "desiredResources": ",".join(
+            [
+                "PlaybackUrls",
+                "AudioVideoUrls",
+                "CatalogMetadata",
+                "ForcedNarratives",
+                "SubtitlePresets",
+                "SubtitleUrls",
+                "TransitionTimecodes",
+                "TrickplayUrls",
+                "CuepointPlaylist",
+                "XRayMetadata",
+                "PlaybackSettings",
+            ]
+        ),
         "deviceID": query.get("deviceID", ""),
         "deviceTypeID": query.get("deviceTypeID", ""),
         "firmware": query.get("firmware", "1"),
@@ -2368,9 +2385,19 @@ def _amazon_customer_id(license_auth, headers):
         "deviceBitrateAdaptationsOverride": "CBR",
         "deviceVideoQualityOverride": query.get("deviceVideoQualityOverride", "SD"),
         "deviceHdrFormatsOverride": "None",
+        "supportedDRMKeyScheme": "DUAL_KEY",
+        "liveManifestType": "live,accumulating",
+        "titleDecorationScheme": "primary-content",
+        "subtitleFormat": "TTMLv2",
+        "languageFeature": "MLFv2",
+        "uxLocale": query.get("uxLocale") or "en_US",
+        "xrayDeviceClass": "normal",
+        "xrayPlaybackMode": "playback",
+        "xrayToken": "XRAY_WEB_2020_V1",
+        "playbackSettingsFormatVersion": "1.0.0",
+        "playerAttributes": json.dumps({"frameRate": "HFR"}),
+        "audioTrackId": "all",
     }
-    if query.get("uxLocale"):
-        params["uxLocale"] = query["uxLocale"]
     path = parts.path
     if "getplaybackresources" not in path.lower():
         path = "/cdp/catalog/GetPlaybackResources"
@@ -2379,7 +2406,23 @@ def _amazon_customer_id(license_auth, headers):
         headers,
     )
     if not isinstance(payload, dict):
+        app.logger.warning("Amazon customerID-lookup gaf geen JSON-respons")
         return ""
+    errors = payload.get("errorsByResource") or {}
+    if isinstance(errors, dict) and errors:
+        codes = []
+        for resource, error in errors.items():
+            if isinstance(error, dict):
+                code = (
+                    error.get("errorCode")
+                    or error.get("type")
+                    or error.get("code")
+                    or "?"
+                )
+            else:
+                code = error
+            codes.append(f"{resource}={code}")
+        app.logger.warning("Amazon customerID-lookup errors: %s", ", ".join(codes))
     rendition = payload.get("returnedTitleRendition") or {}
     entitlement = rendition.get("selectedEntitlement") or {}
     if not isinstance(entitlement, dict):
