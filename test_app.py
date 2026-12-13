@@ -966,8 +966,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["token"], "secret")
         self.assertNotIn("titleId", query)
         self.assertNotIn("nerid", query)
-        self.assertEqual(query["operatingSystemName"], "Linux")
-        self.assertEqual(query["operatingSystemVersion"], "unknown")
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
         self.assertEqual(query["asin"], "B0TEST")
 
     def test_amazon_playready_license_url_uses_windows_for_hd(self):
@@ -995,8 +995,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
         self.assertEqual(query["asin"], "amzn1.dv.gti.test")
         self.assertNotIn("titleId", query)
-        self.assertEqual(query["operatingSystemName"], "Linux")
-        self.assertEqual(query["operatingSystemVersion"], "unknown")
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
 
     def test_amazon_license_headers_use_form_json(self):
         url = (
@@ -1086,7 +1086,7 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "https://atv-ps-eu.primevideo.com/cdp/catalog/"
                 "GetPlaybackResources?titleId=amzn1.dv.gti.test"
                 "&deviceID=device&deviceTypeID=type&marketplaceID=market"
-                "&desiredResources=PlayReadyLicense"
+                "&uxLocale=nl_NL&desiredResources=PlayReadyLicense"
             )
         }
         payload = {

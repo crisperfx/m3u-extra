@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3-dev"
-APP_DISPLAY_VERSION = "2.0.3-dev"
+APP_VERSION = "2.0.4-dev"
+APP_DISPLAY_VERSION = "2.0.4-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2186,8 +2186,6 @@ def _amazon_playready_license_url(license_auth):
         query["asin"] = title_id
     query.pop("titleId", None)
     query.pop("nerid", None)
-    quality = query.get("deviceVideoQualityOverride", "SD")
-    operating_system, operating_system_version = _amazon_playback_os(quality)
     query["desiredResources"] = "PlayReadyLicense"
     query.setdefault("consumptionType", "Streaming")
     query.setdefault("resourceUsage", "ImmediateConsumption")
@@ -2196,8 +2194,8 @@ def _amazon_playready_license_url(license_auth):
     query.setdefault("deviceStreamingTechnologyOverride", "DASH")
     query.setdefault("deviceVideoQualityOverride", "SD")
     query.setdefault("deviceHdrFormatsOverride", "None")
-    query["operatingSystemName"] = operating_system
-    query["operatingSystemVersion"] = operating_system_version
+    query["operatingSystemName"] = "Windows"
+    query["operatingSystemVersion"] = "10.0"
     query.setdefault("firmware", "1")
     query.setdefault("gascEnabled", "true")
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
@@ -2451,7 +2449,7 @@ def _amazon_customer_id(license_auth, headers):
         "titleDecorationScheme": "primary-content",
         "subtitleFormat": "TTMLv2",
         "languageFeature": "MLFv2",
-        "uxLocale": query.get("uxLocale") or "en_US",
+        "uxLocale": "en_US",
         "xrayDeviceClass": "normal",
         "xrayPlaybackMode": "playback",
         "xrayToken": "XRAY_WEB_2020_V1",
@@ -2488,6 +2486,14 @@ def _amazon_customer_id(license_auth, headers):
     entitlement = rendition.get("selectedEntitlement") or {}
     if not isinstance(entitlement, dict):
         return ""
+    rights_exception = entitlement.get("rightsException")
+    if rights_exception:
+        code = (
+            rights_exception.get("errorCode")
+            if isinstance(rights_exception, dict)
+            else rights_exception
+        )
+        app.logger.warning("Amazon customerID-lookup rightsException: %s", code)
     for name in ("grantedByCustomerId", "customerID", "customerId"):
         if entitlement.get(name):
             return str(entitlement[name])
