@@ -1173,6 +1173,7 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(body["playbackEnvelope"], "envelope")
         self.assertEqual(body["sessionHandoffToken"], "handoff")
         self.assertTrue(body["includeHdcpTestKey"])
+        self.assertEqual(body["deviceCapabilityFamily"], "WebPlayer")
         self.assertEqual(
             body["licenseChallenge"],
             base64.b64encode(b"challenge").decode(),

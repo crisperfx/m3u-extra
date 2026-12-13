@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.12-dev"
-APP_DISPLAY_VERSION = "2.0.12-dev"
+APP_VERSION = "2.0.13-dev"
+APP_DISPLAY_VERSION = "2.0.13-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3042,6 +3042,7 @@ def _post_amazon_widevine_json(
         "playbackEnvelope": playback_envelope,
         "sessionHandoffToken": session_handoff_token,
         "licenseChallenge": base64.b64encode(value).decode("ascii"),
+        "deviceCapabilityFamily": "WebPlayer",
     }
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     request_headers = dict(headers or {})
@@ -3116,12 +3117,11 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     if not url:
         raise RuntimeError("geen Widevine-licentie-URL")
     headers = _playready_license_headers(manifest_headers, license_auth, url)
-    service_certificate = None
     if not use_json:
         customer_id = _amazon_customer_id(license_auth, headers)
         if customer_id:
             url = _with_query_value(url, "customerID", customer_id)
-        service_certificate = _amazon_widevine_service_certificate(url, headers)
+    service_certificate = _amazon_widevine_service_certificate(url, headers)
     requested = {}
     for track in tracks:
         requested.setdefault(track["kid"], track)
