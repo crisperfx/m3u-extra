@@ -5,6 +5,7 @@ import queue
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -2096,6 +2097,80 @@ def discover_playready_tracks(tokens):
     return tracks, headers
 
 
+def _is_amazon_license_url(url):
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    if host == "primevideo.com" or host.endswith(".primevideo.com"):
+        return True
+    return bool(re.search(r"(?:^|\.)amazon\.[a-z.]+$", host))
+
+
+def _wrm_pssh_from_kid(kid):
+    kid = normalize_kid(kid)
+    if not re.fullmatch(r"[0-9a-f]{32}", kid):
+        return None
+    value = base64.b64encode(uuid.UUID(kid).bytes_le).decode("ascii")
+    xml = (
+        '<WRMHEADER version="4.1.0.0"><DATA><PROTECTINFO>'
+        f'<KID VALUE="{value}" ALGID="AESCTR"/>'
+        "</PROTECTINFO></DATA></WRMHEADER>"
+    )
+    raw = xml.encode("utf-16-le")
+    record = struct.pack("<HH", 1, len(raw)) + raw
+    obj = struct.pack("<I", 4 + 2 + len(record)) + struct.pack("<H", 1) + record
+    return base64.b64encode(obj).decode("ascii")
+
+
+def _amazon_playready_license_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path = parts.path or ""
+    if "getwidevinelicense" in path.lower():
+        path = "/cdp/catalog/GetPlaybackResources"
+    elif "getplaybackresources" not in path.lower():
+        path = "/cdp/catalog/GetPlaybackResources"
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query["desiredResources"] = "PlayReadyLicense"
+    query.setdefault("consumptionType", "Streaming")
+    query.setdefault("resourceUsage", "ImmediateConsumption")
+    query.setdefault("videoMaterialType", "Feature")
+    query.setdefault("deviceDrmOverride", "CENC")
+    query.setdefault("deviceStreamingTechnologyOverride", "DASH")
+    query.setdefault("deviceHdrFormatsOverride", "None")
+    query.setdefault("operatingSystemName", "Linux")
+    query.setdefault("operatingSystemVersion", "unknown")
+    query.setdefault("firmware", "1")
+    query.setdefault("gascEnabled", "true")
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
+
+
+def discover_amazon_playready_tracks(tokens, license_auth=None):
+    license_url = _amazon_playready_license_url(license_auth)
+    if not license_url and not _is_amazon_license_url(PLAYREADY_LICENSE_URL):
+        return []
+    tracks = []
+    seen = set()
+    for kids in manifest_kid_map(tokens).values():
+        for kid in sorted(kids):
+            if kid in seen:
+                continue
+            pssh = _wrm_pssh_from_kid(kid)
+            if not pssh:
+                continue
+            seen.add(kid)
+            tracks.append({"kid": kid, "pssh": pssh})
+    return tracks
+
+
 def _wrm_la_url(header):
     try:
         text = header.dumps() if hasattr(header, "dumps") else str(header)
@@ -2172,6 +2247,10 @@ def _playready_license_urls(header, license_auth):
     if PLAYREADY_LICENSE_URL:
         add(PLAYREADY_LICENSE_URL)
         return urls
+    amazon_url = _amazon_playready_license_url(license_auth)
+    if amazon_url:
+        add(amazon_url)
+        return urls
     add(_wrm_la_url(header))
     candidate = str((license_auth or {}).get("url") or "").strip()
     if candidate:
@@ -2228,15 +2307,16 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
     headers = {}
     lower = str(url or "").lower()
     is_disney = "disney" in lower
+    is_amazon = _is_amazon_license_url(url)
     skip = set(PLAYREADY_LICENSE_SKIP_HEADERS)
-    if is_disney:
+    if is_disney or is_amazon:
         skip.update({"content-type", "accept", "soapaction"})
     for name, value in (manifest_headers or {}).items():
         if name and value is not None:
             _set_header(headers, str(name), str(value))
     if not any(name.lower() == "user-agent" for name in headers):
         headers["User-Agent"] = "Mozilla/5.0"
-    if not is_disney:
+    if not is_disney and not is_amazon:
         _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
         if not any(name.lower() == "soapaction" for name in headers):
             _set_header(
@@ -2265,6 +2345,9 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
             "Accept",
             "application/xml, application/vnd.media-service+json; version=2",
         )
+    elif is_amazon:
+        _set_header(headers, "Content-Type", "application/x-www-form-urlencoded")
+        _set_header(headers, "Accept", "application/json")
     else:
         _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
         _set_header(
@@ -2276,11 +2359,21 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
 
 
 def _post_playready_license(url, challenge, headers):
-    data = challenge.encode("utf-8") if isinstance(challenge, str) else challenge
+    is_amazon = _is_amazon_license_url(url)
+    if is_amazon:
+        value = challenge if isinstance(challenge, bytes) else challenge.encode("utf-8")
+        data = urlencode(
+            {
+                "playReadyChallenge": base64.b64encode(value).decode("ascii"),
+                "includeHdcpTestKeyInLicense": "true",
+            }
+        ).encode("utf-8")
+    else:
+        data = challenge.encode("utf-8") if isinstance(challenge, str) else challenge
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8", "replace")
+            text = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -2288,6 +2381,26 @@ def _post_playready_license(url, challenge, headers):
         except Exception:
             detail = ""
         raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
+    if not is_amazon:
+        return text
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon PlayReady-licentie gaf geen JSON-respons")
+    license_data = payload.get("playReadyLicense") or {}
+    encoded = license_data.get("encodedLicenseResponse")
+    if encoded:
+        return encoded
+    error = (
+        (payload.get("errorsByResource") or {}).get("playReadyLicense")
+        or payload.get("error")
+        or {}
+    )
+    if isinstance(error, dict):
+        detail = error.get("message") or error.get("errorCode") or error.get("type")
+    else:
+        detail = str(error)
+    raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail or 'onbekende fout'}")
 
 
 class PlayReadyResolution(dict):
@@ -2563,6 +2676,8 @@ def augment_command_with_playready_keys(command, license_auth=None):
     existing = decryption_key_kids(args)
     try:
         tracks, manifest_headers = discover_playready_tracks(args)
+        if not tracks:
+            tracks = discover_amazon_playready_tracks(args, license_auth)
     except Exception as exc:
         notes.append(f"PlayReady: manifest niet leesbaar ({exc}).")
         notes.append(

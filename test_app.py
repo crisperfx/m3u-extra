@@ -923,6 +923,106 @@ class PlayReadyResolverTests(unittest.TestCase):
             base,
         )
 
+    def test_wrm_pssh_from_kid_roundtrips(self):
+        from pyplayready.system.pssh import PSSH
+
+        pssh = app_module._wrm_pssh_from_kid(self.KID_ONE)
+        parsed = PSSH(pssh)
+        self.assertEqual(parsed.wrm_headers[0].key_ids[0].value.hex, self.KID_ONE)
+
+    def test_amazon_playready_license_url_rewrites_widevine_endpoint(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST&customerID=customer"
+                "&deviceID=device&deviceTypeID=type&token=secret"
+            )
+        }
+        url = app_module._amazon_playready_license_url(auth)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
+        self.assertEqual(query["desiredResources"], "PlayReadyLicense")
+        self.assertEqual(query["customerID"], "customer")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertEqual(query["token"], "secret")
+
+    def test_amazon_license_headers_use_form_json(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        headers = app_module._playready_license_headers(
+            {"User-Agent": "UA"},
+            {
+                "url": url,
+                "headers": {
+                    "authorization": "Bearer test",
+                    "cookie": "a=b",
+                },
+            },
+            url,
+        )
+        self.assertEqual(
+            headers["Content-Type"], "application/x-www-form-urlencoded"
+        )
+        self.assertEqual(headers["Accept"], "application/json")
+        self.assertNotIn("SOAPAction", headers)
+        self.assertEqual(headers["authorization"], "Bearer test")
+        self.assertEqual(headers["cookie"], "a=b")
+
+    def test_post_amazon_license_encodes_challenge_and_extracts_license(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response = mock.Mock()
+        response.read.return_value = json.dumps(
+            {"playReadyLicense": {"encodedLicenseResponse": "license"}}
+        ).encode("utf-8")
+        context = mock.MagicMock()
+        context.__enter__.return_value = response
+        with mock.patch(
+            "app.urllib.request.urlopen", return_value=context
+        ) as open_mock:
+            result = app_module._post_playready_license(
+                url, "<soap/>", {"Accept": "application/json"}
+            )
+        self.assertEqual(result, "license")
+        request = open_mock.call_args.args[0]
+        body = request.data.decode("utf-8")
+        self.assertIn(
+            "playReadyChallenge=PHNvYXAvPg%3D%3D", body
+        )
+        self.assertIn("includeHdcpTestKeyInLicense=true", body)
+
+    def test_discover_amazon_playready_tracks_uses_manifest_kids(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST"
+            )
+        }
+        with mock.patch.object(
+            app_module,
+            "manifest_kid_map",
+            return_value={"v": {self.KID_ONE}, "a": {self.KID_ONE}},
+        ):
+            tracks = app_module.discover_amazon_playready_tracks(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"], auth
+            )
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["kid"], self.KID_ONE)
+        self.assertTrue(tracks[0]["pssh"])
+
+    def test_discover_amazon_playready_tracks_ignores_non_amazon(self):
+        with mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+            tracks = app_module.discover_amazon_playready_tracks(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+                {"url": "https://example.com/license"},
+            )
+        self.assertEqual(tracks, [])
+
     def test_kid_check_reports_key_status_without_printing_secret(self):
         kid_one = "e315a0db6aae3454b95b8de43f650393"
         kid_two = "d2de49accc243ea79af5ba0213cf7608"
