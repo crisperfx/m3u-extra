@@ -959,11 +959,16 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "url": " u ",
                 "headers": {"dt-custom-data": "abc", "x": None},
                 "customerID": " customer ",
+                "playbackUrl": " https://example.com/GetPlaybackResources?x=1 ",
             }
         )
         self.assertEqual(result["url"], "u")
         self.assertEqual(result["headers"], {"dt-custom-data": "abc"})
         self.assertEqual(result["customerID"], "customer")
+        self.assertEqual(
+            result["playbackUrl"],
+            "https://example.com/GetPlaybackResources?x=1",
+        )
 
     def test_license_headers_add_soapaction_and_override_case_insensitive(self):
         headers = app_module._playready_license_headers(
@@ -1061,6 +1066,124 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertNotIn("titleId", query)
         self.assertEqual(query["operatingSystemName"], "Windows")
         self.assertEqual(query["operatingSystemVersion"], "10.0")
+
+    def test_parse_widevine_tracks_inherits_adaptation_set_pssh(self):
+        pssh_data = base64.b64encode(
+            b"\x12\x10" + uuid.UUID(self.KID_ONE).bytes
+        ).decode()
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed'>"
+            f"<cenc:pssh>{pssh_data}</cenc:pssh>"
+            "</ContentProtection>"
+            "<Representation id='1'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        tracks = app_module.parse_widevine_tracks(manifest)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["kid"], self.KID_ONE)
+        self.assertEqual(base64.b64decode(tracks[0]["pssh"])[4:8], b"pssh")
+
+    def test_widevine_pssh_from_kid_builds_full_box(self):
+        pssh = app_module._widevine_pssh_from_kid(self.KID_ONE)
+        raw = base64.b64decode(pssh)
+        self.assertEqual(raw[4:8], b"pssh")
+        self.assertEqual(
+            raw[12:28], uuid.UUID(app_module.WIDEVINE_SYSTEM_ID).bytes
+        )
+        self.assertEqual(app_module._widevine_kid_from_pssh(pssh), self.KID_ONE)
+
+    def test_amazon_widevine_license_url_rewrites_playback_resource(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?asin=B0TEST&customerID=customer"
+                "&desiredResources=PlayReadyLicense&nerid=nonce"
+            )
+        }
+        url = app_module._amazon_widevine_license_url(auth)
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        self.assertEqual(query["desiredResources"], "Widevine2License")
+        self.assertEqual(query["customerID"], "customer")
+        self.assertEqual(query["asin"], "B0TEST")
+        self.assertEqual(query["nerid"], "nonce")
+
+    def test_post_widevine_license_decodes_encoded_response(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=Widevine2License"
+        )
+        response_text = json.dumps(
+            {
+                "widevineLicense": {
+                    "encodedLicenseResponse": base64.b64encode(b"license").decode()
+                }
+            }
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_widevine_license(
+                url, b"challenge", {"Accept": "application/json"}
+            )
+        self.assertEqual(result, b"license")
+        body = post_mock.call_args.args[1].decode("utf-8")
+        self.assertIn("widevine2Challenge=Y2hhbGxlbmdl", body)
+        self.assertIn("includeHdcpTestKeyInLicense=false", body)
+
+    def test_acquire_widevine_keys_returns_matching_key(self):
+        key_bytes = bytes.fromhex("11" * 16)
+        kid = self.KID_ONE
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.value = value
+
+        class FakeKey:
+            key = key_bytes
+            key_id = uuid.UUID(kid)
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(self, session_id, pssh):
+                return b"challenge"
+
+            def parse_license(self, session_id, license_message):
+                return None
+
+            def get_keys(self, session_id):
+                return [FakeKey()]
+
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="dev.wvd"
+        ), mock.patch.object(
+            app_module,
+            "_amazon_widevine_license_url",
+            return_value="https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=Widevine2License",
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_post_widevine_license", return_value=b"license"
+        ), mock.patch(
+            "pywidevine.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pywidevine.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pywidevine.pssh.PSSH", FakePSSH
+        ):
+            resolved = app_module.acquire_widevine_keys(
+                [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
+            )
+        self.assertEqual(resolved[self.KID_ONE], key_bytes.hex())
 
     def test_amazon_license_headers_use_form_json(self):
         url = (
@@ -1188,6 +1311,27 @@ class PlayReadyResolverTests(unittest.TestCase):
             customer_id = app_module._amazon_customer_id(auth, {})
         self.assertEqual(customer_id, "captured-customer")
         get_mock.assert_not_called()
+
+    def test_amazon_customer_id_uses_captured_playback_url(self):
+        playback = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?asin=B0TEST&exact=1"
+        )
+        auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources",
+            "playbackUrl": playback,
+        }
+        payload = {
+            "returnedTitleRendition": {
+                "selectedEntitlement": {"grantedByCustomerId": "customer"}
+            }
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ) as get_mock:
+            customer_id = app_module._amazon_customer_id(auth, {"cookie": "a=b"})
+        self.assertEqual(customer_id, "customer")
+        self.assertEqual(get_mock.call_args.args[0], playback)
 
     def test_post_amazon_license_falls_back_to_urllib(self):
         url = (

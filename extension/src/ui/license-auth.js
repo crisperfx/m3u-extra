@@ -41,6 +41,104 @@
     return null;
   }
 
+  function readAmazonCustomerIdInPage() {
+    const direct = window.__crisperfxAmazonCustomerID;
+    if (direct) return direct;
+    const names = ["grantedByCustomerId", "customerID", "customerId"];
+    const seen = new Set();
+    function find(value, depth) {
+      if (!value || depth > 4) return "";
+      if (typeof value === "string") {
+        for (const name of names) {
+          const pattern = new RegExp(
+            '"?' + name + '"?\\s*[:=]\\s*"?([A-Za-z0-9_-]+)'
+          );
+          const match = value.match(pattern);
+          if (match) return match[1];
+        }
+        return "";
+      }
+      if (typeof value !== "object") return "";
+      if (seen.has(value)) return "";
+      seen.add(value);
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          const found = find(item, depth + 1);
+          if (found) return found;
+        }
+        return "";
+      }
+      for (const name of names) {
+        if (typeof value[name] === "string" && value[name]) return value[name];
+      }
+      for (const item of Object.values(value)) {
+        const found = find(item, depth + 1);
+        if (found) return found;
+      }
+      return "";
+    }
+    try {
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        for (let index = 0; index < storage.length; index += 1) {
+          const found = find(storage.getItem(storage.key(index)), 0);
+          if (found) return found;
+        }
+      }
+    } catch (error) {
+      /* ignore storage access errors */
+    }
+    try {
+      for (const key of Object.keys(window)) {
+        if (!/amazon|prime|player|resource|customer|video|drm/i.test(key)) {
+          continue;
+        }
+        try {
+          const found = find(window[key], 0);
+          if (found) return found;
+        } catch (error) {
+          /* ignore inaccessible objects */
+        }
+      }
+    } catch (error) {
+      /* ignore window access errors */
+    }
+    try {
+      const html = document.documentElement.innerHTML;
+      const match =
+        html.match(
+          /"(?:grantedByCustomerId|customerID|customerId)"\s*:\s*"([^"]+)"/i
+        ) ||
+        html.match(/[?&](?:customerID|customerId)=([A-Za-z0-9_-]+)/);
+      if (match) return match[1];
+    } catch (error) {
+      /* ignore document access errors */
+    }
+    return "";
+  }
+
+  async function pageAmazonCustomerId() {
+    const tabId = await activeTabId();
+    if (
+      tabId === null ||
+      !(window.chrome && chrome.scripting && chrome.scripting.executeScript)
+    ) {
+      return "";
+    }
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId, allFrames: true },
+        world: "MAIN",
+        func: readAmazonCustomerIdInPage
+      });
+      for (const item of results || []) {
+        if (item && item.result) return item.result;
+      }
+      return "";
+    } catch (error) {
+      return "";
+    }
+  }
+
   async function latestLicenseAuth() {
     if (!(window.chrome && chrome.storage && chrome.storage.local)) return null;
     let stored;
@@ -54,11 +152,25 @@
     let entry = tabId !== null ? map["tab:" + tabId] : null;
     if (!entry) entry = map.latest;
     if (!entry || !entry.headers || !hasAuth(entry.headers, entry.url)) return null;
-    return {
+    const auth = {
       url: entry.url || "",
       headers: entry.headers,
+      customerID: entry.customerID || "",
+      playbackUrl: entry.playbackUrl || "",
       capturedAt: entry.updatedAt || null
     };
+    if (!auth.customerID && isAmazonLicenseUrl(entry.url)) {
+      try {
+        const storedID = await chrome.storage.local.get("wp2AmazonCustomerID");
+        auth.customerID = (storedID && storedID.wp2AmazonCustomerID) || "";
+      } catch (error) {
+        auth.customerID = "";
+      }
+      if (!auth.customerID) {
+        auth.customerID = await pageAmazonCustomerId();
+      }
+    }
+    return auth;
   }
 
   window.fetch = async function (input, init) {

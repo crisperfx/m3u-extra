@@ -173,23 +173,36 @@ function storeLicenseAuth(entry) {
       const previous = map[key];
       const customerID =
         customerIdOf(entry.url) || (previous && previous.customerID) || "";
+      const playbackUrl = /getplaybackresources/i.test(entry.url)
+        ? entry.url
+        : (previous && previous.playbackUrl) || "";
       const mergedHeaders = {
         ...((previous && previous.headers) || {}),
         ...(entry.headers || {})
       };
       const next = { ...entry, headers: mergedHeaders };
       if (customerID) next.customerID = customerID;
+      if (playbackUrl) next.playbackUrl = playbackUrl;
       if (
         previous &&
         previous.url === next.url &&
         JSON.stringify(previous.headers) === JSON.stringify(next.headers) &&
-        previous.customerID === next.customerID
+        previous.customerID === next.customerID &&
+        previous.playbackUrl === next.playbackUrl
       ) {
         continue;
       }
       if (previous && licenseRank(previous.url) > rank) {
+        let touched = false;
         if (customerID && previous.customerID !== customerID) {
           previous.customerID = customerID;
+          touched = true;
+        }
+        if (playbackUrl && previous.playbackUrl !== playbackUrl) {
+          previous.playbackUrl = playbackUrl;
+          touched = true;
+        }
+        if (touched) {
           map[key] = previous;
           changed = true;
         }
@@ -234,4 +247,13 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBe
     { urls: LICENSE_URL_PATTERNS },
     ["requestHeaders", "extraHeaders"]
   );
+}
+
+if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((message) => {
+    if (!message || message.type !== "amazonCustomerID") return;
+    const customerID = String(message.customerID || "").trim();
+    if (!customerID) return;
+    chrome.storage.local.set({ wp2AmazonCustomerID: customerID });
+  });
 }

@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.6-dev"
-APP_DISPLAY_VERSION = "2.0.6-dev"
+APP_VERSION = "2.0.7-dev"
+APP_DISPLAY_VERSION = "2.0.7-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -63,9 +63,13 @@ LEGACY_SETTINGS_FILE = DOWNLOAD_DIR / ".settings.json"
 PLAYREADY_DEVICE = os.environ.get(
     "PLAYREADY_DEVICE", str(SETTINGS_DIR / "playready.prd")
 ).strip()
+WIDEVINE_DEVICE = os.environ.get(
+    "WIDEVINE_DEVICE", str(SETTINGS_DIR / "device.wvd")
+).strip()
 PLAYREADY_LICENSE_URL = os.environ.get("PLAYREADY_LICENSE_URL", "").strip()
 PLAYREADY_LICENSE_HEADERS = os.environ.get("PLAYREADY_LICENSE_HEADERS", "").strip()
 PLAYREADY_SYSTEM_ID = "9a04f079-9840-4286-ab92-e65be0885f95"
+WIDEVINE_SYSTEM_ID = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 PLAYREADY_KEYFORMAT = "com.microsoft.playready"
 PLAYREADY_KEYFORMAT_UUID = "urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95"
 PLAYREADY_DATA_URI_PATTERN = re.compile(r"^data:[^,]*;base64,(.*)$", re.I | re.S)
@@ -1847,6 +1851,13 @@ def playready_device_path():
     return path
 
 
+def widevine_device_path():
+    path = WIDEVINE_DEVICE
+    if not path or not os.path.exists(path):
+        return None
+    return path
+
+
 def _kid_variants(value):
     variants = set()
     try:
@@ -2095,6 +2106,106 @@ def parse_playready_tracks(text):
     return tracks
 
 
+def _widevine_pssh_box(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        raw = base64.b64decode(text)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    if len(raw) < 8 or raw[4:8] != b"pssh":
+        data = raw
+        raw = (
+            struct.pack(">I", 12 + len(data))
+            + b"pssh"
+            + b"\x00\x00\x00\x00"
+            + uuid.UUID(WIDEVINE_SYSTEM_ID).bytes
+            + struct.pack(">I", len(data))
+            + data
+        )
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _widevine_pssh_from_kid(kid):
+    kid = normalize_kid(kid)
+    if not re.fullmatch(r"[0-9a-f]{32}", kid):
+        return None
+    data = b"\x12\x10" + uuid.UUID(kid).bytes
+    return _widevine_pssh_box(base64.b64encode(data).decode("ascii"))
+
+
+def _widevine_kid_from_pssh(pssh):
+    box = _widevine_pssh_box(pssh)
+    if not box:
+        return None
+    try:
+        raw = base64.b64decode(box)
+    except Exception:
+        return None
+    data = raw[32:]
+    index = data.find(b"\x12\x10")
+    if index < 0 or len(data) < index + 18:
+        return None
+    return data[index + 2 : index + 18].hex()
+
+
+def _widevine_protection_info(container, inherited=None):
+    inherited_kid, inherited_pssh = inherited or (None, None)
+    kid = None
+    pssh = None
+    for protection in container:
+        if local_name(protection.tag) != "ContentProtection":
+            continue
+        scheme = str(protection.get("schemeIdUri") or "").lower()
+        for name, value in protection.attrib.items():
+            if local_name(name).lower() != "default_kid":
+                continue
+            candidate = normalize_kid(value)
+            if re.fullmatch(r"[0-9a-f]{32}", candidate):
+                kid = kid or candidate
+        if WIDEVINE_SYSTEM_ID in scheme or "widevine" in scheme:
+            for child in protection.iter():
+                if local_name(child.tag).lower() != "pssh":
+                    continue
+                value = (child.text or "").strip()
+                if value:
+                    pssh = value
+    return kid or inherited_kid, pssh or inherited_pssh
+
+
+def parse_widevine_tracks(text):
+    tracks = []
+    if not text:
+        return tracks
+    stripped = text.lstrip("\ufeff \t\r\n")
+    if stripped.startswith("#EXTM3U") or "#EXT-X-" in stripped[:4096]:
+        return tracks
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return tracks
+    for adaptation in root.iter():
+        if local_name(adaptation.tag) != "AdaptationSet":
+            continue
+        inherited = _widevine_protection_info(adaptation)
+        for representation in adaptation:
+            if local_name(representation.tag) != "Representation":
+                continue
+            kid, pssh = _widevine_protection_info(representation, inherited)
+            pssh = _widevine_pssh_box(pssh) if pssh else _widevine_pssh_from_kid(kid)
+            if not pssh:
+                continue
+            if not kid:
+                kid = _widevine_kid_from_pssh(pssh)
+            if not kid:
+                continue
+            tracks.append({"kid": kid, "pssh": pssh})
+    return tracks
+
+
 def _playready_manifest_url(url):
     try:
         parts = urlsplit(str(url or ""))
@@ -2108,7 +2219,7 @@ def _playready_manifest_url(url):
     return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
 
 
-def discover_playready_tracks(tokens):
+def _discover_drm_tracks(tokens, parser):
     headers = extract_headers(tokens)
     source_groups = []
 
@@ -2146,15 +2257,23 @@ def discover_playready_tracks(tokens):
             if not text:
                 continue
             before = len(tracks)
-            add_tracks(parse_playready_tracks(text))
+            add_tracks(parser(text))
             sub_urls = _hls_sub_playlist_urls(text, source)
             if sub_urls:
                 for sub_text in _fetch_manifest_texts(sub_urls, headers, fresh=fresh):
                     if sub_text:
-                        add_tracks(parse_playready_tracks(sub_text))
+                        add_tracks(parser(sub_text))
             if len(tracks) > before:
                 break
     return tracks, headers
+
+
+def discover_playready_tracks(tokens):
+    return _discover_drm_tracks(tokens, parse_playready_tracks)
+
+
+def discover_widevine_tracks(tokens):
+    return _discover_drm_tracks(tokens, parse_widevine_tracks)
 
 
 def _is_amazon_license_url(url):
@@ -2229,6 +2348,37 @@ def _amazon_playready_license_url(license_auth):
     query["operatingSystemVersion"] = "10.0"
     query.setdefault("firmware", "1")
     query.setdefault("gascEnabled", "true")
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
+
+
+def _amazon_widevine_license_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path = parts.path or ""
+    lower = path.lower()
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if "getwidevinelicense" not in lower:
+        if "getplaybackresources" in lower:
+            query["desiredResources"] = "Widevine2License"
+        elif "license" not in lower or "playready" in lower:
+            return ""
+    title_id = str(query.get("asin") or query.get("titleId") or "").strip()
+    if title_id:
+        query.setdefault("asin", title_id)
+    customer_id = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    if customer_id:
+        query["customerID"] = customer_id
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
@@ -2443,6 +2593,23 @@ def _amazon_customer_id(license_auth, headers):
     ).strip()
     if captured:
         return captured
+    playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
+    if playback_url and _is_amazon_license_url(playback_url):
+        payload = _amazon_http_get_json(playback_url, headers)
+        if isinstance(payload, dict):
+            rendition = payload.get("returnedTitleRendition") or {}
+            entitlement = rendition.get("selectedEntitlement") or {}
+            if isinstance(entitlement, dict):
+                for name in ("grantedByCustomerId", "customerID", "customerId"):
+                    if entitlement.get(name):
+                        app.logger.warning(
+                            "Amazon customerID gevonden via playbackUrl"
+                        )
+                        return str(entitlement[name])
+        else:
+            app.logger.warning(
+                "Amazon playbackUrl-lookup gaf geen JSON-respons"
+            )
     if not auth_url:
         return ""
     try:
@@ -2769,11 +2936,115 @@ def _post_playready_license(url, challenge, headers):
     raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail}")
 
 
+def _post_widevine_license(url, challenge, headers):
+    if not _is_amazon_license_url(url):
+        return None
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    data = urlencode(
+        {
+            "widevine2Challenge": base64.b64encode(value).decode("ascii"),
+            "includeHdcpTestKeyInLicense": "false",
+        }
+    ).encode("utf-8")
+    text = _post_amazon_license_request(url, data, headers)
+    if text is None:
+        raise RuntimeError("Amazon Widevine-licentie kon niet verzonden worden")
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
+    license_data = (
+        payload.get("widevineLicense") or payload.get("Widevine2License") or {}
+    )
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("encodedLicenseResponse")
+    if not encoded:
+        encoded = payload.get("license")
+    if encoded:
+        try:
+            return base64.b64decode(encoded)
+        except Exception:
+            return str(encoded).encode("utf-8")
+    errors = payload.get("errorsByResource") or {}
+    error = None
+    if isinstance(errors, dict):
+        for name in ("Widevine2License", "widevineLicense"):
+            if errors.get(name):
+                error = errors[name]
+                break
+        if error is None and errors:
+            error = errors
+    if error is None:
+        error = payload.get("error")
+    if isinstance(error, dict):
+        message = error.get("message")
+        code = error.get("errorCode") or error.get("type") or error.get("code")
+        detail = f"{message} [{code}]" if message and code else message or code
+    else:
+        detail = str(error) if error else ""
+    raise RuntimeError(
+        f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
 class PlayReadyResolution(dict):
     def __init__(self, resolved=None, failures=None, kids=None):
         super().__init__(resolved or {})
         self.failures = list(failures or [])
         self.kids = list(kids or [])
+
+
+WidevineResolution = PlayReadyResolution
+
+
+def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
+    device_path = widevine_device_path()
+    if not device_path:
+        raise RuntimeError(
+            f"Widevine-device niet gevonden (WIDEVINE_DEVICE={WIDEVINE_DEVICE!r})"
+        )
+    from pywidevine.cdm import Cdm
+    from pywidevine.device import Device
+    from pywidevine.pssh import PSSH
+
+    url = _amazon_widevine_license_url(license_auth)
+    if not url:
+        raise RuntimeError("geen Widevine-licentie-URL")
+    headers = _playready_license_headers(manifest_headers, license_auth, url)
+    requested = {}
+    for track in tracks:
+        requested.setdefault(track["kid"], track)
+    device = Device.load(device_path)
+    cdm = Cdm.from_device(device)
+    resolved = {}
+    failures = []
+    for kid, track in requested.items():
+        session_id = None
+        try:
+            pssh = PSSH(track["pssh"])
+            session_id = cdm.open()
+            challenge = cdm.get_license_challenge(session_id, pssh)
+            license_bytes = _post_widevine_license(url, challenge, headers)
+            cdm.parse_license(session_id, license_bytes)
+            for key in cdm.get_keys(session_id):
+                key_hex = key.key.hex()
+                for candidate in _kid_variants(key.key_id):
+                    if candidate in requested:
+                        resolved[candidate] = key_hex
+            if kid not in resolved:
+                failures.append(f"{kid}: geen matching key in respons")
+        except Exception as exc:
+            failures.append(f"{kid}: {exc}")
+        finally:
+            if session_id is not None:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+    if failures and not resolved:
+        raise RuntimeError("; ".join(failures[-4:]))
+    return WidevineResolution(resolved, failures=failures, kids=list(requested))
 
 
 def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
@@ -2997,6 +3268,9 @@ def normalize_license_auth(value):
     ).strip()
     if customer_id:
         result["customerID"] = customer_id
+    playback_url = str(value.get("playbackUrl") or "").strip()
+    if playback_url:
+        result["playbackUrl"] = playback_url
     return result
 
 
@@ -3064,6 +3338,58 @@ def augment_command_with_playready_keys(command, license_auth=None):
         return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
+    widevine_url = _amazon_widevine_license_url(license_auth)
+    if widevine_url:
+        if not widevine_device_path():
+            notes.append(
+                "Widevine: device niet gevonden (WIDEVINE_DEVICE="
+                f"{WIDEVINE_DEVICE!r}). Zet een .wvd in /settings."
+            )
+        else:
+            try:
+                wv_tracks, wv_headers = discover_widevine_tracks(args)
+            except Exception as exc:
+                notes.append(f"Widevine: manifest niet leesbaar ({exc}).")
+                return command, added, notes
+            wv_missing = [track for track in wv_tracks if track["kid"] not in existing]
+            notes.append(
+                "Widevine-diagnostiek: tracks="
+                + str(len(wv_tracks))
+                + "; kids="
+                + (",".join(sorted({track["kid"] for track in wv_tracks})) or "-")
+                + "; missing="
+                + str(len(wv_missing))
+                + "; device=True; license-url=True"
+            )
+            if not wv_missing:
+                return command, added, notes
+            try:
+                resolved = acquire_widevine_keys(
+                    wv_missing, wv_headers, license_auth
+                )
+            except Exception as exc:
+                notes.append(f"Widevine: sleutels ophalen mislukt ({exc}).")
+                return command, added, notes
+            for track in wv_missing:
+                kid = track["kid"]
+                key = resolved.get(kid)
+                if not key or kid in existing:
+                    continue
+                added.append(kid)
+                existing.add(kid)
+                command = command.rstrip() + f' --key "{kid}:{key}"'
+            unresolved = [
+                track["kid"] for track in wv_missing if track["kid"] not in existing
+            ]
+            if unresolved:
+                notes.append(
+                    "Widevine: geen sleutels verkregen voor ontbrekende KID(s): "
+                    + ", ".join(unresolved)
+                )
+                details = list(getattr(resolved, "failures", []) or [])
+                if details:
+                    notes.append("Widevine-diagnostiek: " + "; ".join(details[-8:]))
+            return command, added, notes
     try:
         tracks, manifest_headers = discover_playready_tracks(args)
         if not tracks:
