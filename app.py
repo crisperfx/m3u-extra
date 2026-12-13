@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.9-dev"
-APP_DISPLAY_VERSION = "2.0.9-dev"
+APP_VERSION = "2.0.10-dev"
+APP_DISPLAY_VERSION = "2.0.10-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2119,7 +2119,7 @@ def _widevine_pssh_box(value):
     if len(raw) < 8 or raw[4:8] != b"pssh":
         data = raw
         raw = (
-            struct.pack(">I", 12 + len(data))
+            struct.pack(">I", 32 + len(data))
             + b"pssh"
             + b"\x00\x00\x00\x00"
             + uuid.UUID(WIDEVINE_SYSTEM_ID).bytes
