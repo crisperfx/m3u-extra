@@ -1368,6 +1368,24 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(customer_id, "customer")
         self.assertEqual(get_mock.call_args.args[0], playback)
 
+    def test_amazon_customer_id_prefers_playback_url_over_captured(self):
+        auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources",
+            "customerID": "captured-customer",
+            "playbackUrl": "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?exact=1",
+        }
+        payload = {
+            "returnedTitleRendition": {
+                "selectedEntitlement": {"grantedByCustomerId": "playback-customer"}
+            }
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ):
+            customer_id = app_module._amazon_customer_id(auth, {})
+        self.assertEqual(customer_id, "playback-customer")
+
     def test_post_amazon_license_falls_back_to_urllib(self):
         url = (
             "https://atv-ps-eu.primevideo.com/cdp/catalog/"

@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.10-dev"
-APP_DISPLAY_VERSION = "2.0.10-dev"
+APP_VERSION = "2.0.11-dev"
+APP_DISPLAY_VERSION = "2.0.11-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2589,8 +2589,6 @@ def _amazon_customer_id(license_auth, headers):
         or (license_auth or {}).get("customerId")
         or ""
     ).strip()
-    if captured:
-        return captured
     playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
     if playback_url and _is_amazon_license_url(playback_url):
         payload = _amazon_http_get_json(playback_url, headers)
@@ -2608,6 +2606,8 @@ def _amazon_customer_id(license_auth, headers):
             app.logger.warning(
                 "Amazon playbackUrl-lookup gaf geen JSON-respons"
             )
+    if captured:
+        return captured
     if not auth_url:
         return ""
     try:
