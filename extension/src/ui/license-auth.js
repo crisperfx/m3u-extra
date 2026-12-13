@@ -5,9 +5,28 @@
   const originalFetch = window.fetch.bind(window);
   const SUBMIT_PATTERN = /\/api\/extension\/submit$/;
   const AUTH_KEYS = ["dt-custom-data", "x-dt-custom-data", "x-dt-auth-token"];
+  const AMAZON_HOST = /(^|\.)primevideo\.com$|(^|\.)amazon\.[a-z.]+$/i;
 
-  function hasAuth(headers) {
-    return Boolean(headers && headers.authorization) || AUTH_KEYS.some((name) => Boolean(headers && headers[name]));
+  function isAmazonLicenseUrl(url) {
+    try {
+      const parsed = new URL(url);
+      return (
+        AMAZON_HOST.test(parsed.hostname) &&
+        /license|widevine|getplaybackresources|rightsmanager/i.test(parsed.pathname + parsed.search)
+      );
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function hasAuth(headers, url) {
+    if (!headers) return false;
+    if (Boolean(headers.authorization) || AUTH_KEYS.some((name) => Boolean(headers[name]))) {
+      return true;
+    }
+    if (!isAmazonLicenseUrl(url)) return false;
+    if (headers.cookie) return true;
+    return Object.keys(headers).some((name) => name.startsWith("x-amz-"));
   }
 
   async function activeTabId() {
@@ -34,7 +53,7 @@
     const tabId = await activeTabId();
     let entry = tabId !== null ? map["tab:" + tabId] : null;
     if (!entry) entry = map.latest;
-    if (!entry || !entry.headers || !hasAuth(entry.headers)) return null;
+    if (!entry || !entry.headers || !hasAuth(entry.headers, entry.url)) return null;
     return {
       url: entry.url || "",
       headers: entry.headers,

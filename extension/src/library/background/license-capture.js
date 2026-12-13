@@ -1,11 +1,17 @@
 const LICENSE_URL_PATTERNS = [
   "*://*/license*",
+  "*://*/License*",
   "*://*/RightsManager*",
   "*://*/licensing*",
   "*://*/*license*",
+  "*://*/*License*",
   "*://*/*RightsManager*",
   "*://*/*playready*",
-  "*://*/*widevine*"
+  "*://*/*PlayReady*",
+  "*://*/*widevine*",
+  "*://*/*Widevine*",
+  "*://*/*playbackresources*",
+  "*://*/*PlaybackResources*"
 ];
 
 const LICENSE_AUTH_HEADERS = [
@@ -30,14 +36,35 @@ const LICENSE_AUTH_HEADERS = [
 ];
 
 const LICENSE_AUTH_KEYS = ["dt-custom-data", "x-dt-custom-data", "x-dt-auth-token"];
+const AMAZON_HOST_RE = /(^|\.)primevideo\.com$|(^|\.)amazon\.[a-z.]+$/i;
+const CAPTURE_SKIP_HEADERS = new Set([
+  "accept-encoding",
+  "connection",
+  "content-length",
+  "host",
+  "transfer-encoding"
+]);
 const MAX_ENTRIES = 20;
 
-function captureHeaders(requestHeaders) {
+function isAmazonLicenseUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (!AMAZON_HOST_RE.test(parsed.hostname)) return false;
+    return /license|widevine|getplaybackresources|rightsmanager/i.test(
+      parsed.pathname + parsed.search
+    );
+  } catch (error) {
+    return false;
+  }
+}
+
+function captureHeaders(requestHeaders, captureAll) {
   const result = {};
   for (const header of requestHeaders || []) {
     if (!header || !header.name) continue;
     const name = header.name.toLowerCase();
-    if (LICENSE_AUTH_HEADERS.indexOf(name) === -1) continue;
+    if (CAPTURE_SKIP_HEADERS.has(name)) continue;
+    if (!captureAll && LICENSE_AUTH_HEADERS.indexOf(name) === -1) continue;
     if (header.value == null) continue;
     const value = String(header.value);
     if (Object.prototype.hasOwnProperty.call(result, name)) {
@@ -57,8 +84,43 @@ function hostOf(url) {
   }
 }
 
-function hasLicenseAuth(headers) {
-  return Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]));
+function hasLicenseAuth(headers, url) {
+  if (Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]))) {
+    return true;
+  }
+  if (!isAmazonLicenseUrl(url)) return false;
+  if (headers.cookie) return true;
+  return Object.keys(headers).some((name) => name.startsWith("x-amz-"));
+}
+
+function licenseRank(url) {
+  try {
+    const parsed = new URL(url);
+    const desired = (parsed.searchParams.get("desiredResources") || "").toLowerCase();
+    if (/license|widevine|playready/.test(desired)) return 2;
+    if (/license|widevine|rightsmanager/i.test(parsed.pathname)) return 2;
+    if (/getplaybackresources/i.test(parsed.pathname)) return 1;
+    return 0;
+  } catch (error) {
+    return 0;
+  }
+}
+
+function addAmazonCookies(url, headers) {
+  if (!isAmazonLicenseUrl(url) || headers.cookie) return Promise.resolve(headers);
+  if (!(typeof chrome !== "undefined" && chrome.cookies && chrome.cookies.getAll)) {
+    return Promise.resolve(headers);
+  }
+  return chrome.cookies
+    .getAll({ url })
+    .then((cookies) => {
+      if (!cookies || !cookies.length) return headers;
+      headers.cookie = cookies
+        .map((cookie) => cookie.name + "=" + cookie.value)
+        .join("; ");
+      return headers;
+    })
+    .catch(() => headers);
 }
 
 function pruneEntries(map) {
@@ -83,6 +145,7 @@ function storeLicenseAuth(entry) {
     if (entry.tabId >= 0) keys.push("tab:" + entry.tabId);
     keys.push("latest");
     let changed = false;
+    const rank = licenseRank(entry.url);
     for (const key of keys) {
       const previous = map[key];
       if (
@@ -92,6 +155,7 @@ function storeLicenseAuth(entry) {
       ) {
         continue;
       }
+      if (previous && licenseRank(previous.url) > rank) continue;
       map[key] = entry;
       changed = true;
     }
@@ -104,21 +168,29 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBe
   chrome.webRequest.onBeforeSendHeaders.addListener(
     (details) => {
       if (!details || details.tabId === undefined) return;
+      const amazon = isAmazonLicenseUrl(details.url);
       let headers;
       try {
-        headers = captureHeaders(details.requestHeaders);
+        headers = captureHeaders(details.requestHeaders, amazon);
       } catch (error) {
         return;
       }
-      if (!hasLicenseAuth(headers)) return;
-      storeLicenseAuth({
-        url: details.url,
-        host: hostOf(details.url),
-        tabId: details.tabId,
-        method: details.method || "",
-        headers: headers,
-        updatedAt: Date.now()
-      });
+      const store = (finalHeaders) => {
+        if (!hasLicenseAuth(finalHeaders, details.url)) return;
+        storeLicenseAuth({
+          url: details.url,
+          host: hostOf(details.url),
+          tabId: details.tabId,
+          method: details.method || "",
+          headers: finalHeaders,
+          updatedAt: Date.now()
+        });
+      };
+      if (amazon) {
+        addAmazonCookies(details.url, headers).then(store);
+        return;
+      }
+      store(headers);
     },
     { urls: LICENSE_URL_PATTERNS },
     ["requestHeaders", "extraHeaders"]

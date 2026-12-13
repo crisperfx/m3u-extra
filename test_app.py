@@ -976,25 +976,41 @@ class PlayReadyResolverTests(unittest.TestCase):
             "https://atv-ps-eu.primevideo.com/cdp/catalog/"
             "GetPlaybackResources?desiredResources=PlayReadyLicense"
         )
+        response_text = json.dumps(
+            {"playReadyLicense": {"encodedLicenseResponse": "license"}}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_playready_license(
+                url, "<soap/>", {"Accept": "application/json"}
+            )
+        self.assertEqual(result, "license")
+        body = post_mock.call_args.args[1].decode("utf-8")
+        self.assertIn("playReadyChallenge=PHNvYXAvPg%3D%3D", body)
+        self.assertIn("includeHdcpTestKeyInLicense=true", body)
+
+    def test_post_amazon_license_falls_back_to_urllib(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
         response = mock.Mock()
         response.read.return_value = json.dumps(
             {"playReadyLicense": {"encodedLicenseResponse": "license"}}
         ).encode("utf-8")
         context = mock.MagicMock()
         context.__enter__.return_value = response
-        with mock.patch(
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=None
+        ), mock.patch(
             "app.urllib.request.urlopen", return_value=context
         ) as open_mock:
             result = app_module._post_playready_license(
                 url, "<soap/>", {"Accept": "application/json"}
             )
         self.assertEqual(result, "license")
-        request = open_mock.call_args.args[0]
-        body = request.data.decode("utf-8")
-        self.assertIn(
-            "playReadyChallenge=PHNvYXAvPg%3D%3D", body
-        )
-        self.assertIn("includeHdcpTestKeyInLicense=true", body)
+        self.assertEqual(open_mock.call_count, 1)
 
     def test_discover_amazon_playready_tracks_uses_manifest_kids(self):
         auth = {
@@ -1005,8 +1021,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         }
         with mock.patch.object(
             app_module,
-            "manifest_kid_map",
-            return_value={"v": {self.KID_ONE}, "a": {self.KID_ONE}},
+            "manifest_default_kids",
+            return_value=[self.KID_ONE],
         ):
             tracks = app_module.discover_amazon_playready_tracks(
                 ["N_m3u8DL-RE", "https://example.com/index.mpd"], auth
@@ -1014,6 +1030,37 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(len(tracks), 1)
         self.assertEqual(tracks[0]["kid"], self.KID_ONE)
         self.assertTrue(tracks[0]["pssh"])
+
+    def test_manifest_default_kids_reads_adaptation_set_level_kids(self):
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'>"
+            "<Period><AdaptationSet>"
+            f"<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE.upper()}'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        with mock.patch.object(
+            app_module, "fetch_manifest_text", return_value=manifest
+        ):
+            kids = app_module.manifest_default_kids(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"]
+            )
+        self.assertEqual(kids, [self.KID_ONE])
+
+    def test_discover_amazon_playready_tracks_reads_amazon_manifest_without_auth(self):
+        with mock.patch.object(
+            app_module,
+            "manifest_default_kids",
+            return_value=[self.KID_ONE],
+        ):
+            tracks = app_module.discover_amazon_playready_tracks(
+                [
+                    "N_m3u8DL-RE",
+                    "https://abc.ta.mid-pop-vod-dash.main.amazon.pv-cdn.net/index.mpd",
+                ]
+            )
+        self.assertEqual([track["kid"] for track in tracks], [self.KID_ONE])
 
     def test_discover_amazon_playready_tracks_ignores_non_amazon(self):
         with mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):

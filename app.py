@@ -2145,6 +2145,7 @@ def _amazon_playready_license_url(license_auth):
     query.setdefault("videoMaterialType", "Feature")
     query.setdefault("deviceDrmOverride", "CENC")
     query.setdefault("deviceStreamingTechnologyOverride", "DASH")
+    query.setdefault("deviceVideoQualityOverride", "SD")
     query.setdefault("deviceHdrFormatsOverride", "None")
     query.setdefault("operatingSystemName", "Linux")
     query.setdefault("operatingSystemVersion", "unknown")
@@ -2153,21 +2154,70 @@ def _amazon_playready_license_url(license_auth):
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
+def _is_amazon_manifest(tokens):
+    sources = list(manifest_urls(tokens))
+    outer = find_manifest_input(tokens)
+    if outer:
+        sources.append(outer)
+    for candidate in sources:
+        try:
+            host = (urlsplit(str(candidate or "")).hostname or "").lower()
+        except ValueError:
+            continue
+        if not host:
+            continue
+        if _is_amazon_license_url(candidate):
+            return True
+        if host == "pv-cdn.net" or host.endswith(".pv-cdn.net"):
+            return True
+    return False
+
+
+def manifest_default_kids(tokens):
+    headers = extract_headers(tokens)
+    sources = []
+    for candidate in manifest_urls(tokens):
+        path = urlparse(candidate).path if "://" in candidate else candidate
+        if path.lower().endswith(".mpd") and candidate not in sources:
+            sources.append(candidate)
+    outer = find_manifest_input(tokens)
+    if outer and outer not in sources:
+        sources.append(outer)
+    kids = set()
+    for source in sources:
+        text = fetch_manifest_text(source, headers)
+        if not text:
+            continue
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            continue
+        for protection in root.iter():
+            if local_name(protection.tag) != "ContentProtection":
+                continue
+            for name, value in protection.attrib.items():
+                if local_name(name).lower() != "default_kid":
+                    continue
+                kid = normalize_kid(value)
+                if re.fullmatch(r"[0-9a-f]{32}", kid):
+                    kids.add(kid)
+    return sorted(kids)
+
+
 def discover_amazon_playready_tracks(tokens, license_auth=None):
     license_url = _amazon_playready_license_url(license_auth)
-    if not license_url and not _is_amazon_license_url(PLAYREADY_LICENSE_URL):
+    if (
+        not license_url
+        and not _is_amazon_license_url(PLAYREADY_LICENSE_URL)
+        and not _is_amazon_manifest(tokens)
+    ):
         return []
     tracks = []
-    seen = set()
-    for kids in manifest_kid_map(tokens).values():
-        for kid in sorted(kids):
-            if kid in seen:
-                continue
-            pssh = _wrm_pssh_from_kid(kid)
-            if not pssh:
-                continue
-            seen.add(kid)
-            tracks.append({"kid": kid, "pssh": pssh})
+    for kid in manifest_default_kids(tokens):
+        pssh = _wrm_pssh_from_kid(kid)
+        if not pssh:
+            continue
+        tracks.append({"kid": kid, "pssh": pssh})
     return tracks
 
 
@@ -2358,8 +2408,32 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
     return headers
 
 
+def _post_amazon_license_request(url, data, headers):
+    try:
+        from curl_cffi import requests as curl_requests
+    except ImportError:
+        return None
+    try:
+        response = curl_requests.post(
+            url,
+            data=data,
+            headers=headers,
+            timeout=30,
+            impersonate="chrome",
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {exc}") from exc
+    if response.status_code >= 400:
+        detail = (response.text or "")[:400]
+        raise RuntimeError(
+            f"licentieserver HTTP {response.status_code}: {detail}".strip()
+        )
+    return response.text
+
+
 def _post_playready_license(url, challenge, headers):
     is_amazon = _is_amazon_license_url(url)
+    text = None
     if is_amazon:
         value = challenge if isinstance(challenge, bytes) else challenge.encode("utf-8")
         data = urlencode(
@@ -2368,19 +2442,21 @@ def _post_playready_license(url, challenge, headers):
                 "includeHdcpTestKeyInLicense": "true",
             }
         ).encode("utf-8")
+        text = _post_amazon_license_request(url, data, headers)
     else:
         data = challenge.encode("utf-8") if isinstance(challenge, str) else challenge
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            text = response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        detail = ""
+    if text is None:
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
-            detail = exc.read().decode("utf-8", "replace")[:400]
-        except Exception:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                text = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
             detail = ""
-        raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:400]
+            except Exception:
+                detail = ""
+            raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
     if not is_amazon:
         return text
     try:
