@@ -1,4 +1,5 @@
 import base64
+import gzip
 import json
 import os
 import queue
@@ -11,6 +12,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -21,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.1"
-APP_DISPLAY_VERSION = "2.0.1"
+APP_VERSION = "2.0.2-dev"
+APP_DISPLAY_VERSION = "2.0.2-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1539,12 +1541,27 @@ def fetch_manifest_text(url, headers):
         if cached and now - cached[0] < 30:
             return cached[1]
     request_headers = {"User-Agent": "Mozilla/5.0"}
-    request_headers.update(headers)
+    for name, value in (headers or {}).items():
+        if str(name).lower() == "accept-encoding":
+            continue
+        request_headers[str(name)] = value
+    request_headers["Accept-Encoding"] = "identity"
     text = None
     try:
         request = urllib.request.Request(url, headers=request_headers)
         with urllib.request.urlopen(request, timeout=10) as response:
-            text = response.read(2_000_000).decode("utf-8", "replace")
+            body = response.read(2_000_000)
+            content_encoding = (
+                response.headers.get("Content-Encoding") or ""
+            ).strip().lower()
+        if content_encoding == "gzip":
+            body = gzip.decompress(body)
+        elif content_encoding == "deflate":
+            try:
+                body = zlib.decompress(body)
+            except zlib.error:
+                body = zlib.decompress(body, -zlib.MAX_WBITS)
+        text = body.decode("utf-8", "replace")
     except Exception:
         return None
     with _manifest_cache_lock:

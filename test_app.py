@@ -1,5 +1,6 @@
 import atexit
 import base64
+import gzip
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import struct
 import tempfile
 import unittest
 import uuid
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -3891,6 +3893,72 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
             "DV-video vervangen",
             Path(app_module.log_file_path(job.id)).read_text(encoding="utf-8"),
         )
+
+
+class ManifestFetchTests(unittest.TestCase):
+    class Response:
+        def __init__(self, body, headers=None):
+            self.body = body
+            self.headers = headers or {}
+
+        def read(self, _size):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def setUp(self):
+        app_module._manifest_cache.clear()
+
+    def tearDown(self):
+        app_module._manifest_cache.clear()
+
+    def test_forces_identity_accept_encoding(self):
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=self.Response(b"<MPD/>"),
+        ) as urlopen:
+            text = app_module.fetch_manifest_text(
+                "https://example.com/identity.mpd",
+                {"Accept-Encoding": "gzip, deflate, br, zstd", "Cookie": "a=b"},
+            )
+        self.assertEqual(text, "<MPD/>")
+        request = urlopen.call_args.args[0]
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["accept-encoding"], "identity")
+        self.assertEqual(headers["cookie"], "a=b")
+
+    def test_decodes_gzip_response(self):
+        manifest = "<MPD><Period/></MPD>"
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=self.Response(
+                gzip.compress(manifest.encode()), {"Content-Encoding": "gzip"}
+            ),
+        ):
+            text = app_module.fetch_manifest_text(
+                "https://example.com/gzip.mpd", {}
+            )
+        self.assertEqual(text, manifest)
+
+    def test_decodes_deflate_response(self):
+        manifest = "<MPD><Period/></MPD>"
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=self.Response(
+                zlib.compress(manifest.encode()), {"Content-Encoding": "deflate"}
+            ),
+        ):
+            text = app_module.fetch_manifest_text(
+                "https://example.com/deflate.mpd", {}
+            )
+        self.assertEqual(text, manifest)
 
 
 class ManifestUrlNormalizationTests(unittest.TestCase):
