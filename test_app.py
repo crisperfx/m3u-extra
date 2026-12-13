@@ -1099,13 +1099,15 @@ class PlayReadyResolverTests(unittest.TestCase):
     def test_amazon_widevine_license_url_rewrites_playback_resource(self):
         auth = {
             "url": (
-                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
-                "GetPlaybackResources?asin=B0TEST&customerID=customer"
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST&customerID=customer"
                 "&desiredResources=PlayReadyLicense&nerid=nonce"
             )
         }
         url = app_module._amazon_widevine_license_url(auth)
-        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
         self.assertEqual(query["desiredResources"], "Widevine2License")
         self.assertEqual(query["customerID"], "customer")
         self.assertEqual(query["asin"], "B0TEST")
@@ -1118,8 +1120,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         )
         response_text = json.dumps(
             {
-                "widevineLicense": {
-                    "encodedLicenseResponse": base64.b64encode(b"license").decode()
+                "widevine2License": {
+                    "license": base64.b64encode(b"license").decode()
                 }
             }
         )
@@ -1134,6 +1136,22 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertIn("widevine2Challenge=Y2hhbGxlbmdl", body)
         self.assertIn("includeHdcpTestKeyInLicense=false", body)
 
+    def test_amazon_widevine_service_certificate_decodes_license(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=Widevine2License"
+        )
+        response_text = json.dumps(
+            {"widevine2License": {"license": base64.b64encode(b"cert").decode()}}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ):
+            certificate = app_module._amazon_widevine_service_certificate(
+                url, {"Accept": "application/json"}
+            )
+        self.assertEqual(certificate, b"cert")
+
     def test_acquire_widevine_keys_returns_matching_key(self):
         key_bytes = bytes.fromhex("11" * 16)
         kid = self.KID_ONE
@@ -1147,11 +1165,17 @@ class PlayReadyResolverTests(unittest.TestCase):
             key_id = uuid.UUID(kid)
 
         class FakeCDM:
+            def __init__(self):
+                self.certificates = []
+
             def open(self):
                 return b"session"
 
             def close(self, session_id):
                 return None
+
+            def set_service_certificate(self, session_id, certificate):
+                self.certificates.append(certificate)
 
             def get_license_challenge(self, session_id, pssh):
                 return b"challenge"
@@ -1162,6 +1186,7 @@ class PlayReadyResolverTests(unittest.TestCase):
             def get_keys(self, session_id):
                 return [FakeKey()]
 
+        cdm = FakeCDM()
         with mock.patch.object(
             app_module, "widevine_device_path", return_value="dev.wvd"
         ), mock.patch.object(
@@ -1174,11 +1199,13 @@ class PlayReadyResolverTests(unittest.TestCase):
         ), mock.patch.object(
             app_module, "_amazon_customer_id", return_value="customer"
         ), mock.patch.object(
+            app_module, "_amazon_widevine_service_certificate", return_value=b"cert"
+        ), mock.patch.object(
             app_module, "_post_widevine_license", return_value=b"license"
         ) as post_mock, mock.patch(
             "pywidevine.device.Device.load", return_value=object()
         ), mock.patch(
-            "pywidevine.cdm.Cdm.from_device", return_value=FakeCDM()
+            "pywidevine.cdm.Cdm.from_device", return_value=cdm
         ), mock.patch(
             "pywidevine.pssh.PSSH", FakePSSH
         ):
@@ -1186,6 +1213,7 @@ class PlayReadyResolverTests(unittest.TestCase):
                 [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
             )
         self.assertEqual(resolved[self.KID_ONE], key_bytes.hex())
+        self.assertEqual(cdm.certificates, [b"cert"])
         post_url = post_mock.call_args.args[0]
         post_query = dict(
             app_module.parse_qsl(app_module.urlsplit(post_url).query)

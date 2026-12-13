@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.8-dev"
-APP_DISPLAY_VERSION = "2.0.8-dev"
+APP_VERSION = "2.0.9-dev"
+APP_DISPLAY_VERSION = "2.0.9-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2364,11 +2364,9 @@ def _amazon_widevine_license_url(license_auth):
     path = parts.path or ""
     lower = path.lower()
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    if "getwidevinelicense" not in lower:
-        if "getplaybackresources" in lower:
-            query["desiredResources"] = "Widevine2License"
-        elif "license" not in lower or "playready" in lower:
-            return ""
+    if "getplaybackresources" not in lower:
+        path = "/cdp/catalog/GetPlaybackResources"
+    query["desiredResources"] = "Widevine2License"
     title_id = str(query.get("asin") or query.get("titleId") or "").strip()
     if title_id:
         query.setdefault("asin", title_id)
@@ -2936,6 +2934,43 @@ def _post_playready_license(url, challenge, headers):
     raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail}")
 
 
+def _amazon_widevine_service_certificate(url, headers):
+    from pywidevine.cdm import Cdm
+
+    data = urlencode(
+        {
+            "widevine2Challenge": base64.b64encode(
+                Cdm.service_certificate_challenge
+            ).decode("ascii"),
+            "includeHdcpTestKeyInLicense": "false",
+        }
+    ).encode("utf-8")
+    text = _post_amazon_license_request(url, data, headers)
+    if text is None:
+        return None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    license_data = (
+        payload.get("widevine2License")
+        or payload.get("widevineLicense")
+        or payload.get("Widevine2License")
+        or {}
+    )
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        return None
+    try:
+        return base64.b64decode(encoded)
+    except Exception:
+        return None
+
+
 def _post_widevine_license(url, challenge, headers):
     if not _is_amazon_license_url(url):
         return None
@@ -2954,11 +2989,16 @@ def _post_widevine_license(url, challenge, headers):
     except ValueError:
         raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
     license_data = (
-        payload.get("widevineLicense") or payload.get("Widevine2License") or {}
+        payload.get("widevine2License")
+        or payload.get("widevineLicense")
+        or payload.get("Widevine2License")
+        or {}
     )
     encoded = None
     if isinstance(license_data, dict):
-        encoded = license_data.get("encodedLicenseResponse")
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
     if not encoded:
         encoded = payload.get("license")
     if encoded:
@@ -2969,7 +3009,7 @@ def _post_widevine_license(url, challenge, headers):
     errors = payload.get("errorsByResource") or {}
     error = None
     if isinstance(errors, dict):
-        for name in ("Widevine2License", "widevineLicense"):
+        for name in ("Widevine2License", "widevineLicense", "widevine2License"):
             if errors.get(name):
                 error = errors[name]
                 break
@@ -3020,6 +3060,7 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
         requested.setdefault(track["kid"], track)
     device = Device.load(device_path)
     cdm = Cdm.from_device(device)
+    service_certificate = _amazon_widevine_service_certificate(url, headers)
     resolved = {}
     failures = []
     for kid, track in requested.items():
@@ -3027,6 +3068,8 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
         try:
             pssh = PSSH(track["pssh"])
             session_id = cdm.open()
+            if service_certificate:
+                cdm.set_service_certificate(session_id, service_certificate)
             challenge = cdm.get_license_challenge(session_id, pssh)
             license_bytes = _post_widevine_license(url, challenge, headers)
             cdm.parse_license(session_id, license_bytes)
