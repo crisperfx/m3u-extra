@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.4-dev"
-APP_DISPLAY_VERSION = "2.0.4-dev"
+APP_VERSION = "2.0.5-dev"
+APP_DISPLAY_VERSION = "2.0.5-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2095,17 +2095,37 @@ def parse_playready_tracks(text):
     return tracks
 
 
+def _playready_manifest_url(url):
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return url
+    if not parts.path:
+        return url
+    path = re.sub(r"_corrected(?=\.[^/]+$)", "", parts.path, count=1, flags=re.I)
+    if path == parts.path:
+        return url
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
 def discover_playready_tracks(tokens):
     headers = extract_headers(tokens)
-    sources = []
+    source_groups = []
+
+    def add_source(candidate):
+        preferred = _playready_manifest_url(candidate)
+        group = (preferred,) if preferred == candidate else (preferred, candidate)
+        if group not in source_groups:
+            source_groups.append(group)
+
     for candidate in manifest_urls(tokens):
         path = urlparse(candidate).path if "://" in candidate else candidate
         lower = path.lower()
-        if (lower.endswith(".mpd") or lower.endswith(".m3u8")) and candidate not in sources:
-            sources.append(candidate)
+        if lower.endswith(".mpd") or lower.endswith(".m3u8"):
+            add_source(candidate)
     outer = find_manifest_input(tokens)
-    if outer and outer not in sources:
-        sources.append(outer)
+    if outer:
+        add_source(outer)
     tracks = []
     seen = set()
     fresh = _is_amazon_manifest(tokens)
@@ -2117,19 +2137,23 @@ def discover_playready_tracks(tokens):
             seen.add(track["kid"])
             tracks.append(track)
 
-    for source in sources:
-        if fresh:
-            text = fetch_manifest_text(source, headers, fresh=True)
-        else:
-            text = fetch_manifest_text(source, headers)
-        if not text:
-            continue
-        add_tracks(parse_playready_tracks(text))
-        sub_urls = _hls_sub_playlist_urls(text, source)
-        if sub_urls:
-            for sub_text in _fetch_manifest_texts(sub_urls, headers, fresh=fresh):
-                if sub_text:
-                    add_tracks(parse_playready_tracks(sub_text))
+    for group in source_groups:
+        for source in group:
+            if fresh:
+                text = fetch_manifest_text(source, headers, fresh=True)
+            else:
+                text = fetch_manifest_text(source, headers)
+            if not text:
+                continue
+            before = len(tracks)
+            add_tracks(parse_playready_tracks(text))
+            sub_urls = _hls_sub_playlist_urls(text, source)
+            if sub_urls:
+                for sub_text in _fetch_manifest_texts(sub_urls, headers, fresh=fresh):
+                    if sub_text:
+                        add_tracks(parse_playready_tracks(sub_text))
+            if len(tracks) > before:
+                break
     return tracks, headers
 
 
@@ -2222,36 +2246,48 @@ def _is_amazon_manifest(tokens):
 
 def manifest_default_kids(tokens):
     headers = extract_headers(tokens)
-    sources = []
+    source_groups = []
+
+    def add_source(candidate):
+        preferred = _playready_manifest_url(candidate)
+        group = (preferred,) if preferred == candidate else (preferred, candidate)
+        if group not in source_groups:
+            source_groups.append(group)
+
     for candidate in manifest_urls(tokens):
         path = urlparse(candidate).path if "://" in candidate else candidate
-        if path.lower().endswith(".mpd") and candidate not in sources:
-            sources.append(candidate)
+        if path.lower().endswith(".mpd"):
+            add_source(candidate)
     outer = find_manifest_input(tokens)
-    if outer and outer not in sources:
-        sources.append(outer)
+    if outer:
+        add_source(outer)
     kids = set()
     fresh = _is_amazon_manifest(tokens)
-    for source in sources:
-        if fresh:
-            text = fetch_manifest_text(source, headers, fresh=True)
-        else:
-            text = fetch_manifest_text(source, headers)
-        if not text:
-            continue
-        try:
-            root = ET.fromstring(text)
-        except ET.ParseError:
-            continue
-        for protection in root.iter():
-            if local_name(protection.tag) != "ContentProtection":
+    for group in source_groups:
+        for source in group:
+            if fresh:
+                text = fetch_manifest_text(source, headers, fresh=True)
+            else:
+                text = fetch_manifest_text(source, headers)
+            if not text:
                 continue
-            for name, value in protection.attrib.items():
-                if local_name(name).lower() != "default_kid":
+            try:
+                root = ET.fromstring(text)
+            except ET.ParseError:
+                continue
+            source_kids = set()
+            for protection in root.iter():
+                if local_name(protection.tag) != "ContentProtection":
                     continue
-                kid = normalize_kid(value)
-                if re.fullmatch(r"[0-9a-f]{32}", kid):
-                    kids.add(kid)
+                for name, value in protection.attrib.items():
+                    if local_name(name).lower() != "default_kid":
+                        continue
+                    kid = normalize_kid(value)
+                    if re.fullmatch(r"[0-9a-f]{32}", kid):
+                        source_kids.add(kid)
+            if source_kids:
+                kids.update(source_kids)
+                break
     return sorted(kids)
 
 

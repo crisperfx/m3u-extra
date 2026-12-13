@@ -803,6 +803,65 @@ class PlayReadyResolverTests(unittest.TestCase):
             {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
         )
 
+    def test_discover_playready_tracks_prefers_uncorrected_manifest(self):
+        corrected = "https://cdn.example.com/path/index_corrected.mpd?token=1"
+        original = "https://cdn.example.com/path/index.mpd?token=1"
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<Representation id='1'>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95'>"
+            "<cenc:pssh>AAAA</cenc:pssh>"
+            "</ContentProtection></Representation>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        seen = []
+
+        def fake_fetch(url, headers):
+            seen.append(url)
+            return manifest if url == original else None
+
+        with mock.patch.object(
+            app_module, "fetch_manifest_text", side_effect=fake_fetch
+        ):
+            tracks, _ = app_module.discover_playready_tracks(
+                ["N_m3u8DL-RE", corrected]
+            )
+        self.assertEqual([track["kid"] for track in tracks], [self.KID_ONE])
+        self.assertEqual(seen, [original])
+
+    def test_manifest_default_kids_prefers_uncorrected_manifest(self):
+        corrected = "https://cdn.example.com/path/index_corrected.mpd"
+        original = "https://cdn.example.com/path/index.mpd"
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            f"<ContentProtection cenc:default_KID='{self.KID_ONE}'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        seen = []
+
+        def fake_fetch(url, headers):
+            seen.append(url)
+            return manifest if url == original else None
+
+        with mock.patch.object(
+            app_module, "fetch_manifest_text", side_effect=fake_fetch
+        ):
+            kids = app_module.manifest_default_kids(["N_m3u8DL-RE", corrected])
+        self.assertEqual(kids, [self.KID_ONE])
+        self.assertEqual(seen, [original])
+
+    def test_playready_manifest_url_strips_corrected_suffix(self):
+        self.assertEqual(
+            app_module._playready_manifest_url(
+                "https://cdn.example.com/a/index_CORRECTED.mpd?x=1"
+            ),
+            "https://cdn.example.com/a/index.mpd?x=1",
+        )
+
     def test_playready_license_urls_disney_remap_to_playready_service(self):
         class Header:
             def dumps(self):
