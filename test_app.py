@@ -955,10 +955,15 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertIsNone(app_module.normalize_license_auth(None))
         self.assertIsNone(app_module.normalize_license_auth({"headers": {}}))
         result = app_module.normalize_license_auth(
-            {"url": " u ", "headers": {"dt-custom-data": "abc", "x": None}}
+            {
+                "url": " u ",
+                "headers": {"dt-custom-data": "abc", "x": None},
+                "customerID": " customer ",
+            }
         )
         self.assertEqual(result["url"], "u")
         self.assertEqual(result["headers"], {"dt-custom-data": "abc"})
+        self.assertEqual(result["customerID"], "customer")
 
     def test_license_headers_add_soapaction_and_override_case_insensitive(self):
         headers = app_module._playready_license_headers(
@@ -1171,6 +1176,18 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["uxLocale"], "en_US")
         self.assertEqual(query["operatingSystemName"], "Linux")
         self.assertEqual(query["operatingSystemVersion"], "unknown")
+
+    def test_amazon_customer_id_prefers_captured_value(self):
+        auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources",
+            "customerID": "captured-customer",
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json"
+        ) as get_mock:
+            customer_id = app_module._amazon_customer_id(auth, {})
+        self.assertEqual(customer_id, "captured-customer")
+        get_mock.assert_not_called()
 
     def test_post_amazon_license_falls_back_to_urllib(self):
         url = (

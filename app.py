@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.5-dev"
-APP_DISPLAY_VERSION = "2.0.5-dev"
+APP_VERSION = "2.0.6-dev"
+APP_DISPLAY_VERSION = "2.0.6-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2210,6 +2210,13 @@ def _amazon_playready_license_url(license_auth):
         query["asin"] = title_id
     query.pop("titleId", None)
     query.pop("nerid", None)
+    customer_id = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    if customer_id:
+        query["customerID"] = customer_id
     query["desiredResources"] = "PlayReadyLicense"
     query.setdefault("consumptionType", "Streaming")
     query.setdefault("resourceUsage", "ImmediateConsumption")
@@ -2429,6 +2436,13 @@ def _amazon_http_get_json(url, headers):
 
 def _amazon_customer_id(license_auth, headers):
     auth_url = str((license_auth or {}).get("url") or "").strip()
+    captured = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    if captured:
+        return captured
     if not auth_url:
         return ""
     try:
@@ -2973,11 +2987,17 @@ def normalize_license_auth(value):
         clean[name] = str(item)[:8000]
     if not clean:
         return None
-    return {
+    result = {
         "url": str(value.get("url") or "").strip(),
         "headers": clean,
         "captured_at": value.get("capturedAt") or value.get("captured_at"),
     }
+    customer_id = str(
+        value.get("customerID") or value.get("customerId") or ""
+    ).strip()
+    if customer_id:
+        result["customerID"] = customer_id
+    return result
 
 
 def playready_auth_configured(license_auth):

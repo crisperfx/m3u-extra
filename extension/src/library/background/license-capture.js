@@ -84,6 +84,19 @@ function hostOf(url) {
   }
 }
 
+function customerIdOf(url) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.searchParams.get("customerID") ||
+      parsed.searchParams.get("customerId") ||
+      ""
+    );
+  } catch (error) {
+    return "";
+  }
+}
+
 function hasLicenseAuth(headers, url) {
   if (Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]))) {
     return true;
@@ -107,7 +120,7 @@ function licenseRank(url) {
 }
 
 function addAmazonCookies(url, headers) {
-  if (!isAmazonLicenseUrl(url) || headers.cookie) return Promise.resolve(headers);
+  if (!isAmazonLicenseUrl(url)) return Promise.resolve(headers);
   if (!(typeof chrome !== "undefined" && chrome.cookies && chrome.cookies.getAll)) {
     return Promise.resolve(headers);
   }
@@ -115,8 +128,18 @@ function addAmazonCookies(url, headers) {
     .getAll({ url })
     .then((cookies) => {
       if (!cookies || !cookies.length) return headers;
-      headers.cookie = cookies
-        .map((cookie) => cookie.name + "=" + cookie.value)
+      const merged = {};
+      for (const part of String(headers.cookie || "").split(";")) {
+        const index = part.indexOf("=");
+        if (index > 0) {
+          merged[part.slice(0, index).trim()] = part.slice(index + 1).trim();
+        }
+      }
+      for (const cookie of cookies) {
+        merged[cookie.name] = cookie.value;
+      }
+      headers.cookie = Object.entries(merged)
+        .map(([name, value]) => name + "=" + value)
         .join("; ");
       return headers;
     })
@@ -148,15 +171,31 @@ function storeLicenseAuth(entry) {
     const rank = licenseRank(entry.url);
     for (const key of keys) {
       const previous = map[key];
+      const customerID =
+        customerIdOf(entry.url) || (previous && previous.customerID) || "";
+      const mergedHeaders = {
+        ...((previous && previous.headers) || {}),
+        ...(entry.headers || {})
+      };
+      const next = { ...entry, headers: mergedHeaders };
+      if (customerID) next.customerID = customerID;
       if (
         previous &&
-        previous.url === entry.url &&
-        JSON.stringify(previous.headers) === JSON.stringify(entry.headers)
+        previous.url === next.url &&
+        JSON.stringify(previous.headers) === JSON.stringify(next.headers) &&
+        previous.customerID === next.customerID
       ) {
         continue;
       }
-      if (previous && licenseRank(previous.url) > rank) continue;
-      map[key] = entry;
+      if (previous && licenseRank(previous.url) > rank) {
+        if (customerID && previous.customerID !== customerID) {
+          previous.customerID = customerID;
+          map[key] = previous;
+          changed = true;
+        }
+        continue;
+      }
+      map[key] = next;
       changed = true;
     }
     if (!changed) return;
