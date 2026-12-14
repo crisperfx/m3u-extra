@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.28-dev"
-APP_DISPLAY_VERSION = "2.0.28-dev"
+APP_VERSION = "2.0.29-dev"
+APP_DISPLAY_VERSION = "2.0.29-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3555,7 +3555,7 @@ def acquire_widevine_keys(
                 cdm.parse_license(session_id, license_bytes)
                 for key in cdm.get_keys(session_id):
                     key_hex = key.key.hex()
-                    for candidate in _kid_variants(key.key_id):
+                    for candidate in _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None))):
                         if candidate in requested:
                             resolved[candidate] = key_hex
             except Exception as exc:
@@ -3594,7 +3594,7 @@ def acquire_widevine_keys(
             cdm.parse_license(session_id, license_bytes)
             for key in cdm.get_keys(session_id):
                 key_hex = key.key.hex()
-                for candidate in _kid_variants(key.key_id):
+                for candidate in _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None))):
                     if candidate in requested:
                         resolved[candidate] = key_hex
             if kid not in resolved:
@@ -3752,7 +3752,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     returned_kids = []
                     for key in cdm.get_keys(session_id):
                         key_hex = key.key.hex()
-                        variants = _kid_variants(key.key_id)
+                        variants = _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None)))
                         returned_kids.extend(variants)
                         for candidate in variants:
                             if candidate in requested:
@@ -3820,7 +3820,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     cdm.parse_license(session_id, response_text)
                     for key in cdm.get_keys(session_id):
                         key_hex = key.key.hex()
-                        variants = _kid_variants(key.key_id)
+                        variants = _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None)))
                         for candidate in variants:
                             if candidate in requested:
                                 resolved[candidate] = key_hex

@@ -1425,9 +1425,11 @@ class PlayReadyResolverTests(unittest.TestCase):
             def __init__(self, value):
                 self.value = value
 
+        kid_uuid = uuid.UUID(kid)
+
         class FakeKey:
             key = key_bytes
-            key_id = uuid.UUID(kid)
+            kid = kid_uuid
 
         class FakeCDM:
             def __init__(self):
