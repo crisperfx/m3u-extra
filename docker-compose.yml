@@ -1,7 +1,7 @@
 services:
   ndl-web:
     build: .
-    image: crisperfx/m3u-extra:latest
+    image: crisperfx/m3u-extra:dev
     container_name: ndl-web
     ports:
       - "8000:8000"
