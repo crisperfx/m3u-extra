@@ -325,9 +325,39 @@ if (
 
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message) => {
-    if (!message || message.type !== "amazonCustomerID") return;
-    const customerID = String(message.customerID || "").trim();
-    if (!customerID) return;
-    chrome.storage.local.set({ wp2AmazonCustomerID: customerID });
+    if (!message) return;
+    if (message.type === "amazonCustomerID") {
+      const customerID = String(message.customerID || "").trim();
+      if (!customerID) return;
+      chrome.storage.local.set({ wp2AmazonCustomerID: customerID });
+      return;
+    }
+    if (message.type === "amazonSubtitles") {
+      const subtitles = (Array.isArray(message.subtitles) ? message.subtitles : [])
+        .slice(0, 200)
+        .map((item) => ({
+          url: String((item && item.url) || "").slice(0, 8000),
+          languageCode: String((item && item.languageCode) || "und").slice(0, 40),
+          type: String((item && item.type) || "").slice(0, 40)
+        }))
+        .filter((item) => item.url);
+      if (!subtitles.length) return;
+      console.info(
+        "[Crisperfx] Prime subtitle languages:",
+        subtitles
+          .map(
+            (item) =>
+              item.languageCode + (item.type ? ` (${item.type})` : "")
+          )
+          .join(", ")
+      );
+      chrome.storage.local.set({
+        wp2AmazonSubtitles: {
+          titleId: String(message.titleId || "").trim(),
+          subtitles,
+          updatedAt: Date.now()
+        }
+      });
+    }
   });
 }

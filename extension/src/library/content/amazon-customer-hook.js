@@ -25,7 +25,49 @@
     return "";
   }
 
-  function capture(text) {
+  const SUBTITLE_CONTAINER = /subtitle|forcednarrative|timedtext/i;
+
+  function collectSubtitleEntries(value, context, depth, found) {
+    if (!value || depth > 10) return;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        collectSubtitleEntries(item, context, depth + 1, found);
+      }
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (context && typeof value.url === "string" && value.url) {
+      if (!found.some((item) => item.url === value.url)) {
+        const language =
+          value.languageCode || value.language || value.lang || "und";
+        const type = value.type || value.subtitleType || "";
+        found.push({
+          url: value.url,
+          languageCode: String(language).replace(/_/g, "-"),
+          type: String(type)
+        });
+      }
+    }
+    for (const [name, item] of Object.entries(value)) {
+      const next = SUBTITLE_CONTAINER.test(name) ? name : context;
+      collectSubtitleEntries(item, next, depth + 1, found);
+    }
+  }
+
+  function titleIdOf(url) {
+    try {
+      const parsed = new URL(url);
+      return (
+        parsed.searchParams.get("titleId") ||
+        parsed.searchParams.get("asin") ||
+        ""
+      );
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function capture(text, url) {
     try {
       const data = JSON.parse(text);
       const customerID = findCustomerID(data, 0);
@@ -35,6 +77,28 @@
           {
             type: "CRISPERFX_AMAZON_CUSTOMER_ID",
             customerID: String(customerID)
+          },
+          "*"
+        );
+      }
+      const subtitles = [];
+      collectSubtitleEntries(data, "", 0, subtitles);
+      if (subtitles.length) {
+        const titleId = titleIdOf(url);
+        console.info(
+          "[Crisperfx] Prime subtitles:",
+          subtitles
+            .map(
+              (item) =>
+                item.languageCode + (item.type ? ` (${item.type})` : "")
+            )
+            .join(", ")
+        );
+        window.postMessage(
+          {
+            type: "CRISPERFX_AMAZON_SUBTITLES",
+            titleId,
+            subtitles
           },
           "*"
         );
@@ -57,7 +121,7 @@
               response
                 .clone()
                 .text()
-                .then(capture)
+                .then((text) => capture(text, url))
                 .catch(() => {});
             })
             .catch(() => {});
@@ -78,7 +142,7 @@
   XMLHttpRequest.prototype.send = function (...args) {
     this.addEventListener("load", () => {
       if (isPlayback(this.__crisperfxUrl)) {
-        capture(this.responseText);
+        capture(this.responseText, this.__crisperfxUrl);
       }
     });
     return originalSend.apply(this, args);
