@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.33-dev"
-APP_DISPLAY_VERSION = "2.0.33-dev"
+APP_VERSION = "2.0.34-dev"
+APP_DISPLAY_VERSION = "2.0.34-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4189,10 +4189,22 @@ def _ttml_to_srt(text):
     return ("\n\n".join(blocks) + "\n") if blocks else ""
 
 
-def _amazon_subtitle_mux_imports(args, license_auth):
-    selector = stream_selectors(args).get("subtitle", "")
-    if not selector:
-        return [], ""
+def _amazon_subtitle_mux_imports(args, license_auth, languages=None):
+    if languages is None:
+        selector = stream_selectors(args).get("subtitle", "")
+        if not selector:
+            return [], ""
+        wanted = _subtitle_selector_languages(selector)
+        wanted_label = selector
+    else:
+        codes = [str(code).strip() for code in languages if str(code).strip()]
+        if not codes:
+            return [], ""
+        if any(code.lower() == "all" for code in codes):
+            wanted = None
+        else:
+            wanted = {_subtitle_language_key(code) for code in codes}
+        wanted_label = ",".join(codes)
     if not has_option(args, {"-M", "--mux-after-done"}):
         return [], "Ondertiteling: geen mux-optie, niet toegevoegd."
     headers = _playready_license_headers(
@@ -4202,7 +4214,6 @@ def _amazon_subtitle_mux_imports(args, license_auth):
     entries = _subtitle_entries_from_payload(payload)
     if not entries:
         return [], "Ondertiteling: geen subtitle-URLs in playback-response."
-    wanted = _subtitle_selector_languages(selector)
     selected = [
         entry
         for entry in entries
@@ -4210,7 +4221,7 @@ def _amazon_subtitle_mux_imports(args, license_auth):
         or _subtitle_language_key(entry["languageCode"]) in wanted
     ]
     if not selected:
-        return [], f"Ondertiteling: geen match voor {selector}."
+        return [], f"Ondertiteling: geen match voor {wanted_label}."
     folder = Path(tempfile.mkdtemp(prefix="prime-subs-"))
     imports = []
     languages = []
@@ -4233,6 +4244,51 @@ def _amazon_subtitle_mux_imports(args, license_auth):
         f"({','.join(sorted(set(languages))) or '-'})."
     )
     return imports, note
+
+
+def _external_subtitle_entries_from_argv(argv):
+    entries = []
+    seen = set()
+    for index, token in enumerate(argv):
+        if token != "--mux-import" or index + 1 >= len(argv):
+            continue
+        value = str(argv[index + 1])
+        language = re.search(r"(?:^|:)lang=([^:]+)", value)
+        name = re.search(r"(?:^|:)name=([^:]+)", value)
+        code = _subtitle_language_key(language.group(1) if language else "und")
+        label = name.group(1) if name else ""
+        key = (code, label)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(
+            {
+                "languageCode": code,
+                "type": label if label and label != code else "",
+                "selected": True,
+            }
+        )
+    return entries
+
+
+def _replace_amazon_subtitle_imports(command, license_auth, languages):
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return command, ""
+    if not tokens:
+        return command, ""
+    args = tokens[1:]
+    args, _ = strip_option(args, "--mux-import")
+    base_command = shlex.join([tokens[0]] + args)
+    imports, note = _amazon_subtitle_mux_imports(
+        args, license_auth, languages=languages
+    )
+    if imports:
+        return base_command.rstrip() + " " + " ".join(imports), note
+    if languages:
+        return command, note
+    return base_command, note
 
 
 def augment_command_with_playready_keys(command, license_auth=None):
@@ -5021,6 +5077,7 @@ class Job:
         self.title = extract_title(argv)
         self.argv = argv
         self.title_override = title_override
+        self.license_auth = None
         self.key_kids = decryption_key_kids(argv)
         self.key_value_kids = decryption_key_value_kids(argv)
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
@@ -5036,6 +5093,7 @@ class Job:
             self.save_dir = DOWNLOAD_DIR
         self.save_name = option_value(argv, "--save-name")
         self.folder_name = job_folder_name(self.save_dir, self.save_name)
+        self.external_subtitles = _external_subtitle_entries_from_argv(argv)
         self.output = queue.Queue()
         self.streams = StreamCollector()
         self.progress_streams = {"video": [], "audio": [], "subtitle": []}
@@ -5065,6 +5123,7 @@ class Job:
             "status": self.status,
             "phase": self.phase,
             "selectors": stream_selectors(self.argv),
+            "external_subtitles": [dict(item) for item in self.external_subtitles],
             "needs_stream_selection": self.needs_stream_selection,
             "progress": self.progress,
             "detail": self.detail,
@@ -5269,7 +5328,7 @@ class Job:
                 ]
             setattr(self.streams, kind, [dict(item) for item in chosen])
 
-    def update_streams(self, selectors):
+    def update_streams(self, selectors, external_subtitles=None):
         selectors = dict(selectors)
         if load_settings().get("avoid_dv_video", True):
             swapped = prefer_non_dv_selectors(
@@ -5297,6 +5356,14 @@ class Job:
             self.output.put(("log", message))
             selectors = expanded
         command = rewrite_stream_selectors(self.command, selectors)
+        if external_subtitles is not None:
+            command, subtitle_note = _replace_amazon_subtitle_imports(
+                command, self.license_auth, external_subtitles
+            )
+            if subtitle_note:
+                message = f"[webserver] {subtitle_note}\n"
+                self.append_log(message)
+                self.output.put(("log", message))
         argv = parse_command(command, title_override=self.title_override)
         with _jobs_lock:
             if self.status not in ("queued", "needs_selection"):
@@ -5304,6 +5371,7 @@ class Job:
             self._apply_selected_streams(selectors)
             self.command = command
             self.argv = argv
+            self.external_subtitles = _external_subtitle_entries_from_argv(argv)
             self.title = extract_title(argv)
             self.save_dir = safe_dir(option_value(argv, "--save-dir"))
             self.save_name = option_value(argv, "--save-name")
@@ -6557,9 +6625,22 @@ def update_job_streams(job_id):
             for kind, value in overrides.items():
                 if kind in STREAM_OPTIONS and str(value).strip():
                     selectors[kind] = value
+        external_subtitles = data.get("external_subtitles")
+        if external_subtitles is not None:
+            if not isinstance(external_subtitles, list):
+                return jsonify({"error": "Ongeldige ondertitelselectie"}), 400
+            external_subtitles = [
+                str(value).strip()
+                for value in external_subtitles
+                if str(value).strip()
+            ]
+        if not selectors and external_subtitles is not None:
+            selectors = stream_selectors(job.argv)
         if not selectors:
             return jsonify({"error": "Geen streamselecties opgegeven"}), 400
-        info = job.update_streams(selectors)
+        info = job.update_streams(
+            selectors, external_subtitles=external_subtitles
+        )
         return jsonify(info)
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 409

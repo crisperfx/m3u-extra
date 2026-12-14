@@ -3714,6 +3714,47 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertEqual(job.status, "queued")
         self.assertFalse(job.needs_stream_selection)
 
+    def test_update_streams_replaces_external_subtitle_imports(self):
+        command = "N_m3u8DL-RE https://example.com/index.mpd -M format=mkv"
+        job = app_module.Job(
+            command, ["N_m3u8DL-RE", "https://example.com/index.mpd", "-M", "format=mkv"]
+        )
+        job.status = "queued"
+        updated = (
+            command
+            + ' --mux-import "path=nl.srt:lang=nl:name=Nederlands"'
+        )
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+            mock.patch.object(
+                app_module,
+                "_replace_amazon_subtitle_imports",
+                return_value=(updated, "Ondertiteling: 1 TTML(s) toegevoegd (nl)."),
+            ) as replace,
+        ):
+            info = job.update_streams(
+                {"audio": "for=all"}, external_subtitles=["nl"]
+            )
+        replace.assert_called_once()
+        self.assertIn("--mux-import", info["command"])
+        self.assertEqual(info["external_subtitles"][0]["languageCode"], "nl")
+
+    def test_external_subtitle_entries_parse_mux_imports(self):
+        entries = app_module._external_subtitle_entries_from_argv(
+            [
+                "N_m3u8DL-RE",
+                "https://example.com/index.mpd",
+                "--mux-import",
+                "path=nl.srt:lang=nl:name=Nederlands",
+                "--mux-import",
+                "path=en.srt:lang=en:name=eng",
+            ]
+        )
+        self.assertEqual(
+            [(item["languageCode"], item["type"]) for item in entries],
+            [("nl", "Nederlands"), ("en", "eng")],
+        )
+
     def test_selector_for_tracks_builds_id_regex(self):
         self.assertEqual(
             app_module.selector_for_tracks(["10", "2", "10"]),

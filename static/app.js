@@ -313,6 +313,13 @@ const QUEUE_FIELDS = [
   ['subtitle', 'stream.subtitle']
 ];
 
+function parseExternalSubtitleInput(value) {
+  return [...new Set(String(value || '')
+    .split(/[,\s]+/)
+    .map(item => item.trim().toLowerCase())
+    .filter(Boolean))];
+}
+
 const LANGUAGE_ALIASES = Object.freeze({
   nl: 'nl', nld: 'nl', dut: 'nl', 'nl-nl': 'nl',
   'nl-be': 'nl-be', vlaams: 'nl-be', flemish: 'nl-be',
@@ -489,6 +496,11 @@ function buildQueueEditor(job) {
     : { mode: 'selector', ...(job.selectors || {}) });
   if (!draft.all) draft.all = {};
   if (draft.showAll == null) draft.showAll = false;
+  if (draft.external_subtitles == null) {
+    draft.external_subtitles = [...new Set((job.external_subtitles || [])
+      .map(item => String(item.languageCode || '').trim())
+      .filter(Boolean))].join(', ');
+  }
   queueDrafts[job.id] = draft;
 
   const quick = document.createElement('div');
@@ -527,6 +539,21 @@ function buildQueueEditor(job) {
     quick.append(btn);
   }
   wrap.append(quick);
+
+  const externalField = document.createElement('label');
+  externalField.className = 'queue-field';
+  const externalLabel = document.createElement('span');
+  externalLabel.textContent = T('edit.externalSubs');
+  const externalInput = document.createElement('input');
+  externalInput.type = 'text';
+  externalInput.value = draft.external_subtitles || '';
+  externalInput.placeholder = T('edit.externalSubsPlaceholder');
+  externalInput.oninput = () => {
+    draft.external_subtitles = externalInput.value;
+    queueDrafts[job.id] = draft;
+  };
+  externalField.append(externalLabel, externalInput);
+  wrap.append(externalField);
 
   if (draft.mode === 'tracks' && hasTracks) {
     const hint = document.createElement('div');
@@ -630,6 +657,7 @@ function buildQueueEditor(job) {
           )
         }
       : Object.fromEntries(QUEUE_FIELDS.map(([kind]) => [kind, draft[kind] || '']));
+    payload.external_subtitles = parseExternalSubtitleInput(draft.external_subtitles);
     try {
       await api(`/api/jobs/${job.id}/streams`, {
         method: 'POST',
