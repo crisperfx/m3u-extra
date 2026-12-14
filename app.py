@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.16-dev"
-APP_DISPLAY_VERSION = "2.0.16-dev"
+APP_VERSION = "2.0.17-dev"
+APP_DISPLAY_VERSION = "2.0.17-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3031,6 +3031,80 @@ def _amazon_widevine_service_certificate(url, headers):
         return None
 
 
+AMAZON_AUTH_COOKIE_RE = re.compile(
+    r"^(?:ubid-|x-main|x-acb|at-main|at-acb)", re.I
+)
+
+
+def _amazon_auth_cookie(cookie_header):
+    parts = []
+    for item in str(cookie_header or "").split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        name = item.split("=", 1)[0].strip()
+        if AMAZON_AUTH_COOKIE_RE.match(name):
+            parts.append(item)
+    return "; ".join(parts)
+
+
+def _post_amazon_widevine_simple(url, challenge, cookie_header):
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    data = urlencode(
+        {
+            "widevine2Challenge": base64.b64encode(value).decode("ascii"),
+            "includeHdcpTestKeyInLicense": "true",
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if cookie_header:
+        headers["Cookie"] = cookie_header
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            text = response.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+        except Exception:
+            detail = ""
+        raise RuntimeError(
+            f"licentieserver HTTP {exc.code}: {detail}".strip()
+        )
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
+    license_data = (
+        payload.get("widevine2License")
+        or payload.get("widevineLicense")
+        or payload.get("Widevine2License")
+        or {}
+    )
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = payload.get("license")
+    if encoded:
+        try:
+            return base64.b64decode(encoded)
+        except Exception:
+            return str(encoded).encode("utf-8")
+    error = payload.get("error") or payload.get("errorsByResource")
+    if isinstance(error, dict):
+        code = error.get("errorCode") or error.get("type") or error.get("code")
+        detail = error.get("message") or code
+    else:
+        detail = str(error) if error else ""
+    raise RuntimeError(
+        f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
 def _post_widevine_license(url, challenge, headers):
     if not _is_amazon_license_url(url):
         return None
@@ -3192,8 +3266,41 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     device = Device.load(device_path)
     cdm = Cdm.from_device(device)
     resolved = {}
-    failures = []
+    simple_failures = []
+    if form_url and _is_amazon_license_url(form_url):
+        cookie = _amazon_auth_cookie(
+            headers.get("cookie") or headers.get("Cookie") or ""
+        )
+        if cookie:
+            for kid, track in requested.items():
+                session_id = cdm.open()
+                try:
+                    pssh = PSSH(track["pssh"])
+                    challenge = cdm.get_license_challenge(session_id, pssh)
+                    license_bytes = _post_amazon_widevine_simple(
+                        form_url, challenge, cookie
+                    )
+                    cdm.parse_license(session_id, license_bytes)
+                    for key in cdm.get_keys(session_id):
+                        key_hex = key.key.hex()
+                        for candidate in _kid_variants(key.key_id):
+                            if candidate in requested:
+                                resolved[candidate] = key_hex
+                except Exception as exc:
+                    simple_failures.append(f"{kid}: {exc}")
+                finally:
+                    try:
+                        cdm.close(session_id)
+                    except Exception:
+                        pass
+            if resolved and all(kid in resolved for kid in requested):
+                return WidevineResolution(
+                    resolved, failures=simple_failures, kids=list(requested)
+                )
+    failures = list(simple_failures)
     for kid, track in requested.items():
+        if kid in resolved:
+            continue
         session_id = None
         try:
             pssh = PSSH(track["pssh"])

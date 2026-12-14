@@ -1197,6 +1197,58 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["nerid"], "nonce")
         self.assertNotIn("desiredResources", query)
 
+    def test_amazon_auth_cookie_keeps_only_auth_cookies(self):
+        cookie = (
+            "session-id=x; ubid-main-av=u; x-main-av=v; "
+            "at-main-av=a; foo=b"
+        )
+        self.assertEqual(
+            app_module._amazon_auth_cookie(cookie),
+            "ubid-main-av=u; x-main-av=v; at-main-av=a",
+        )
+
+    def test_post_amazon_widevine_simple_uses_cookie_only(self):
+        class Response:
+            def read(self, _size):
+                return json.dumps(
+                    {
+                        "widevine2License": {
+                            "license": base64.b64encode(b"license").decode()
+                        }
+                    }
+                ).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=Response(),
+        ) as urlopen:
+            result = app_module._post_amazon_widevine_simple(
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?desiredResources=Widevine2License",
+                b"challenge",
+                "ubid-main-av=u; x-main-av=v; at-main-av=a",
+            )
+        self.assertEqual(result, b"license")
+        request = urlopen.call_args.args[0]
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(
+            headers["cookie"],
+            "ubid-main-av=u; x-main-av=v; at-main-av=a",
+        )
+        self.assertEqual(
+            headers["content-type"], "application/x-www-form-urlencoded"
+        )
+        body = request.data.decode()
+        self.assertIn("widevine2Challenge=Y2hhbGxlbmdl", body)
+        self.assertIn("includeHdcpTestKeyInLicense=true", body)
+
     def test_amazon_widevine_service_certificate_decodes_license(self):
         url = (
             "https://atv-ps-eu.primevideo.com/cdp/catalog/"
