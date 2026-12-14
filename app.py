@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.19-dev"
-APP_DISPLAY_VERSION = "2.0.19-dev"
+APP_VERSION = "2.0.20-dev"
+APP_DISPLAY_VERSION = "2.0.20-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3104,6 +3104,7 @@ def _amazon_widevine_host(tld):
 
 def _amazon_widevine_simple_url(license_auth, cookie_header=""):
     candidate = str((license_auth or {}).get("url") or "").strip()
+    parts = None
     query = {}
     if candidate:
         try:
@@ -3121,35 +3122,41 @@ def _amazon_widevine_simple_url(license_auth, cookie_header=""):
     ).strip()
     if not asin:
         return ""
-    tld = _amazon_cookie_tld(cookie_header)
-    if not tld and candidate:
-        try:
-            host = (urlsplit(candidate).hostname or "").lower()
-        except ValueError:
-            host = ""
-        match = re.search(r"amazon\.([a-z.]+)$", host)
-        if match:
-            tld = match.group(1).strip(".")
-    params = [
-        ("deviceID", ""),
-        ("deviceTypeID", "AOAGZA014O5RE"),
-        ("firmware", "1"),
-        ("asin", asin),
-        ("consumptionType", "Streaming"),
-        ("desiredResources", "Widevine2License"),
-        ("resourceUsage", "ImmediateConsumption"),
-        ("videoMaterialType", "Feature"),
-        ("userWatchSessionId", "x"),
-    ]
-    return urlunsplit(
-        (
-            "https",
-            _amazon_widevine_host(tld),
-            "/cdp/catalog/GetPlaybackResources",
-            urlencode(params),
-            "",
-        )
+    params = dict(query)
+    params.update(
+        {
+            "asin": asin,
+            "consumptionType": "Streaming",
+            "desiredResources": "Widevine2License",
+            "deviceDrmOverride": "CENC",
+            "deviceStreamingTechnologyOverride": "DASH",
+            "deviceTypeID": query.get("deviceTypeID") or "AOAGZA014O5RE",
+            "deviceVideoQualityOverride": "SD",
+            "firmware": query.get("firmware") or "1",
+            "resourceUsage": "ImmediateConsumption",
+            "videoMaterialType": query.get("videoMaterialType") or "Feature",
+        }
     )
+    if not query.get("deviceID"):
+        params["userWatchSessionId"] = "x"
+    if "gascEnabled" not in params:
+        params["gascEnabled"] = "false"
+    if parts and parts.path:
+        host = parts.netloc
+        path = parts.path
+    else:
+        tld = _amazon_cookie_tld(cookie_header)
+        if not tld and candidate:
+            try:
+                host = (urlsplit(candidate).hostname or "").lower()
+            except ValueError:
+                host = ""
+            match = re.search(r"amazon\.([a-z.]+)$", host)
+            if match:
+                tld = match.group(1).strip(".")
+        host = _amazon_widevine_host(tld)
+        path = "/cdp/catalog/GetPlaybackResources"
+    return urlunsplit(("https", host, path, urlencode(params), ""))
 
 
 def _amazon_license_error(payload):
@@ -3390,6 +3397,8 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
         for kid, track in requested.items():
             session_id = cdm.open()
             try:
+                if service_certificate:
+                    cdm.set_service_certificate(session_id, service_certificate)
                 pssh = PSSH(track["pssh"])
                 challenge = cdm.get_license_challenge(session_id, pssh)
                 license_bytes = _post_amazon_widevine_simple(
@@ -3773,6 +3782,11 @@ def augment_command_with_playready_keys(command, license_auth=None):
             cookie = _amazon_auth_cookie(raw_cookie)
             simple_url = _amazon_widevine_simple_url(license_auth, cookie)
             diagnostic_url = simple_url or widevine_url
+            source_url = str((license_auth or {}).get("url") or "")
+            try:
+                source_parts = urlsplit(source_url)
+            except ValueError:
+                source_parts = None
             cookie_names = ",".join(
                 item.split("=", 1)[0].strip()
                 for item in cookie.split(";")
@@ -3789,12 +3803,18 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 + (",".join(sorted({track["kid"] for track in wv_tracks})) or "-")
                 + "; missing="
                 + str(len(wv_missing))
-                + "; device=True; license-url=True; host="
+                + "; device=True; license-url=True; source-host="
+                + ((source_parts.hostname if source_parts else "") or "-")
+                + "; host="
                 + (widevine_parts.hostname or "-")
                 + "; path="
                 + (widevine_parts.path or "-")
+                + "; asin="
+                + str(widevine_query.get("asin") or "-")
                 + "; desired="
                 + str(widevine_query.get("desiredResources") or "-")
+                + "; quality="
+                + str(widevine_query.get("deviceVideoQualityOverride") or "-")
                 + "; cookies="
                 + (cookie_names or "-")
             )

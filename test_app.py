@@ -1217,36 +1217,45 @@ class PlayReadyResolverTests(unittest.TestCase):
             "ubid-acbde=de; x-acbde=xde; at-acbde=ade",
         )
 
-    def test_amazon_widevine_simple_url_matches_working_recipe(self):
+    def test_amazon_widevine_simple_url_preserves_capture_and_forces_sd(self):
         auth = {
             "url": (
                 "https://atv-ps-eu.primevideo.com/cdp/catalog/"
                 "GetPlaybackResources?asin=B0TEST&customerID=customer"
                 "&desiredResources=PlayReadyLicense&playerType=xp"
+                "&deviceVideoQualityOverride=HD"
             )
         }
         cookie = "ubid-acbde=de; x-acbde=xde; at-acbde=ade; session-id=x"
         url = app_module._amazon_widevine_simple_url(auth, cookie)
         parts = app_module.urlsplit(url)
         query = dict(app_module.parse_qsl(parts.query, keep_blank_values=True))
-        self.assertEqual(parts.hostname, "atv-ps-eu.amazon.de")
+        self.assertEqual(parts.hostname, "atv-ps-eu.primevideo.com")
         self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
-        self.assertEqual(
-            query,
-            {
-                "deviceID": "",
-                "deviceTypeID": "AOAGZA014O5RE",
-                "firmware": "1",
-                "asin": "B0TEST",
-                "consumptionType": "Streaming",
-                "desiredResources": "Widevine2License",
-                "resourceUsage": "ImmediateConsumption",
-                "videoMaterialType": "Feature",
-                "userWatchSessionId": "x",
-            },
+        self.assertEqual(query["asin"], "B0TEST")
+        self.assertEqual(query["customerID"], "customer")
+        self.assertEqual(query["playerType"], "xp")
+        self.assertEqual(query["desiredResources"], "Widevine2License")
+        self.assertEqual(query["resourceUsage"], "ImmediateConsumption")
+        self.assertEqual(query["deviceDrmOverride"], "CENC")
+        self.assertEqual(query["deviceStreamingTechnologyOverride"], "DASH")
+        self.assertEqual(query["deviceVideoQualityOverride"], "SD")
+
+    def test_amazon_widevine_simple_url_preserves_main_av_host(self):
+        auth = {
+            "url": (
+                "https://atv-ps.primevideo.com/cdp/catalog/GetPlaybackResources"
+                "?asin=B0TEST&desiredResources=Widevine2License"
+            )
+        }
+        cookie = (
+            "ubid-main-av=u; x-main-av=v; at-main-av=a; session-id=x"
         )
-        self.assertNotIn("customerID", query)
-        self.assertNotIn("playerType", query)
+        url = app_module._amazon_widevine_simple_url(auth, cookie)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query, keep_blank_values=True))
+        self.assertEqual(parts.hostname, "atv-ps.primevideo.com")
+        self.assertEqual(query["deviceVideoQualityOverride"], "SD")
 
     def test_amazon_license_error_exposes_downstream_reason(self):
         payload = {
