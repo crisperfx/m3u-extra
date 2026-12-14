@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.21-dev"
-APP_DISPLAY_VERSION = "2.0.21-dev"
+APP_VERSION = "2.0.22-dev"
+APP_DISPLAY_VERSION = "2.0.22-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -70,6 +70,12 @@ WIDEVINE_SERVICE_CERTIFICATE = os.environ.get(
     "WIDEVINE_SERVICE_CERTIFICATE",
     str(SETTINGS_DIR / "widevine-service-cert.b64"),
 ).strip()
+try:
+    WIDEVINE_PROBE_DELAY = max(
+        0.0, min(float(os.environ.get("WIDEVINE_PROBE_DELAY", "2")), 60.0)
+    )
+except (TypeError, ValueError):
+    WIDEVINE_PROBE_DELAY = 2.0
 PLAYREADY_LICENSE_URL = os.environ.get("PLAYREADY_LICENSE_URL", "").strip()
 PLAYREADY_LICENSE_HEADERS = os.environ.get("PLAYREADY_LICENSE_HEADERS", "").strip()
 PLAYREADY_SYSTEM_ID = "9a04f079-9840-4286-ab92-e65be0885f95"
@@ -1862,6 +1868,37 @@ def widevine_device_path():
     return path
 
 
+def _widevine_device_candidates(current=None):
+    directories = [SETTINGS_DIR]
+    if current:
+        try:
+            directories.append(Path(current).resolve().parent)
+        except OSError:
+            pass
+    candidates = {}
+    for directory in directories:
+        try:
+            for path in directory.glob("*.wvd"):
+                candidates[str(path.resolve())] = path.resolve()
+        except OSError:
+            continue
+    if current:
+        try:
+            candidates.pop(str(Path(current).resolve()), None)
+        except OSError:
+            pass
+
+    def rank(path):
+        name = path.name.lower()
+        if "28917" in name or "28919" in name:
+            return (0, name)
+        if name.startswith("device"):
+            return (2, name)
+        return (1, name)
+
+    return sorted(candidates.values(), key=rank)
+
+
 def widevine_service_certificate():
     value = WIDEVINE_SERVICE_CERTIFICATE
     if not value:
@@ -3346,8 +3383,10 @@ class PlayReadyResolution(dict):
 WidevineResolution = PlayReadyResolution
 
 
-def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
-    device_path = widevine_device_path()
+def acquire_widevine_keys(
+    tracks, manifest_headers, license_auth=None, device_path=None, allow_device_probe=True
+):
+    device_path = device_path or widevine_device_path()
     if not device_path:
         raise RuntimeError(
             f"Widevine-device niet gevonden (WIDEVINE_DEVICE={WIDEVINE_DEVICE!r})"
@@ -3466,7 +3505,43 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
                 except Exception:
                     pass
     if failures and not resolved:
-        raise RuntimeError("; ".join(failures[-4:]))
+        detail = "; ".join(failures[-4:])
+        cdm_denied = any(
+            token in detail
+            for token in (
+                "UnsupportedCdmVersion",
+                "untrusted_device",
+                "PRS.Dependency.DRM.Widevine",
+                "Denied",
+            )
+        )
+        if not allow_device_probe or not cdm_denied:
+            raise RuntimeError(detail)
+        probe_failures = []
+        for candidate in _widevine_device_candidates(device_path):
+            if WIDEVINE_PROBE_DELAY:
+                time.sleep(WIDEVINE_PROBE_DELAY)
+            app.logger.warning("Widevine: probeer alternatief device %s", candidate.name)
+            try:
+                result = acquire_widevine_keys(
+                    tracks,
+                    manifest_headers,
+                    license_auth,
+                    device_path=str(candidate),
+                    allow_device_probe=False,
+                )
+                if result:
+                    combined = (
+                        list(failures)
+                        + probe_failures
+                        + list(getattr(result, "failures", []) or [])
+                    )
+                    return WidevineResolution(
+                        dict(result), failures=combined, kids=list(requested)
+                    )
+            except Exception as exc:
+                probe_failures.append(f"{candidate.name}: {str(exc)[:300]}")
+        raise RuntimeError("; ".join((probe_failures or failures)[-6:]))
     return WidevineResolution(resolved, failures=failures, kids=list(requested))
 
 

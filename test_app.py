@@ -1197,6 +1197,29 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["nerid"], "nonce")
         self.assertNotIn("desiredResources", query)
 
+    def test_widevine_device_candidates_prioritize_recent_system_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp)
+            names = [
+                "device.wvd",
+                "samsung_old_4445_l3.wvd",
+                "device-1.wvd",
+                "samsung_28917_l3.wvd",
+                "samsung_28919_l3.wvd",
+            ]
+            for name in names:
+                (settings / name).write_bytes(b"x")
+            with mock.patch.object(app_module, "SETTINGS_DIR", settings):
+                candidates = app_module._widevine_device_candidates(
+                    str(settings / "device.wvd")
+                )
+        selected = [path.name for path in candidates]
+        self.assertEqual(
+            selected[:2], ["samsung_28917_l3.wvd", "samsung_28919_l3.wvd"]
+        )
+        self.assertNotIn("device.wvd", selected)
+        self.assertIn("device-1.wvd", selected)
+
     def test_amazon_auth_cookie_keeps_only_auth_cookies(self):
         cookie = (
             "session-id=x; ubid-main=u; x-main=v; at-main=a; "
