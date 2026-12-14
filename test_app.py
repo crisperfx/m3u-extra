@@ -1199,13 +1199,69 @@ class PlayReadyResolverTests(unittest.TestCase):
 
     def test_amazon_auth_cookie_keeps_only_auth_cookies(self):
         cookie = (
-            "session-id=x; ubid-main-av=u; x-main-av=v; "
-            "at-main-av=a; foo=b"
+            "session-id=x; ubid-main=u; x-main=v; at-main=a; "
+            "ubid-main=u; foo=b"
         )
         self.assertEqual(
             app_module._amazon_auth_cookie(cookie),
-            "ubid-main-av=u; x-main-av=v; at-main-av=a",
+            "ubid-main=u; x-main=v; at-main=a",
         )
+
+    def test_amazon_auth_cookie_prefers_marketplace_cookies(self):
+        cookie = (
+            "ubid-main=u; x-main=v; at-main=a; "
+            "ubid-acbde=de; x-acbde=xde; at-acbde=ade; ubid-acbde=de"
+        )
+        self.assertEqual(
+            app_module._amazon_auth_cookie(cookie),
+            "ubid-acbde=de; x-acbde=xde; at-acbde=ade",
+        )
+
+    def test_amazon_widevine_simple_url_matches_working_recipe(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?asin=B0TEST&customerID=customer"
+                "&desiredResources=PlayReadyLicense&playerType=xp"
+            )
+        }
+        cookie = "ubid-acbde=de; x-acbde=xde; at-acbde=ade; session-id=x"
+        url = app_module._amazon_widevine_simple_url(auth, cookie)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query, keep_blank_values=True))
+        self.assertEqual(parts.hostname, "atv-ps-eu.amazon.de")
+        self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
+        self.assertEqual(
+            query,
+            {
+                "deviceID": "",
+                "deviceTypeID": "AOAGZA014O5RE",
+                "firmware": "1",
+                "asin": "B0TEST",
+                "consumptionType": "Streaming",
+                "desiredResources": "Widevine2License",
+                "resourceUsage": "ImmediateConsumption",
+                "videoMaterialType": "Feature",
+                "userWatchSessionId": "x",
+            },
+        )
+        self.assertNotIn("customerID", query)
+        self.assertNotIn("playerType", query)
+
+    def test_amazon_license_error_exposes_downstream_reason(self):
+        payload = {
+            "errorsByResource": {
+                "Widevine2License": {
+                    "errorCode": "PRS.Dependency.DRM.Widevine.UnsupportedCdmVersion",
+                    "downstreamReason": "untrusted_device",
+                    "message": "Cannot complete request.",
+                }
+            }
+        }
+        detail = app_module._amazon_license_error(payload)
+        self.assertIn("Cannot complete request.", detail)
+        self.assertIn("UnsupportedCdmVersion", detail)
+        self.assertIn("untrusted_device", detail)
 
     def test_post_amazon_widevine_simple_uses_cookie_only(self):
         class Response:
@@ -1233,14 +1289,14 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "https://atv-ps-eu.primevideo.com/cdp/catalog/"
                 "GetPlaybackResources?desiredResources=Widevine2License",
                 b"challenge",
-                "ubid-main-av=u; x-main-av=v; at-main-av=a",
+                "ubid-main=u; x-main=v; at-main=a",
             )
         self.assertEqual(result, b"license")
         request = urlopen.call_args.args[0]
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(
             headers["cookie"],
-            "ubid-main-av=u; x-main-av=v; at-main-av=a",
+            "ubid-main=u; x-main=v; at-main=a",
         )
         self.assertEqual(
             headers["content-type"], "application/x-www-form-urlencoded"

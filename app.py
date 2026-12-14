@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.17-dev"
-APP_DISPLAY_VERSION = "2.0.17-dev"
+APP_VERSION = "2.0.18-dev"
+APP_DISPLAY_VERSION = "2.0.18-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3032,20 +3032,162 @@ def _amazon_widevine_service_certificate(url, headers):
 
 
 AMAZON_AUTH_COOKIE_RE = re.compile(
-    r"^(?:ubid-|x-main|x-acb|at-main|at-acb)", re.I
+    r"^(?:ubid|x|at)-(?:acb[a-z.]*|main(?:-av)?)$", re.I
 )
 
 
 def _amazon_auth_cookie(cookie_header):
-    parts = []
+    parsed = []
+    seen = set()
     for item in str(cookie_header or "").split(";"):
         item = item.strip()
         if not item:
             continue
         name = item.split("=", 1)[0].strip()
-        if AMAZON_AUTH_COOKIE_RE.match(name):
-            parts.append(item)
-    return "; ".join(parts)
+        key = name.lower()
+        if not AMAZON_AUTH_COOKIE_RE.match(key) or key in seen:
+            continue
+        seen.add(key)
+        parsed.append((key, item))
+    if not parsed:
+        return ""
+    suffix = ""
+    for key, _item in parsed:
+        match = re.match(r"^ubid-acb([a-z.]+)$", key)
+        if match:
+            suffix = match.group(1).strip(".")
+            if suffix:
+                break
+    lookup = dict(parsed)
+    acb_group = [f"{prefix}-acb{suffix}" for prefix in ("ubid", "x", "at")] if suffix else []
+    main_group = [f"{prefix}-main" for prefix in ("ubid", "x", "at")]
+    main_av_group = [f"{prefix}-main-av" for prefix in ("ubid", "x", "at")]
+    if acb_group and all(name in lookup for name in acb_group):
+        preferred = acb_group
+    elif all(name in lookup for name in main_group):
+        preferred = main_group
+    elif all(name in lookup for name in main_av_group):
+        preferred = main_av_group
+    else:
+        preferred = acb_group + main_group + main_av_group
+        for key in lookup:
+            if re.match(r"^(?:ubid|x|at)-acb", key):
+                preferred.append(key)
+    ordered = []
+    seen_order = set()
+    for name in preferred:
+        if name in lookup and name not in seen_order:
+            seen_order.add(name)
+            ordered.append(lookup[name])
+    if ordered:
+        return "; ".join(ordered)
+    return "; ".join(item for _key, item in parsed)
+
+
+def _amazon_cookie_tld(cookie_header):
+    for item in str(cookie_header or "").split(";"):
+        name = item.split("=", 1)[0].strip().lower()
+        match = re.match(r"^ubid-acb([a-z.]+)$", name)
+        if match:
+            tld = match.group(1).strip(".")
+            if tld:
+                return tld
+    return ""
+
+
+def _amazon_widevine_host(tld):
+    tld = str(tld or "com").strip(".").lower()
+    if tld == "com":
+        return "atv-ps.amazon.com"
+    return f"atv-ps-eu.amazon.{tld}"
+
+
+def _amazon_widevine_simple_url(license_auth, cookie_header=""):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    query = {}
+    if candidate:
+        try:
+            parts = urlsplit(candidate)
+        except ValueError:
+            parts = None
+        if parts and parts.scheme in ("http", "https") and parts.netloc:
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    asin = str(
+        query.get("asin")
+        or query.get("titleId")
+        or (license_auth or {}).get("asin")
+        or (license_auth or {}).get("titleId")
+        or ""
+    ).strip()
+    if not asin:
+        return ""
+    tld = _amazon_cookie_tld(cookie_header)
+    if not tld and candidate:
+        try:
+            host = (urlsplit(candidate).hostname or "").lower()
+        except ValueError:
+            host = ""
+        match = re.search(r"amazon\.([a-z.]+)$", host)
+        if match:
+            tld = match.group(1).strip(".")
+    params = [
+        ("deviceID", ""),
+        ("deviceTypeID", "AOAGZA014O5RE"),
+        ("firmware", "1"),
+        ("asin", asin),
+        ("consumptionType", "Streaming"),
+        ("desiredResources", "Widevine2License"),
+        ("resourceUsage", "ImmediateConsumption"),
+        ("videoMaterialType", "Feature"),
+        ("userWatchSessionId", "x"),
+    ]
+    return urlunsplit(
+        (
+            "https",
+            _amazon_widevine_host(tld),
+            "/cdp/catalog/GetPlaybackResources",
+            urlencode(params),
+            "",
+        )
+    )
+
+
+def _amazon_license_error(payload):
+    if not isinstance(payload, dict):
+        return ""
+    candidates = []
+    error = payload.get("error")
+    if error:
+        candidates.append(error)
+    errors = payload.get("errorsByResource")
+    if isinstance(errors, dict):
+        for value in errors.values():
+            if isinstance(value, dict):
+                candidates.append(value)
+        if not candidates:
+            candidates.append(errors)
+    elif errors:
+        candidates.append(errors)
+    for item in candidates:
+        if isinstance(item, dict):
+            message = item.get("message") or item.get("description") or ""
+            code = (
+                item.get("errorCode")
+                or item.get("code")
+                or item.get("type")
+                or ""
+            )
+            downstream = item.get("downstreamReason") or ""
+            detail = str(message) if message else ""
+            if code:
+                detail = f"{detail} [{code}]" if detail else f"[{code}]"
+            if downstream:
+                detail = f"{detail} (downstream={downstream})"
+            if detail:
+                return detail
+        elif item:
+            return str(item)
+    return ""
 
 
 def _post_amazon_widevine_simple(url, challenge, cookie_header):
@@ -3094,12 +3236,7 @@ def _post_amazon_widevine_simple(url, challenge, cookie_header):
             return base64.b64decode(encoded)
         except Exception:
             return str(encoded).encode("utf-8")
-    error = payload.get("error") or payload.get("errorsByResource")
-    if isinstance(error, dict):
-        code = error.get("errorCode") or error.get("type") or error.get("code")
-        detail = error.get("message") or code
-    else:
-        detail = str(error) if error else ""
+    detail = _amazon_license_error(payload)
     raise RuntimeError(
         f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
     )
@@ -3140,23 +3277,7 @@ def _post_widevine_license(url, challenge, headers):
             return base64.b64decode(encoded)
         except Exception:
             return str(encoded).encode("utf-8")
-    errors = payload.get("errorsByResource") or {}
-    error = None
-    if isinstance(errors, dict):
-        for name in ("Widevine2License", "widevineLicense", "widevine2License"):
-            if errors.get(name):
-                error = errors[name]
-                break
-        if error is None and errors:
-            error = errors
-    if error is None:
-        error = payload.get("error")
-    if isinstance(error, dict):
-        message = error.get("message")
-        code = error.get("errorCode") or error.get("type") or error.get("code")
-        detail = f"{message} [{code}]" if message and code else message or code
-    else:
-        detail = str(error) if error else ""
+    detail = _amazon_license_error(payload)
     raise RuntimeError(
         f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
     )
@@ -3202,12 +3323,7 @@ def _post_amazon_widevine_json(
             return base64.b64decode(encoded)
         except Exception:
             return str(encoded).encode("utf-8")
-    error = data.get("error") or data.get("errorsByResource")
-    if isinstance(error, dict):
-        code = error.get("errorCode") or error.get("type") or error.get("code")
-        detail = error.get("message") or code
-    else:
-        detail = str(error) if error else ""
+    detail = _amazon_license_error(data)
     raise RuntimeError(
         f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
     )
@@ -3265,38 +3381,37 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
         requested.setdefault(track["kid"], track)
     device = Device.load(device_path)
     cdm = Cdm.from_device(device)
+    raw_cookie = headers.get("cookie") or headers.get("Cookie") or ""
+    cookie = _amazon_auth_cookie(raw_cookie)
+    simple_url = _amazon_widevine_simple_url(license_auth, cookie)
     resolved = {}
     simple_failures = []
-    if form_url and _is_amazon_license_url(form_url):
-        cookie = _amazon_auth_cookie(
-            headers.get("cookie") or headers.get("Cookie") or ""
-        )
-        if cookie:
-            for kid, track in requested.items():
-                session_id = cdm.open()
-                try:
-                    pssh = PSSH(track["pssh"])
-                    challenge = cdm.get_license_challenge(session_id, pssh)
-                    license_bytes = _post_amazon_widevine_simple(
-                        form_url, challenge, cookie
-                    )
-                    cdm.parse_license(session_id, license_bytes)
-                    for key in cdm.get_keys(session_id):
-                        key_hex = key.key.hex()
-                        for candidate in _kid_variants(key.key_id):
-                            if candidate in requested:
-                                resolved[candidate] = key_hex
-                except Exception as exc:
-                    simple_failures.append(f"{kid}: {exc}")
-                finally:
-                    try:
-                        cdm.close(session_id)
-                    except Exception:
-                        pass
-            if resolved and all(kid in resolved for kid in requested):
-                return WidevineResolution(
-                    resolved, failures=simple_failures, kids=list(requested)
+    if simple_url and _is_amazon_license_url(simple_url) and cookie:
+        for kid, track in requested.items():
+            session_id = cdm.open()
+            try:
+                pssh = PSSH(track["pssh"])
+                challenge = cdm.get_license_challenge(session_id, pssh)
+                license_bytes = _post_amazon_widevine_simple(
+                    simple_url, challenge, cookie
                 )
+                cdm.parse_license(session_id, license_bytes)
+                for key in cdm.get_keys(session_id):
+                    key_hex = key.key.hex()
+                    for candidate in _kid_variants(key.key_id):
+                        if candidate in requested:
+                            resolved[candidate] = key_hex
+            except Exception as exc:
+                simple_failures.append(f"form@{kid}: {exc}")
+            finally:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+        if resolved and all(kid in resolved for kid in requested):
+            return WidevineResolution(
+                resolved, failures=simple_failures, kids=list(requested)
+            )
     failures = list(simple_failures)
     for kid, track in requested.items():
         if kid in resolved:
@@ -3326,9 +3441,11 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
                     if candidate in requested:
                         resolved[candidate] = key_hex
             if kid not in resolved:
-                failures.append(f"{kid}: geen matching key in respons")
+                failures.append(
+                    f"{'json' if use_json else 'form'}@{kid}: geen matching key in respons"
+                )
         except Exception as exc:
-            failures.append(f"{kid}: {exc}")
+            failures.append(f"{'json' if use_json else 'form'}@{kid}: {exc}")
         finally:
             if session_id is not None:
                 try:
@@ -3651,7 +3768,17 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 notes.append(f"Widevine: manifest niet leesbaar ({exc}).")
                 return command, added, notes
             wv_missing = [track for track in wv_tracks if track["kid"] not in existing]
-            widevine_parts = urlsplit(widevine_url)
+            auth_headers = (license_auth or {}).get("headers") or {}
+            raw_cookie = auth_headers.get("cookie") or auth_headers.get("Cookie") or ""
+            cookie = _amazon_auth_cookie(raw_cookie)
+            simple_url = _amazon_widevine_simple_url(license_auth, cookie)
+            diagnostic_url = simple_url or widevine_url
+            cookie_names = ",".join(
+                item.split("=", 1)[0].strip()
+                for item in cookie.split(";")
+                if item.split("=", 1)[0].strip()
+            )
+            widevine_parts = urlsplit(diagnostic_url)
             widevine_query = dict(
                 parse_qsl(widevine_parts.query, keep_blank_values=True)
             )
@@ -3662,10 +3789,14 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 + (",".join(sorted({track["kid"] for track in wv_tracks})) or "-")
                 + "; missing="
                 + str(len(wv_missing))
-                + "; device=True; license-url=True; path="
+                + "; device=True; license-url=True; host="
+                + (widevine_parts.hostname or "-")
+                + "; path="
                 + (widevine_parts.path or "-")
                 + "; desired="
                 + str(widevine_query.get("desiredResources") or "-")
+                + "; cookies="
+                + (cookie_names or "-")
             )
             if not wv_missing:
                 return command, added, notes
