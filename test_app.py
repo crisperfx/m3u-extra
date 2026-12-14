@@ -2358,6 +2358,26 @@ class TitleMetadataTests(unittest.TestCase):
             "Omerta S01E03",
         )
 
+    def test_prime_video_series_name_strips_provider_and_season_label(self):
+        self.assertEqual(
+            app_module.normalize_series_name(
+                "Prime Video_ Fallout - seizoen 1 S01E01"
+            ),
+            "Fallout S01E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Prime Video_ Fallout - seizoen 1 S01E01"}
+            ),
+            "Fallout S01E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Prime Video_ Fallout", "season": "1", "episode": "1"}
+            ),
+            "Fallout S01E01",
+        )
+
     def test_series_title_from_meta_normalizes_raw_site_name(self):
         self.assertEqual(
             app_module.title_from_meta(

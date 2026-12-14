@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.29-dev"
-APP_DISPLAY_VERSION = "2.0.29-dev"
+APP_VERSION = "2.0.30-dev"
+APP_DISPLAY_VERSION = "2.0.30-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -549,10 +549,30 @@ def safe_name(value, limit=120):
     return name or "download"
 
 
+def _clean_series_label(value):
+    name = safe_name(str(value or ""), limit=120)
+    name = re.sub(
+        r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", name, flags=re.I
+    ).strip()
+    name = re.sub(
+        r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s*$", "", name, flags=re.I
+    ).strip()
+    match = re.match(
+        r"^(?P<title>.+?)\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s+"
+        r"(?P<code>S\d{1,3}E\d{1,4})\b",
+        name,
+        re.I,
+    )
+    if match:
+        title = match.group("title").strip(" -–—:|")
+        return f"{title} {match.group('code').upper()}"
+    return name
+
+
 def title_from_meta(meta):
     if not isinstance(meta, dict):
         return None
-    title = safe_name(meta.get("title"), limit=120)
+    title = _clean_series_label(meta.get("title"))
     if not title or title == "download":
         return None
     year_match = re.search(r"(?:19|20)\d{2}", str(meta.get("year") or ""))
@@ -562,7 +582,10 @@ def title_from_meta(meta):
     except (TypeError, ValueError):
         season = episode = None
     if season and episode:
-        return f"{title} S{season:02d}E{episode:02d}"
+        base = re.sub(
+            r"\s*S\d{1,3}E\d{1,4}\b.*$", "", title, flags=re.I
+        ).strip()
+        return f"{base or title} S{season:02d}E{episode:02d}"
     normalized = normalize_series_name(title)
     if normalized:
         return normalized
@@ -579,7 +602,7 @@ def is_series_title(name):
 def normalize_series_name(value):
     if not value:
         return None
-    name = safe_name(str(value), limit=120)
+    name = _clean_series_label(value)
     if not name or name == "download":
         return None
     if is_series_title(name):
