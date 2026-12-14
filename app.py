@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.22-dev"
-APP_DISPLAY_VERSION = "2.0.22-dev"
+APP_VERSION = "2.0.23-dev"
+APP_DISPLAY_VERSION = "2.0.23-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3844,6 +3844,7 @@ def augment_command_with_playready_keys(command, license_auth=None):
     existing = decryption_key_kids(args)
     widevine_url = _amazon_widevine_license_url(license_auth)
     if widevine_url:
+        widevine_fallback = False
         if not widevine_device_path():
             notes.append(
                 "Widevine: device niet gevonden (WIDEVINE_DEVICE="
@@ -3911,7 +3912,8 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 )
             except Exception as exc:
                 notes.append(f"Widevine: sleutels ophalen mislukt ({exc}).")
-                return command, added, notes
+                resolved = {}
+                widevine_fallback = True
             for track in wv_missing:
                 kid = track["kid"]
                 key = resolved.get(kid)
@@ -3931,7 +3933,9 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 details = list(getattr(resolved, "failures", []) or [])
                 if details:
                     notes.append("Widevine-diagnostiek: " + "; ".join(details[-8:]))
-            return command, added, notes
+                widevine_fallback = True
+            if not widevine_fallback:
+                return command, added, notes
     try:
         tracks, manifest_headers = discover_playready_tracks(args)
         if not tracks:

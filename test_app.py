@@ -1988,6 +1988,38 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertIn("HTTP 403", diagnostic)
         self.assertIn(self.KID_TWO, diagnostic)
 
+    def test_augment_falls_back_to_playready_after_widevine_failure(self):
+        license_auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources?asin=x&customerID=y",
+            "headers": {"cookie": "ubid-main-av=a; x-main-av=b; at-main-av=c"},
+            "customerID": "y",
+        }
+        wv_track = {"kid": self.KID_ONE, "pssh": "AAAA"}
+        pr_track = {"kid": self.KID_TWO, "pssh": "BBBB"}
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="dev.wvd"
+        ), mock.patch.object(
+            app_module, "discover_widevine_tracks", return_value=([wv_track], {})
+        ), mock.patch.object(
+            app_module, "acquire_widevine_keys", return_value={}
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=([pr_track], {})
+        ), mock.patch.object(
+            app_module,
+            "acquire_playready_keys",
+            return_value={self.KID_TWO: self.KEY_TWO},
+        ):
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                self.BASE, license_auth
+            )
+        self.assertEqual(added, [self.KID_TWO])
+        self.assertIn(f'--key "{self.KID_TWO}:{self.KEY_TWO}"', result)
+        diagnostic = " ".join(notes)
+        self.assertIn("Widevine: geen sleutels verkregen", diagnostic)
+        self.assertNotIn("PlayReady: device niet gevonden", diagnostic)
+
     def test_augment_skips_when_key_already_present(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
         pending = [{"kid": self.KID_ONE, "pssh": "AAAA"}]
