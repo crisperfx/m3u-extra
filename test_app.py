@@ -1588,8 +1588,11 @@ class PlayReadyResolverTests(unittest.TestCase):
             "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
             "GetPlayReadyLicense?titleId=amzn1.dv.gti.test"
         )
+        encoded_soap = base64.b64encode(
+            b"<?xml version='1.0'?><soap:Envelope></soap:Envelope>"
+        ).decode()
         response_text = json.dumps(
-            {"playReadyLicense": {"license": "license"}}
+            {"playReadyLicense": {"license": encoded_soap}}
         )
         with mock.patch.object(
             app_module, "_post_amazon_license_request", return_value=response_text
@@ -1601,7 +1604,9 @@ class PlayReadyResolverTests(unittest.TestCase):
                 "envelope",
                 "handoff",
             )
-        self.assertEqual(result, "license")
+        self.assertEqual(
+            result, "<?xml version='1.0'?><soap:Envelope></soap:Envelope>"
+        )
         headers = post_mock.call_args.args[2]
         self.assertEqual(headers["Content-Type"], "text/plain")
         self.assertEqual(headers["Accept"], "*/*")

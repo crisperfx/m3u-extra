@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.26-dev"
-APP_DISPLAY_VERSION = "2.0.26-dev"
+APP_VERSION = "2.0.27-dev"
+APP_DISPLAY_VERSION = "2.0.27-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2999,6 +2999,17 @@ def _post_amazon_license_request(url, data, headers):
     return response.text
 
 
+def _decode_playready_license_response(value):
+    text = str(value or "")
+    try:
+        decoded = base64.b64decode(text, validate=True).decode("utf-8")
+    except Exception:
+        return text
+    if "Envelope" in decoded and "<" in decoded:
+        return decoded
+    return text
+
+
 def _post_playready_license(url, challenge, headers):
     is_amazon = _is_amazon_license_url(url)
     text = None
@@ -3033,7 +3044,7 @@ def _post_playready_license(url, challenge, headers):
     license_data = payload.get("playReadyLicense") or {}
     encoded = license_data.get("encodedLicenseResponse")
     if encoded:
-        return encoded
+        return _decode_playready_license_response(encoded)
     errors = payload.get("errorsByResource") or {}
     error = None
     if isinstance(errors, dict):
@@ -3104,7 +3115,7 @@ def _post_amazon_playready_json(
     if not encoded:
         encoded = data.get("license") or data.get("encodedLicenseResponse")
     if encoded:
-        return encoded
+        return _decode_playready_license_response(encoded)
     detail = _amazon_license_error(data)
     raise RuntimeError(
         f"Amazon PlayReady-licentie mislukt: {detail or 'onbekende fout'}"
