@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.24-dev"
-APP_DISPLAY_VERSION = "2.0.24-dev"
+APP_VERSION = "2.0.25-dev"
+APP_DISPLAY_VERSION = "2.0.25-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2451,6 +2451,8 @@ def _amazon_widevine_webplayer_url(license_auth):
         return ""
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return ""
+    if "/playback/drm-vod/getwidevinelicense" in parts.path.lower():
+        return candidate
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     title_id = str(query.get("titleId") or query.get("asin") or "").strip()
     if not title_id:
@@ -3344,12 +3346,11 @@ def _post_amazon_widevine_json(
         "playbackEnvelope": playback_envelope,
         "sessionHandoffToken": session_handoff_token,
         "licenseChallenge": base64.b64encode(value).decode("ascii"),
-        "deviceCapabilityFamily": "WebPlayer",
     }
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     request_headers = dict(headers or {})
-    _set_header(request_headers, "Content-Type", "application/json")
-    _set_header(request_headers, "Accept", "application/json")
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
     text = _post_amazon_license_request(url, body, request_headers)
     if text is None:
         raise RuntimeError("Amazon Widevine-licentie kon niet verzonden worden")

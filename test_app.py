@@ -1167,13 +1167,13 @@ class PlayReadyResolverTests(unittest.TestCase):
             )
         self.assertEqual(result, b"license")
         headers = post_mock.call_args.args[2]
-        self.assertEqual(headers["Content-Type"], "application/json")
-        self.assertEqual(headers["Accept"], "application/json")
+        self.assertEqual(headers["Content-Type"], "text/plain")
+        self.assertEqual(headers["Accept"], "*/*")
         body = json.loads(post_mock.call_args.args[1])
         self.assertEqual(body["playbackEnvelope"], "envelope")
         self.assertEqual(body["sessionHandoffToken"], "handoff")
         self.assertTrue(body["includeHdcpTestKey"])
-        self.assertEqual(body["deviceCapabilityFamily"], "WebPlayer")
+        self.assertNotIn("deviceCapabilityFamily", body)
         self.assertEqual(
             body["licenseChallenge"],
             base64.b64encode(b"challenge").decode(),
@@ -1196,6 +1196,17 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["uxLocale"], "en_US")
         self.assertEqual(query["nerid"], "nonce")
         self.assertNotIn("desiredResources", query)
+
+    def test_amazon_widevine_webplayer_url_preserves_license_capture(self):
+        captured = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/GetWidevineLicense"
+            "?deviceID=device&deviceTypeID=type&gascEnabled=true"
+            "&marketplaceID=market&uxLocale=nl_NL&firmware=1"
+            "&titleId=amzn1.dv.gti.test&nerid=nonce"
+        )
+        self.assertEqual(
+            app_module._amazon_widevine_webplayer_url({"url": captured}), captured
+        )
 
     def test_widevine_device_candidates_prioritize_recent_system_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
