@@ -3523,6 +3523,34 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertEqual(job.status, "needs_selection")
         self.assertEqual(job.streams.info()["audio"][0]["track"], "15")
 
+    def test_enqueue_job_keeps_subtitle_import_without_new_keys(self):
+        command = (
+            "N_m3u8DL-RE https://example.com/index.mpd "
+            "--save-name Test -M format=mkv"
+        )
+        augmented = (
+            command + ' --mux-import "path=subs/nl.srt:lang=nl:name=Nederlands"'
+        )
+        with (
+            mock.patch.object(app_module, "_jobs", {}),
+            mock.patch.object(
+                app_module,
+                "augment_command_with_playready_keys",
+                return_value=(
+                    augmented,
+                    [],
+                    ["Ondertiteling: 1 TTML(s) toegevoegd (nl)."],
+                ),
+            ),
+            mock.patch.object(app_module, "write_archived_info"),
+        ):
+            job = app_module.enqueue_job(
+                command, app_module.parse_command(command), queue=True
+            )
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        self.assertIn("--mux-import", job.argv)
+
     def test_probe_argv_adds_skip_download_and_selects_all_without_filters(self):
         argv = ["N_m3u8DL-RE", "https://example.com/index.mpd"]
         expected = argv + [

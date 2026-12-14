@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.32-dev"
-APP_DISPLAY_VERSION = "2.0.32-dev"
+APP_VERSION = "2.0.33-dev"
+APP_DISPLAY_VERSION = "2.0.33-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -5898,7 +5898,7 @@ def enqueue_job(
     augmented, added_keys, playready_notes = augment_command_with_playready_keys(
         command, license_auth
     )
-    if added_keys:
+    if augmented != command:
         try:
             argv = parse_command(augmented, title_override=title_override)
             command = augmented
