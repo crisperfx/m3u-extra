@@ -67,6 +67,28 @@
     }
   }
 
+  function isTtml(url) {
+    return /\.ttml2?(?:$|\?)/i.test(String(url || "")) ||
+      /timedtext/i.test(String(url || ""));
+  }
+
+  function captureTtml(text, url) {
+    const match = String(text || "").match(
+      /\b(?:xml:lang|lang)=["']([^"']+)["']/i
+    );
+    const languageCode = match ? match[1] : "und";
+    console.info("[Crisperfx] Prime TTML:", languageCode);
+    window.postMessage(
+      {
+        type: "CRISPERFX_AMAZON_TTML",
+        titleId: titleIdOf(url),
+        languageCode,
+        url: String(url || "")
+      },
+      "*"
+    );
+  }
+
   function capture(text, url) {
     try {
       const data = JSON.parse(text);
@@ -125,6 +147,16 @@
                 .catch(() => {});
             })
             .catch(() => {});
+        } else if (isTtml(url)) {
+          promise
+            .then((response) => {
+              response
+                .clone()
+                .text()
+                .then((text) => captureTtml(text, url))
+                .catch(() => {});
+            })
+            .catch(() => {});
         }
       } catch (error) {
         /* never break the page request */
@@ -143,6 +175,8 @@
     this.addEventListener("load", () => {
       if (isPlayback(this.__crisperfxUrl)) {
         capture(this.responseText, this.__crisperfxUrl);
+      } else if (isTtml(this.__crisperfxUrl)) {
+        captureTtml(this.responseText, this.__crisperfxUrl);
       }
     });
     return originalSend.apply(this, args);

@@ -374,6 +374,21 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
       chrome.storage.local.set({ wp2AmazonCustomerID: customerID });
       return;
     }
+    if (message.type === "amazonTtml") {
+      const url = String(message.url || "").slice(0, 8000);
+      if (!url) return;
+      const languageCode = String(message.languageCode || "und").slice(0, 40);
+      console.info("[Crisperfx] Prime TTML:", languageCode);
+      chrome.storage.local.set({
+        wp2AmazonTtml: {
+          url,
+          languageCode,
+          titleId: String(message.titleId || "").trim(),
+          updatedAt: Date.now()
+        }
+      });
+      return;
+    }
     if (message.type === "amazonSubtitles") {
       const subtitles = (Array.isArray(message.subtitles) ? message.subtitles : [])
         .slice(0, 200)
