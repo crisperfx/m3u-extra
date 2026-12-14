@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.27-dev"
-APP_DISPLAY_VERSION = "2.0.27-dev"
+APP_VERSION = "2.0.28-dev"
+APP_DISPLAY_VERSION = "2.0.28-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2369,6 +2369,17 @@ def _amazon_playback_os(quality):
     return "Windows", "10.0"
 
 
+def _amazon_nerid():
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    stamp = int(time.time() * 1000)
+    epoch = []
+    for _ in range(7):
+        epoch.append(alphabet[stamp % 64])
+        stamp //= 64
+    rand = "".join(alphabet[byte % 64] for byte in os.urandom(15))
+    return "".join(reversed(epoch)) + rand + "00"
+
+
 def _amazon_playready_license_url(license_auth):
     candidate = str((license_auth or {}).get("url") or "").strip()
     if not candidate or not _is_amazon_license_url(candidate):
@@ -2452,7 +2463,7 @@ def _amazon_playready_webplayer_url(license_auth):
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return ""
     if "/playback/drm-vod/getplayreadylicense" in parts.path.lower():
-        return candidate
+        return _with_query_value(candidate, "nerid", _amazon_nerid())
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     title_id = str(query.get("titleId") or query.get("asin") or "").strip()
     if not title_id:
@@ -2465,7 +2476,7 @@ def _amazon_playready_webplayer_url(license_auth):
         "uxLocale": query.get("uxLocale") or "en_US",
         "firmware": query.get("firmware") or "1",
         "titleId": title_id,
-        "nerid": query.get("nerid") or "",
+        "nerid": _amazon_nerid(),
     }
     return urlunsplit(
         (
@@ -2489,7 +2500,7 @@ def _amazon_widevine_webplayer_url(license_auth):
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return ""
     if "/playback/drm-vod/getwidevinelicense" in parts.path.lower():
-        return candidate
+        return _with_query_value(candidate, "nerid", _amazon_nerid())
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     title_id = str(query.get("titleId") or query.get("asin") or "").strip()
     if not title_id:
@@ -2502,7 +2513,7 @@ def _amazon_widevine_webplayer_url(license_auth):
         "uxLocale": "en_US",
         "firmware": query.get("firmware", "1"),
         "titleId": title_id,
-        "nerid": query.get("nerid") or uuid.uuid4().hex[:24],
+        "nerid": _amazon_nerid(),
     }
     return urlunsplit(
         (

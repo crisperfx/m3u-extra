@@ -1080,9 +1080,14 @@ class PlayReadyResolverTests(unittest.TestCase):
             "&marketplaceID=market&uxLocale=nl_NL&firmware=1"
             "&titleId=amzn1.dv.gti.test&nerid=nonce"
         )
-        self.assertEqual(
-            app_module._amazon_playready_webplayer_url({"url": captured}), captured
-        )
+        url = app_module._amazon_playready_webplayer_url({"url": captured})
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetPlayReadyLicense")
+        self.assertEqual(query["titleId"], "amzn1.dv.gti.test")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
 
     def test_amazon_playready_webplayer_url_builds_from_playback_resources(self):
         auth = {
@@ -1097,7 +1102,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         query = dict(app_module.parse_qsl(parts.query))
         self.assertEqual(parts.path, "/playback/drm-vod/GetPlayReadyLicense")
         self.assertEqual(query["titleId"], "B0TEST")
-        self.assertEqual(query["nerid"], "nonce")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
         self.assertEqual(query["gascEnabled"], "true")
         self.assertNotIn("desiredResources", query)
 
@@ -1222,7 +1228,8 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(parts.path, "/playback/drm-vod/GetWidevineLicense")
         self.assertEqual(query["titleId"], "B0TEST")
         self.assertEqual(query["uxLocale"], "en_US")
-        self.assertEqual(query["nerid"], "nonce")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
         self.assertNotIn("desiredResources", query)
 
     def test_amazon_widevine_webplayer_url_preserves_license_capture(self):
@@ -1232,9 +1239,14 @@ class PlayReadyResolverTests(unittest.TestCase):
             "&marketplaceID=market&uxLocale=nl_NL&firmware=1"
             "&titleId=amzn1.dv.gti.test&nerid=nonce"
         )
-        self.assertEqual(
-            app_module._amazon_widevine_webplayer_url({"url": captured}), captured
-        )
+        url = app_module._amazon_widevine_webplayer_url({"url": captured})
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetWidevineLicense")
+        self.assertEqual(query["titleId"], "amzn1.dv.gti.test")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
 
     def test_widevine_device_candidates_prioritize_recent_system_ids(self):
         with tempfile.TemporaryDirectory() as tmp:
