@@ -323,6 +323,48 @@ if (
   );
 }
 
+function ttmlLanguage(text) {
+  const match = String(text || "").match(
+    /\b(?:xml:lang|lang)=["']([^"']+)["']/i
+  );
+  return match ? match[1] : "";
+}
+
+if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onCompleted) {
+  chrome.webRequest.onCompleted.addListener(
+    (details) => {
+      if (!details || details.tabId === undefined || details.tabId < 0) return;
+      const url = String(details.url || "");
+      if (!/\.ttml2?(?:$|\?)/i.test(url) && !/timedtext/i.test(url)) return;
+      fetch(url, { credentials: "include" })
+        .then((response) => response.text())
+        .then((text) => {
+          const languageCode = ttmlLanguage(text) || "und";
+          console.info("[Crisperfx] Prime TTML:", languageCode);
+          chrome.storage.local.set({
+            wp2AmazonTtml: {
+              url,
+              languageCode,
+              tabId: details.tabId,
+              updatedAt: Date.now()
+            }
+          });
+          try {
+            chrome.tabs.sendMessage(
+              details.tabId,
+              { type: "amazonTtmlLanguage", languageCode },
+              () => void chrome.runtime.lastError
+            );
+          } catch (error) {
+            /* ignore */
+          }
+        })
+        .catch(() => {});
+    },
+    { urls: ["*://*.pv-cdn.net/*"] }
+  );
+}
+
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message) => {
     if (!message) return;

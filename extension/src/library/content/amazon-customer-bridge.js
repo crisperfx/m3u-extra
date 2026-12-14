@@ -26,3 +26,13 @@ window.addEventListener("message", (event) => {
     }
   }
 });
+
+if (chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((message) => {
+    if (!message || message.type !== "amazonTtmlLanguage") return;
+    console.info(
+      "[Crisperfx] Prime TTML:",
+      String(message.languageCode || "und")
+    );
+  });
+}
