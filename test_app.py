@@ -2426,6 +2426,11 @@ class TitleMetadataTests(unittest.TestCase):
                             "languageCode": "nl-NL",
                         },
                         {
+                            "url": "https://example.test/nl-narrative.ttml2",
+                            "languageCode": "nl-NL",
+                            "type": "narrative",
+                        },
+                        {
                             "url": "https://example.test/de.ttml2",
                             "languageCode": "de-DE",
                         },
@@ -2457,6 +2462,7 @@ class TitleMetadataTests(unittest.TestCase):
             )
         self.assertEqual(len(imports), 1)
         self.assertIn("lang=nl", imports[0])
+        self.assertNotIn("narrative", imports[0])
         self.assertIn("1 TTML", note)
 
     def test_series_title_from_meta_normalizes_raw_site_name(self):

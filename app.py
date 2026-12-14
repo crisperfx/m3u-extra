@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.34-dev"
-APP_DISPLAY_VERSION = "2.0.34-dev"
+APP_VERSION = "2.0.35-dev"
+APP_DISPLAY_VERSION = "2.0.35-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4189,6 +4189,17 @@ def _ttml_to_srt(text):
     return ("\n\n".join(blocks) + "\n") if blocks else ""
 
 
+def _subtitle_entry_priority(entry):
+    kind = str((entry or {}).get("type") or "").lower()
+    if "narrative" in kind:
+        return 3
+    if "forced" in kind:
+        return 2
+    if "sdh" in kind:
+        return 1
+    return 0
+
+
 def _amazon_subtitle_mux_imports(args, license_auth, languages=None):
     if languages is None:
         selector = stream_selectors(args).get("subtitle", "")
@@ -4222,6 +4233,15 @@ def _amazon_subtitle_mux_imports(args, license_auth, languages=None):
     ]
     if not selected:
         return [], f"Ondertiteling: geen match voor {wanted_label}."
+    best = {}
+    for entry in selected:
+        language = _subtitle_language_key(entry["languageCode"])
+        current = best.get(language)
+        if current is None or _subtitle_entry_priority(entry) < _subtitle_entry_priority(
+            current
+        ):
+            best[language] = entry
+    selected = list(best.values())
     folder = Path(tempfile.mkdtemp(prefix="prime-subs-"))
     imports = []
     languages = []
