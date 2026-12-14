@@ -3745,6 +3745,26 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertIn("--mux-import", info["command"])
         self.assertEqual(info["external_subtitles"][0]["languageCode"], "nl")
 
+    def test_replace_external_subtitles_disables_mpd_subtitle_selection(self):
+        command = (
+            "N_m3u8DL-RE https://example.com/index.mpd "
+            '-ss "for=all" -M format=mkv'
+        )
+        fragment = '--mux-import "path=nl.srt:lang=nl:name=nl"'
+        with mock.patch.object(
+            app_module,
+            "_amazon_subtitle_mux_imports",
+            return_value=([fragment], "Ondertiteling: 1 TTML(s) toegevoegd (nl)."),
+        ):
+            result, note = app_module._replace_amazon_subtitle_imports(
+                command, {}, ["nl"]
+            )
+        tokens = shlex.split(result)
+        self.assertEqual(tokens.count("-ss"), 1)
+        self.assertEqual(tokens[tokens.index("-ss") + 1], "id=^$:for=all")
+        self.assertIn("--mux-import", tokens)
+        self.assertIn("1 TTML", note)
+
     def test_external_subtitle_entries_parse_mux_imports(self):
         entries = app_module._external_subtitle_entries_from_argv(
             [

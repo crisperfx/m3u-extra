@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.35-dev"
-APP_DISPLAY_VERSION = "2.0.35-dev"
+APP_VERSION = "2.0.36-dev"
+APP_DISPLAY_VERSION = "2.0.36-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4291,6 +4291,18 @@ def _external_subtitle_entries_from_argv(argv):
     return entries
 
 
+def _apply_external_subtitle_args(args, imports):
+    result = list(args)
+    if not imports:
+        return result
+    result, _ = strip_option(result, "-ss")
+    result, _ = strip_option(result, "--select-subtitle")
+    result += ["-ss", "id=^$:for=all"]
+    for fragment in imports:
+        result += shlex.split(fragment)
+    return result
+
+
 def _replace_amazon_subtitle_imports(command, license_auth, languages):
     try:
         tokens = shlex.split(command, posix=True)
@@ -4300,15 +4312,15 @@ def _replace_amazon_subtitle_imports(command, license_auth, languages):
         return command, ""
     args = tokens[1:]
     args, _ = strip_option(args, "--mux-import")
-    base_command = shlex.join([tokens[0]] + args)
     imports, note = _amazon_subtitle_mux_imports(
         args, license_auth, languages=languages
     )
     if imports:
-        return base_command.rstrip() + " " + " ".join(imports), note
+        args = _apply_external_subtitle_args(args, imports)
+        return shlex.join([tokens[0]] + args), note
     if languages:
         return command, note
-    return base_command, note
+    return shlex.join([tokens[0]] + args), note
 
 
 def augment_command_with_playready_keys(command, license_auth=None):
@@ -4335,7 +4347,10 @@ def augment_command_with_playready_keys(command, license_auth=None):
             notes.append(f"Ondertiteling: ophalen mislukt ({exc}).")
         else:
             if subtitle_imports:
-                command = command.rstrip() + " " + " ".join(subtitle_imports)
+                command = shlex.join(
+                    [tokens[0]]
+                    + _apply_external_subtitle_args(args, subtitle_imports)
+                )
             if subtitle_note:
                 notes.append(subtitle_note)
     widevine_url = _amazon_widevine_license_url(license_auth)
