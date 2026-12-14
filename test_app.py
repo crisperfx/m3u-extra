@@ -4006,6 +4006,13 @@ class EffectiveResolutionTests(unittest.TestCase):
             "The Odyssey (2026)",
         )
 
+    def test_resolution_label_uses_width_for_widescreen(self):
+        self.assertEqual(app_module._resolution_label(1920, 1080), "1080p")
+        self.assertEqual(app_module._resolution_label(1920, 800), "1080p")
+        self.assertEqual(app_module._resolution_label(1280, 720), "720p")
+        self.assertEqual(app_module._resolution_label(1440, 1080), "1080p")
+        self.assertEqual(app_module._resolution_label(3840, 1600), "2160p")
+
     def test_apply_effective_resolution_renames_output(self):
         directory = Path(tempfile.mkdtemp(dir=app_module.DOWNLOAD_DIR))
         settings_dir = Path(tempfile.mkdtemp(dir=app_module.DOWNLOAD_DIR))

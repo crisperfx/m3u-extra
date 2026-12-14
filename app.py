@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.30-dev"
-APP_DISPLAY_VERSION = "2.0.30-dev"
+APP_VERSION = "2.0.31-dev"
+APP_DISPLAY_VERSION = "2.0.31-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1056,6 +1056,21 @@ def strip_name_tags(name, tags):
     return re.sub(r"\s+", " ", result).strip()
 
 
+def _resolution_label(width, height):
+    try:
+        width = int(width)
+        height = int(height)
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 and height <= 0:
+        return None
+    if width > 0 and height > 0 and width >= height:
+        height = max(height, round(width * 9 / 16))
+    elif width > 0 and height <= 0:
+        height = round(width * 9 / 16)
+    return f"{height}p" if height > 0 else None
+
+
 def probe_video_resolution(path):
     binary = shutil.which(str(FFPROBE_BINARY)) if FFPROBE_BINARY else None
     if not binary or not Path(binary).exists():
@@ -1067,11 +1082,11 @@ def probe_video_resolution(path):
                 "-v",
                 "error",
                 "-select_streams",
-                "v:0",
+                "v",
                 "-show_entries",
-                "stream=height",
+                "stream=width,height",
                 "-of",
-                "default=noprint_wrappers=1:nokey=1",
+                "csv=p=0",
                 str(path),
             ],
             capture_output=True,
@@ -1081,12 +1096,15 @@ def probe_video_resolution(path):
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    heights = []
+    labels = []
     for line in result.stdout.splitlines():
-        match = re.fullmatch(r"\s*(\d{3,4})\s*", line)
-        if match:
-            heights.append(int(match.group(1)))
-    return f"{max(heights)}p" if heights else None
+        match = re.fullmatch(r"\s*(\d+)\s*,\s*(\d+)\s*", line)
+        if not match:
+            continue
+        label = _resolution_label(match.group(1), match.group(2))
+        if label:
+            labels.append((int(label[:-1]), label))
+    return max(labels)[1] if labels else None
 
 
 def find_output_video(job):
@@ -1114,9 +1132,11 @@ def apply_effective_resolution(job):
         return None
     video = find_output_video(job)
     if video is None:
+        app.logger.warning("resolutie-tag: geen mediabestand gevonden in %s", job.save_dir)
         return None
     resolution = probe_video_resolution(video)
     if not resolution:
+        app.logger.warning("resolutie-tag: geen resolutie voor %s", video)
         return None
     settings = load_settings()
     uploader = clean_tag(settings.get("uploader_tag"))
@@ -1128,6 +1148,7 @@ def apply_effective_resolution(job):
     if uploader:
         file_tags.append(uploader)
     new_name = append_name_tags(base_name, file_tags)
+    app.logger.warning("resolutie-tag: %s -> %s", old_name, new_name)
     directory = video.parent
     renamed_file = False
     for path in sorted(directory.iterdir()):
