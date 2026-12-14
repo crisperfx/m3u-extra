@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.25-dev"
-APP_DISPLAY_VERSION = "2.0.25-dev"
+APP_VERSION = "2.0.26-dev"
+APP_DISPLAY_VERSION = "2.0.26-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2441,6 +2441,43 @@ def _amazon_widevine_license_url(license_auth):
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
 
 
+def _amazon_playready_webplayer_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    if "/playback/drm-vod/getplayreadylicense" in parts.path.lower():
+        return candidate
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    if not title_id:
+        return ""
+    cleaned = {
+        "deviceID": query.get("deviceID") or query.get("deviceId") or "",
+        "deviceTypeID": query.get("deviceTypeID") or "",
+        "gascEnabled": "true",
+        "marketplaceID": query.get("marketplaceID") or "",
+        "uxLocale": query.get("uxLocale") or "en_US",
+        "firmware": query.get("firmware") or "1",
+        "titleId": title_id,
+        "nerid": query.get("nerid") or "",
+    }
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/playback/drm-vod/GetPlayReadyLicense",
+            urlencode({key: value for key, value in cleaned.items() if value}),
+            "",
+        )
+    )
+
+
 def _amazon_widevine_webplayer_url(license_auth):
     candidate = str((license_auth or {}).get("url") or "").strip()
     if not candidate or not _is_amazon_license_url(candidate):
@@ -3032,6 +3069,48 @@ def _post_playready_license(url, challenge, headers):
     raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail}")
 
 
+def _post_amazon_playready_json(
+    url,
+    challenge,
+    headers,
+    playback_envelope,
+    session_handoff_token,
+    packaging_format="MPEG_DASH",
+):
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    payload = {
+        "packagingFormat": str(packaging_format or "MPEG_DASH"),
+        "playbackEnvelope": playback_envelope,
+        "sessionHandoffToken": session_handoff_token,
+        "licenseChallenge": base64.b64encode(value).decode("ascii"),
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request_headers = dict(headers or {})
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
+    text = _post_amazon_license_request(url, body, request_headers)
+    if text is None:
+        raise RuntimeError("Amazon PlayReady-licentie kon niet verzonden worden")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    license_data = data.get("playReadyLicense") or data.get("playReady2License") or {}
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = data.get("license") or data.get("encodedLicenseResponse")
+    if encoded:
+        return encoded
+    detail = _amazon_license_error(data)
+    raise RuntimeError(
+        f"Amazon PlayReady-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
 def _amazon_widevine_service_certificate(url, headers):
     from pywidevine.cdm import Cdm
 
@@ -3569,6 +3648,17 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     failures = []
     kids_found = list(requested)
     amazon_customer_id = ""
+    webplayer_url = _amazon_playready_webplayer_url(license_auth)
+    playback_envelope = str(
+        (license_auth or {}).get("playbackEnvelope") or ""
+    ).strip()
+    session_handoff_token = str(
+        (license_auth or {}).get("sessionHandoffToken") or ""
+    ).strip()
+    use_json = bool(webplayer_url and playback_envelope and session_handoff_token)
+    app.logger.warning(
+        "PlayReady route=%s", "webplayer" if use_json else "form"
+    )
     if license_auth and _is_amazon_license_url(str((license_auth or {}).get("url") or "")):
         amazon_headers = _playready_license_headers(
             manifest_headers,
@@ -3593,8 +3683,8 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
             failures.append(f"{kid}: geen WRM-header")
             continue
         wrm = wrm_headers[0]
-        urls = _playready_license_urls(wrm, license_auth)
-        if amazon_customer_id:
+        urls = [webplayer_url] if use_json else _playready_license_urls(wrm, license_auth)
+        if amazon_customer_id and not use_json:
             urls = [
                 _with_query_value(url, "customerID", amazon_customer_id)
                 if _is_amazon_license_url(url)
@@ -3626,7 +3716,16 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                             wrm,
                             rev_lists=rev_lists,
                         )
-                    response_text = _post_playready_license(url, challenge, headers)
+                    if use_json:
+                        response_text = _post_amazon_playready_json(
+                            url,
+                            challenge,
+                            headers,
+                            playback_envelope,
+                            session_handoff_token,
+                        )
+                    else:
+                        response_text = _post_playready_license(url, challenge, headers)
                     cdm.parse_license(session_id, response_text)
                     returned_kids = []
                     for key in cdm.get_keys(session_id):

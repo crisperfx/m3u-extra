@@ -1073,6 +1073,34 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(query["operatingSystemName"], "Windows")
         self.assertEqual(query["operatingSystemVersion"], "10.0")
 
+    def test_amazon_playready_webplayer_url_preserves_license_capture(self):
+        captured = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/GetPlayReadyLicense"
+            "?deviceID=device&deviceTypeID=type&gascEnabled=true"
+            "&marketplaceID=market&uxLocale=nl_NL&firmware=1"
+            "&titleId=amzn1.dv.gti.test&nerid=nonce"
+        )
+        self.assertEqual(
+            app_module._amazon_playready_webplayer_url({"url": captured}), captured
+        )
+
+    def test_amazon_playready_webplayer_url_builds_from_playback_resources(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources"
+                "?asin=B0TEST&deviceID=device&deviceTypeID=type"
+                "&marketplaceID=market&uxLocale=nl_NL&firmware=1&nerid=nonce"
+            )
+        }
+        url = app_module._amazon_playready_webplayer_url(auth)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetPlayReadyLicense")
+        self.assertEqual(query["titleId"], "B0TEST")
+        self.assertEqual(query["nerid"], "nonce")
+        self.assertEqual(query["gascEnabled"], "true")
+        self.assertNotIn("desiredResources", query)
+
     def test_parse_widevine_tracks_inherits_adaptation_set_pssh(self):
         pssh_data = base64.b64encode(
             b"\x12\x10" + uuid.UUID(self.KID_ONE).bytes
@@ -1555,6 +1583,39 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertIn("playReadyChallenge=PHNvYXAvPg%3D%3D", body)
         self.assertNotIn("includeHdcpTestKeyInLicense", body)
 
+    def test_post_amazon_playready_json_uses_webplayer_payload(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+            "GetPlayReadyLicense?titleId=amzn1.dv.gti.test"
+        )
+        response_text = json.dumps(
+            {"playReadyLicense": {"license": "license"}}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_amazon_playready_json(
+                url,
+                b"challenge",
+                {"Content-Type": "application/x-www-form-urlencoded"},
+                "envelope",
+                "handoff",
+            )
+        self.assertEqual(result, "license")
+        headers = post_mock.call_args.args[2]
+        self.assertEqual(headers["Content-Type"], "text/plain")
+        self.assertEqual(headers["Accept"], "*/*")
+        body = json.loads(post_mock.call_args.args[1])
+        self.assertEqual(body["packagingFormat"], "MPEG_DASH")
+        self.assertEqual(body["playbackEnvelope"], "envelope")
+        self.assertEqual(body["sessionHandoffToken"], "handoff")
+        self.assertEqual(
+            body["licenseChallenge"],
+            base64.b64encode(b"challenge").decode(),
+        )
+        self.assertNotIn("includeHdcpTestKey", body)
+        self.assertNotIn("deviceCapabilityFamily", body)
+
     def test_post_amazon_license_reports_capitalized_error_resource(self):
         url = (
             "https://atv-ps-eu.primevideo.com/cdp/catalog/"
@@ -1996,6 +2057,70 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertEqual(
             post_calls[2]["Content-Type"], "text/xml; charset=utf-8"
         )
+
+    def test_acquire_playready_keys_uses_webplayer_json_route(self):
+        key_bytes = bytes.fromhex("22" * 16)
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.wrm_headers = [object()]
+
+        class FakeKey:
+            key = key_bytes
+            key_id = uuid.UUID(self.KID_ONE)
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(self, session_id, wrm):
+                return b"challenge"
+
+            def parse_license(self, session_id, response_text):
+                return None
+
+            def get_keys(self, session_id):
+                return [FakeKey()]
+
+        license_auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetPlayReadyLicense?titleId=amzn1.dv.gti.test&nerid=nonce"
+            ),
+            "playbackEnvelope": "envelope",
+            "sessionHandoffToken": "handoff",
+        }
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch(
+            "pyplayready.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pyplayready.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pyplayready.system.pssh.PSSH", FakePSSH
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", return_value=""
+        ), mock.patch.object(
+            app_module,
+            "_playready_license_urls",
+            side_effect=AssertionError("form route should not be used"),
+        ), mock.patch.object(
+            app_module, "_post_amazon_playready_json", return_value="license"
+        ) as post_mock, mock.patch.object(
+            app_module, "_post_playready_license"
+        ) as form_mock:
+            result = app_module.acquire_playready_keys(
+                [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}, license_auth
+            )
+        self.assertEqual(result[self.KID_ONE], key_bytes.hex())
+        self.assertEqual(post_mock.call_args.args[3], "envelope")
+        self.assertEqual(post_mock.call_args.args[4], "handoff")
+        form_mock.assert_not_called()
 
     def test_augment_adds_missing_playready_keys(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
