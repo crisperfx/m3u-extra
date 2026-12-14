@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.20-dev"
-APP_DISPLAY_VERSION = "2.0.20-dev"
+APP_VERSION = "2.0.21-dev"
+APP_DISPLAY_VERSION = "2.0.21-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3391,9 +3391,13 @@ def acquire_widevine_keys(tracks, manifest_headers, license_auth=None):
     raw_cookie = headers.get("cookie") or headers.get("Cookie") or ""
     cookie = _amazon_auth_cookie(raw_cookie)
     simple_url = _amazon_widevine_simple_url(license_auth, cookie)
+    simple_form_route = bool(
+        simple_url
+        and urlsplit(simple_url).path.endswith("/GetPlaybackResources")
+    )
     resolved = {}
     simple_failures = []
-    if simple_url and _is_amazon_license_url(simple_url) and cookie:
+    if simple_form_route and _is_amazon_license_url(simple_url) and cookie:
         for kid, track in requested.items():
             session_id = cdm.open()
             try:
@@ -3781,6 +3785,10 @@ def augment_command_with_playready_keys(command, license_auth=None):
             raw_cookie = auth_headers.get("cookie") or auth_headers.get("Cookie") or ""
             cookie = _amazon_auth_cookie(raw_cookie)
             simple_url = _amazon_widevine_simple_url(license_auth, cookie)
+            simple_form_route = bool(
+                simple_url
+                and urlsplit(simple_url).path.endswith("/GetPlaybackResources")
+            )
             diagnostic_url = simple_url or widevine_url
             source_url = str((license_auth or {}).get("url") or "")
             try:
@@ -3803,7 +3811,9 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 + (",".join(sorted({track["kid"] for track in wv_tracks})) or "-")
                 + "; missing="
                 + str(len(wv_missing))
-                + "; device=True; license-url=True; source-host="
+                + "; device=True; license-url=True; route="
+                + ("form" if simple_form_route else "webplayer")
+                + "; source-host="
                 + ((source_parts.hostname if source_parts else "") or "-")
                 + "; host="
                 + (widevine_parts.hostname or "-")
