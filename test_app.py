@@ -1434,6 +1434,73 @@ class PlayReadyResolverTests(unittest.TestCase):
         )
         self.assertEqual(post_query["customerID"], "customer")
 
+    def test_acquire_widevine_keys_does_not_probe_when_disabled(self):
+        class FakePSSH:
+            def __init__(self, value):
+                self.value = value
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def set_service_certificate(self, session_id, certificate):
+                return None
+
+            def get_license_challenge(self, session_id, pssh):
+                return b"challenge"
+
+            def parse_license(self, session_id, license_message):
+                return None
+
+            def get_keys(self, session_id):
+                return []
+
+        candidates = mock.patch.object(
+            app_module, "_widevine_device_candidates", return_value=["dev-0.wvd"]
+        )
+        with candidates as candidate_mock, mock.patch.object(
+            app_module, "WIDEVINE_PROBE_ENABLED", False
+        ), mock.patch.object(
+            app_module, "WIDEVINE_SERVICE_CERTIFICATE", ""
+        ), mock.patch.object(
+            app_module,
+            "_amazon_widevine_license_url",
+            return_value="https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources?desiredResources=Widevine2License",
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_webplayer_url", return_value=""
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_simple_url", return_value=""
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", return_value=""
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_service_certificate", return_value=b"cert"
+        ), mock.patch.object(
+            app_module,
+            "_post_widevine_license",
+            side_effect=RuntimeError("Denied.UnsupportedCdmVersion"),
+        ), mock.patch(
+            "pywidevine.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pywidevine.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pywidevine.pssh.PSSH", FakePSSH
+        ):
+            with self.assertRaises(RuntimeError):
+                app_module.acquire_widevine_keys(
+                    [{"kid": self.KID_ONE, "pssh": "AAAA"}],
+                    {},
+                    {
+                        "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources?desiredResources=Widevine2License"
+                    },
+                    device_path="dev.wvd",
+                )
+        candidate_mock.assert_not_called()
+
     def test_amazon_license_headers_use_form_json(self):
         url = (
             "https://atv-ps-eu.primevideo.com/cdp/catalog/"
