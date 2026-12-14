@@ -1,15 +1,18 @@
-﻿import base64
+import base64
+import gzip
 import json
 import os
 import queue
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 import uuid
+import zlib
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -20,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.1"
-APP_DISPLAY_VERSION = "2.0.1"
+APP_VERSION = "2.0.36"
+APP_DISPLAY_VERSION = "2.0.36"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -60,9 +63,26 @@ LEGACY_SETTINGS_FILE = DOWNLOAD_DIR / ".settings.json"
 PLAYREADY_DEVICE = os.environ.get(
     "PLAYREADY_DEVICE", str(SETTINGS_DIR / "playready.prd")
 ).strip()
+WIDEVINE_DEVICE = os.environ.get(
+    "WIDEVINE_DEVICE", str(SETTINGS_DIR / "device.wvd")
+).strip()
+WIDEVINE_SERVICE_CERTIFICATE = os.environ.get(
+    "WIDEVINE_SERVICE_CERTIFICATE",
+    str(SETTINGS_DIR / "widevine-service-cert.b64"),
+).strip()
+WIDEVINE_PROBE_ENABLED = os.environ.get(
+    "WIDEVINE_PROBE_ENABLED", "false"
+).strip().lower() in ("1", "true", "yes", "on")
+try:
+    WIDEVINE_PROBE_DELAY = max(
+        0.0, min(float(os.environ.get("WIDEVINE_PROBE_DELAY", "2")), 60.0)
+    )
+except (TypeError, ValueError):
+    WIDEVINE_PROBE_DELAY = 2.0
 PLAYREADY_LICENSE_URL = os.environ.get("PLAYREADY_LICENSE_URL", "").strip()
 PLAYREADY_LICENSE_HEADERS = os.environ.get("PLAYREADY_LICENSE_HEADERS", "").strip()
 PLAYREADY_SYSTEM_ID = "9a04f079-9840-4286-ab92-e65be0885f95"
+WIDEVINE_SYSTEM_ID = "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 PLAYREADY_KEYFORMAT = "com.microsoft.playready"
 PLAYREADY_KEYFORMAT_UUID = "urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95"
 PLAYREADY_DATA_URI_PATTERN = re.compile(r"^data:[^,]*;base64,(.*)$", re.I | re.S)
@@ -529,10 +549,30 @@ def safe_name(value, limit=120):
     return name or "download"
 
 
+def _clean_series_label(value):
+    name = safe_name(str(value or ""), limit=120)
+    name = re.sub(
+        r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", name, flags=re.I
+    ).strip()
+    name = re.sub(
+        r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s*$", "", name, flags=re.I
+    ).strip()
+    match = re.match(
+        r"^(?P<title>.+?)\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s+"
+        r"(?P<code>S\d{1,3}E\d{1,4})\b",
+        name,
+        re.I,
+    )
+    if match:
+        title = match.group("title").strip(" -–—:|")
+        return f"{title} {match.group('code').upper()}"
+    return name
+
+
 def title_from_meta(meta):
     if not isinstance(meta, dict):
         return None
-    title = safe_name(meta.get("title"), limit=120)
+    title = _clean_series_label(meta.get("title"))
     if not title or title == "download":
         return None
     year_match = re.search(r"(?:19|20)\d{2}", str(meta.get("year") or ""))
@@ -542,7 +582,10 @@ def title_from_meta(meta):
     except (TypeError, ValueError):
         season = episode = None
     if season and episode:
-        return f"{title} S{season:02d}E{episode:02d}"
+        base = re.sub(
+            r"\s*S\d{1,3}E\d{1,4}\b.*$", "", title, flags=re.I
+        ).strip()
+        return f"{base or title} S{season:02d}E{episode:02d}"
     normalized = normalize_series_name(title)
     if normalized:
         return normalized
@@ -559,7 +602,7 @@ def is_series_title(name):
 def normalize_series_name(value):
     if not value:
         return None
-    name = safe_name(str(value), limit=120)
+    name = _clean_series_label(value)
     if not name or name == "download":
         return None
     if is_series_title(name):
@@ -569,7 +612,7 @@ def normalize_series_name(value):
         if not match:
             continue
         title = safe_name(match.group("title"), limit=120)
-        title = re.sub(r"[\s\-â€“â€”:|]+$", "", title).strip()
+        title = re.sub(r"[\s\-–—:|]+$", "", title).strip()
         season = int(match.group("season"))
         episode = int(match.group("episode"))
         if title and title != "download" and season and episode:
@@ -1013,6 +1056,21 @@ def strip_name_tags(name, tags):
     return re.sub(r"\s+", " ", result).strip()
 
 
+def _resolution_label(width, height):
+    try:
+        width = int(width)
+        height = int(height)
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 and height <= 0:
+        return None
+    if width > 0 and height > 0 and width >= height:
+        height = max(height, round(width * 9 / 16))
+    elif width > 0 and height <= 0:
+        height = round(width * 9 / 16)
+    return f"{height}p" if height > 0 else None
+
+
 def probe_video_resolution(path):
     binary = shutil.which(str(FFPROBE_BINARY)) if FFPROBE_BINARY else None
     if not binary or not Path(binary).exists():
@@ -1024,11 +1082,11 @@ def probe_video_resolution(path):
                 "-v",
                 "error",
                 "-select_streams",
-                "v:0",
+                "v",
                 "-show_entries",
-                "stream=height",
+                "stream=width,height",
                 "-of",
-                "default=noprint_wrappers=1:nokey=1",
+                "csv=p=0",
                 str(path),
             ],
             capture_output=True,
@@ -1038,12 +1096,15 @@ def probe_video_resolution(path):
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    heights = []
+    labels = []
     for line in result.stdout.splitlines():
-        match = re.fullmatch(r"\s*(\d{3,4})\s*", line)
-        if match:
-            heights.append(int(match.group(1)))
-    return f"{max(heights)}p" if heights else None
+        match = re.fullmatch(r"\s*(\d+)\s*,\s*(\d+)\s*", line)
+        if not match:
+            continue
+        label = _resolution_label(match.group(1), match.group(2))
+        if label:
+            labels.append((int(label[:-1]), label))
+    return max(labels)[1] if labels else None
 
 
 def find_output_video(job):
@@ -1071,9 +1132,11 @@ def apply_effective_resolution(job):
         return None
     video = find_output_video(job)
     if video is None:
+        app.logger.warning("resolutie-tag: geen mediabestand gevonden in %s", job.save_dir)
         return None
     resolution = probe_video_resolution(video)
     if not resolution:
+        app.logger.warning("resolutie-tag: geen resolutie voor %s", video)
         return None
     settings = load_settings()
     uploader = clean_tag(settings.get("uploader_tag"))
@@ -1085,6 +1148,7 @@ def apply_effective_resolution(job):
     if uploader:
         file_tags.append(uploader)
     new_name = append_name_tags(base_name, file_tags)
+    app.logger.warning("resolutie-tag: %s -> %s", old_name, new_name)
     directory = video.parent
     renamed_file = False
     for path in sorted(directory.iterdir()):
@@ -1253,7 +1317,7 @@ def parse_stream_line(raw):
         "language": language,
         "language_code": code,
         "track": track,
-        "details": " Â· ".join(details),
+        "details": " · ".join(details),
         "raw": line,
     }
 
@@ -1284,7 +1348,7 @@ def normalize_progress_item(item):
 
 
 def progress_key(item):
-    label = re.sub(r"[\sâ”â”€â€”-]+$", "", item.get("label", "")).strip()
+    label = re.sub(r"[\s━─—-]+$", "", item.get("label", "")).strip()
     return (item.get("kind"), re.sub(r"\s+", " ", label).lower())
 
 
@@ -1528,22 +1592,38 @@ _manifest_cache = {}
 _manifest_cache_lock = threading.Lock()
 
 
-def fetch_manifest_text(url, headers):
+def fetch_manifest_text(url, headers, fresh=False):
     if not url.lower().startswith(("http://", "https://")):
         return None
     key = (url, tuple(sorted((str(k), str(v)) for k, v in headers.items())))
     now = time.time()
-    with _manifest_cache_lock:
-        cached = _manifest_cache.get(key)
-        if cached and now - cached[0] < 30:
-            return cached[1]
+    if not fresh:
+        with _manifest_cache_lock:
+            cached = _manifest_cache.get(key)
+            if cached and now - cached[0] < 30:
+                return cached[1]
     request_headers = {"User-Agent": "Mozilla/5.0"}
-    request_headers.update(headers)
+    for name, value in (headers or {}).items():
+        if str(name).lower() == "accept-encoding":
+            continue
+        request_headers[str(name)] = value
+    request_headers["Accept-Encoding"] = "identity"
     text = None
     try:
         request = urllib.request.Request(url, headers=request_headers)
         with urllib.request.urlopen(request, timeout=10) as response:
-            text = response.read(2_000_000).decode("utf-8", "replace")
+            body = response.read(2_000_000)
+            content_encoding = (
+                response.headers.get("Content-Encoding") or ""
+            ).strip().lower()
+        if content_encoding == "gzip":
+            body = gzip.decompress(body)
+        elif content_encoding == "deflate":
+            try:
+                body = zlib.decompress(body)
+            except zlib.error:
+                body = zlib.decompress(body, -zlib.MAX_WBITS)
+        text = body.decode("utf-8", "replace")
     except Exception:
         return None
     with _manifest_cache_lock:
@@ -1828,6 +1908,61 @@ def playready_device_path():
     return path
 
 
+def widevine_device_path():
+    path = WIDEVINE_DEVICE
+    if not path or not os.path.exists(path):
+        return None
+    return path
+
+
+def _widevine_device_candidates(current=None):
+    directories = [SETTINGS_DIR]
+    if current:
+        try:
+            directories.append(Path(current).resolve().parent)
+        except OSError:
+            pass
+    candidates = {}
+    for directory in directories:
+        try:
+            for path in directory.glob("*.wvd"):
+                candidates[str(path.resolve())] = path.resolve()
+        except OSError:
+            continue
+    if current:
+        try:
+            candidates.pop(str(Path(current).resolve()), None)
+        except OSError:
+            pass
+
+    def rank(path):
+        name = path.name.lower()
+        if "28917" in name or "28919" in name:
+            return (0, name)
+        if name.startswith("device"):
+            return (2, name)
+        return (1, name)
+
+    return sorted(candidates.values(), key=rank)
+
+
+def widevine_service_certificate():
+    value = WIDEVINE_SERVICE_CERTIFICATE
+    if not value:
+        return None
+    try:
+        if os.path.exists(value):
+            text = Path(value).read_text(encoding="utf-8")
+        elif len(value) > 100 and re.fullmatch(r"[A-Za-z0-9+/=\s]+", value):
+            text = value
+        else:
+            return None
+    except OSError:
+        return None
+    text = re.sub(r"\s+", "", text)
+    return text or None
+
+
 def _kid_variants(value):
     variants = set()
     try:
@@ -2011,12 +2146,40 @@ def _hls_sub_playlist_urls(text, base_url):
     return urls
 
 
-def _fetch_manifest_texts(urls, headers):
+def _fetch_manifest_texts(urls, headers, fresh=False):
     if not urls:
         return []
     workers = min(16, len(urls))
     with ThreadPoolExecutor(max_workers=workers) as pool:
+        if fresh:
+            return list(
+                pool.map(lambda url: fetch_manifest_text(url, headers, fresh=True), urls)
+            )
         return list(pool.map(lambda url: fetch_manifest_text(url, headers), urls))
+
+
+def _playready_protection_info(container, inherited=None):
+    inherited_kid, inherited_pssh = inherited or (None, None)
+    kid = None
+    pssh = None
+    for protection in container:
+        if local_name(protection.tag) != "ContentProtection":
+            continue
+        scheme = str(protection.get("schemeIdUri") or "").lower()
+        for name, value in protection.attrib.items():
+            if local_name(name).lower() != "default_kid":
+                continue
+            candidate = normalize_kid(value)
+            if re.fullmatch(r"[0-9a-f]{32}", candidate):
+                kid = kid or candidate
+        if PLAYREADY_SYSTEM_ID in scheme or "playready" in scheme:
+            for child in protection.iter():
+                if local_name(child.tag).lower() != "pssh":
+                    continue
+                value = (child.text or "").strip()
+                if value:
+                    pssh = value
+    return kid or inherited_kid, pssh or inherited_pssh
 
 
 def parse_playready_tracks(text):
@@ -2030,51 +2193,158 @@ def parse_playready_tracks(text):
         root = ET.fromstring(text)
     except ET.ParseError:
         return tracks
-    for representation in root.iter():
-        if local_name(representation.tag) != "Representation":
+    for adaptation in root.iter():
+        if local_name(adaptation.tag) != "AdaptationSet":
             continue
-        kid = None
-        pssh = None
-        for protection in representation.iter():
-            if local_name(protection.tag) != "ContentProtection":
+        inherited = _playready_protection_info(adaptation)
+        for representation in adaptation:
+            if local_name(representation.tag) != "Representation":
                 continue
-            scheme = str(protection.get("schemeIdUri") or "").lower()
-            for name, value in protection.attrib.items():
-                if local_name(name).lower() != "default_kid":
-                    continue
-                candidate = normalize_kid(value)
-                if re.fullmatch(r"[0-9a-f]{32}", candidate):
-                    kid = kid or candidate
-            if PLAYREADY_SYSTEM_ID in scheme or "playready" in scheme:
-                for child in protection.iter():
-                    if local_name(child.tag).lower() != "pssh":
-                        continue
-                    value = (child.text or "").strip()
-                    if value:
-                        pssh = value
-        if not pssh:
-            continue
-        if not kid:
-            kid = _playready_kid_from_pssh(pssh)
-        if not kid:
-            continue
-        tracks.append({"kid": kid, "pssh": pssh})
+            kid, pssh = _playready_protection_info(representation, inherited)
+            if not pssh:
+                continue
+            if not kid:
+                kid = _playready_kid_from_pssh(pssh)
+            if not kid:
+                continue
+            tracks.append({"kid": kid, "pssh": pssh})
     return tracks
 
 
-def discover_playready_tracks(tokens):
+def _widevine_pssh_box(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        raw = base64.b64decode(text)
+    except Exception:
+        return None
+    if not raw:
+        return None
+    if len(raw) < 8 or raw[4:8] != b"pssh":
+        data = raw
+        raw = (
+            struct.pack(">I", 32 + len(data))
+            + b"pssh"
+            + b"\x00\x00\x00\x00"
+            + uuid.UUID(WIDEVINE_SYSTEM_ID).bytes
+            + struct.pack(">I", len(data))
+            + data
+        )
+    return base64.b64encode(raw).decode("ascii")
+
+
+def _widevine_pssh_from_kid(kid):
+    kid = normalize_kid(kid)
+    if not re.fullmatch(r"[0-9a-f]{32}", kid):
+        return None
+    data = b"\x12\x10" + uuid.UUID(kid).bytes
+    return _widevine_pssh_box(base64.b64encode(data).decode("ascii"))
+
+
+def _widevine_kid_from_pssh(pssh):
+    box = _widevine_pssh_box(pssh)
+    if not box:
+        return None
+    try:
+        raw = base64.b64decode(box)
+    except Exception:
+        return None
+    data = raw[32:]
+    index = data.find(b"\x12\x10")
+    if index < 0 or len(data) < index + 18:
+        return None
+    return data[index + 2 : index + 18].hex()
+
+
+def _widevine_protection_info(container, inherited=None):
+    inherited_kid, inherited_pssh = inherited or (None, None)
+    kid = None
+    pssh = None
+    for protection in container:
+        if local_name(protection.tag) != "ContentProtection":
+            continue
+        scheme = str(protection.get("schemeIdUri") or "").lower()
+        for name, value in protection.attrib.items():
+            if local_name(name).lower() != "default_kid":
+                continue
+            candidate = normalize_kid(value)
+            if re.fullmatch(r"[0-9a-f]{32}", candidate):
+                kid = kid or candidate
+        if WIDEVINE_SYSTEM_ID in scheme or "widevine" in scheme:
+            for child in protection.iter():
+                if local_name(child.tag).lower() != "pssh":
+                    continue
+                value = (child.text or "").strip()
+                if value:
+                    pssh = value
+    return kid or inherited_kid, pssh or inherited_pssh
+
+
+def parse_widevine_tracks(text):
+    tracks = []
+    if not text:
+        return tracks
+    stripped = text.lstrip("\ufeff \t\r\n")
+    if stripped.startswith("#EXTM3U") or "#EXT-X-" in stripped[:4096]:
+        return tracks
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return tracks
+    for adaptation in root.iter():
+        if local_name(adaptation.tag) != "AdaptationSet":
+            continue
+        inherited = _widevine_protection_info(adaptation)
+        for representation in adaptation:
+            if local_name(representation.tag) != "Representation":
+                continue
+            kid, pssh = _widevine_protection_info(representation, inherited)
+            pssh = _widevine_pssh_box(pssh) if pssh else _widevine_pssh_from_kid(kid)
+            if not pssh:
+                continue
+            if not kid:
+                kid = _widevine_kid_from_pssh(pssh)
+            if not kid:
+                continue
+            tracks.append({"kid": kid, "pssh": pssh})
+    return tracks
+
+
+def _playready_manifest_url(url):
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return url
+    if not parts.path:
+        return url
+    path = re.sub(r"_corrected(?=\.[^/]+$)", "", parts.path, count=1, flags=re.I)
+    if path == parts.path:
+        return url
+    return urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
+
+
+def _discover_drm_tracks(tokens, parser):
     headers = extract_headers(tokens)
-    sources = []
+    source_groups = []
+
+    def add_source(candidate):
+        preferred = _playready_manifest_url(candidate)
+        group = (preferred,) if preferred == candidate else (preferred, candidate)
+        if group not in source_groups:
+            source_groups.append(group)
+
     for candidate in manifest_urls(tokens):
         path = urlparse(candidate).path if "://" in candidate else candidate
         lower = path.lower()
-        if (lower.endswith(".mpd") or lower.endswith(".m3u8")) and candidate not in sources:
-            sources.append(candidate)
+        if lower.endswith(".mpd") or lower.endswith(".m3u8"):
+            add_source(candidate)
     outer = find_manifest_input(tokens)
-    if outer and outer not in sources:
-        sources.append(outer)
+    if outer:
+        add_source(outer)
     tracks = []
     seen = set()
+    fresh = _is_amazon_manifest(tokens)
 
     def add_tracks(parsed):
         for track in parsed:
@@ -2083,17 +2353,304 @@ def discover_playready_tracks(tokens):
             seen.add(track["kid"])
             tracks.append(track)
 
-    for source in sources:
-        text = fetch_manifest_text(source, headers)
-        if not text:
-            continue
-        add_tracks(parse_playready_tracks(text))
-        sub_urls = _hls_sub_playlist_urls(text, source)
-        if sub_urls:
-            for sub_text in _fetch_manifest_texts(sub_urls, headers):
-                if sub_text:
-                    add_tracks(parse_playready_tracks(sub_text))
+    for group in source_groups:
+        for source in group:
+            if fresh:
+                text = fetch_manifest_text(source, headers, fresh=True)
+            else:
+                text = fetch_manifest_text(source, headers)
+            if not text:
+                continue
+            before = len(tracks)
+            add_tracks(parser(text))
+            sub_urls = _hls_sub_playlist_urls(text, source)
+            if sub_urls:
+                for sub_text in _fetch_manifest_texts(sub_urls, headers, fresh=fresh):
+                    if sub_text:
+                        add_tracks(parser(sub_text))
+            if len(tracks) > before:
+                break
     return tracks, headers
+
+
+def discover_playready_tracks(tokens):
+    return _discover_drm_tracks(tokens, parse_playready_tracks)
+
+
+def discover_widevine_tracks(tokens):
+    return _discover_drm_tracks(tokens, parse_widevine_tracks)
+
+
+def _is_amazon_license_url(url):
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    if host == "primevideo.com" or host.endswith(".primevideo.com"):
+        return True
+    return bool(re.search(r"(?:^|\.)amazon\.[a-z.]+$", host))
+
+
+def _wrm_pssh_from_kid(kid):
+    kid = normalize_kid(kid)
+    if not re.fullmatch(r"[0-9a-f]{32}", kid):
+        return None
+    value = base64.b64encode(uuid.UUID(kid).bytes_le).decode("ascii")
+    xml = (
+        '<WRMHEADER version="4.1.0.0"><DATA><PROTECTINFO>'
+        f'<KID VALUE="{value}" ALGID="AESCTR"/>'
+        "</PROTECTINFO></DATA></WRMHEADER>"
+    )
+    raw = xml.encode("utf-16-le")
+    record = struct.pack("<HH", 1, len(raw)) + raw
+    obj = struct.pack("<I", 4 + 2 + len(record)) + struct.pack("<H", 1) + record
+    return base64.b64encode(obj).decode("ascii")
+
+
+def _amazon_playback_os(quality):
+    if str(quality or "").strip().upper() == "SD":
+        return "Linux", "unknown"
+    return "Windows", "10.0"
+
+
+def _amazon_nerid():
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    stamp = int(time.time() * 1000)
+    epoch = []
+    for _ in range(7):
+        epoch.append(alphabet[stamp % 64])
+        stamp //= 64
+    rand = "".join(alphabet[byte % 64] for byte in os.urandom(15))
+    return "".join(reversed(epoch)) + rand + "00"
+
+
+def _amazon_playready_license_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path = parts.path or ""
+    if "getwidevinelicense" in path.lower():
+        path = "/cdp/catalog/GetPlaybackResources"
+    elif "getplaybackresources" not in path.lower():
+        path = "/cdp/catalog/GetPlaybackResources"
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("asin") or query.get("titleId") or "").strip()
+    if title_id:
+        query["asin"] = title_id
+    query.pop("titleId", None)
+    query.pop("nerid", None)
+    customer_id = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    if customer_id:
+        query["customerID"] = customer_id
+    query["desiredResources"] = "PlayReadyLicense"
+    query.setdefault("consumptionType", "Streaming")
+    query.setdefault("resourceUsage", "ImmediateConsumption")
+    query.setdefault("videoMaterialType", "Feature")
+    query.setdefault("deviceDrmOverride", "CENC")
+    query.setdefault("deviceStreamingTechnologyOverride", "DASH")
+    query.setdefault("deviceVideoQualityOverride", "SD")
+    query.setdefault("deviceHdrFormatsOverride", "None")
+    query["operatingSystemName"] = "Windows"
+    query["operatingSystemVersion"] = "10.0"
+    query.setdefault("firmware", "1")
+    query.setdefault("gascEnabled", "true")
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
+
+
+def _amazon_widevine_license_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    path = parts.path or ""
+    lower = path.lower()
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if "getplaybackresources" not in lower:
+        path = "/cdp/catalog/GetPlaybackResources"
+    query["desiredResources"] = "Widevine2License"
+    title_id = str(query.get("asin") or query.get("titleId") or "").strip()
+    if title_id:
+        query.setdefault("asin", title_id)
+    customer_id = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    if customer_id:
+        query["customerID"] = customer_id
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query), ""))
+
+
+def _amazon_playready_webplayer_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    if "/playback/drm-vod/getplayreadylicense" in parts.path.lower():
+        return _with_query_value(candidate, "nerid", _amazon_nerid())
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    if not title_id:
+        return ""
+    cleaned = {
+        "deviceID": query.get("deviceID") or query.get("deviceId") or "",
+        "deviceTypeID": query.get("deviceTypeID") or "",
+        "gascEnabled": "true",
+        "marketplaceID": query.get("marketplaceID") or "",
+        "uxLocale": query.get("uxLocale") or "en_US",
+        "firmware": query.get("firmware") or "1",
+        "titleId": title_id,
+        "nerid": _amazon_nerid(),
+    }
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/playback/drm-vod/GetPlayReadyLicense",
+            urlencode({key: value for key, value in cleaned.items() if value}),
+            "",
+        )
+    )
+
+
+def _amazon_widevine_webplayer_url(license_auth):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    if not candidate or not _is_amazon_license_url(candidate):
+        return ""
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    if "/playback/drm-vod/getwidevinelicense" in parts.path.lower():
+        return _with_query_value(candidate, "nerid", _amazon_nerid())
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("titleId") or query.get("asin") or "").strip()
+    if not title_id:
+        return ""
+    params = {
+        "deviceID": query.get("deviceID", ""),
+        "deviceTypeID": query.get("deviceTypeID", ""),
+        "gascEnabled": query.get("gascEnabled", "true"),
+        "marketplaceID": query.get("marketplaceID", ""),
+        "uxLocale": "en_US",
+        "firmware": query.get("firmware", "1"),
+        "titleId": title_id,
+        "nerid": _amazon_nerid(),
+    }
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/playback/drm-vod/GetWidevineLicense",
+            urlencode(params),
+            "",
+        )
+    )
+
+
+def _is_amazon_manifest(tokens):
+    sources = list(manifest_urls(tokens))
+    outer = find_manifest_input(tokens)
+    if outer:
+        sources.append(outer)
+    for candidate in sources:
+        try:
+            host = (urlsplit(str(candidate or "")).hostname or "").lower()
+        except ValueError:
+            continue
+        if not host:
+            continue
+        if _is_amazon_license_url(candidate):
+            return True
+        if host == "pv-cdn.net" or host.endswith(".pv-cdn.net"):
+            return True
+    return False
+
+
+def manifest_default_kids(tokens):
+    headers = extract_headers(tokens)
+    source_groups = []
+
+    def add_source(candidate):
+        preferred = _playready_manifest_url(candidate)
+        group = (preferred,) if preferred == candidate else (preferred, candidate)
+        if group not in source_groups:
+            source_groups.append(group)
+
+    for candidate in manifest_urls(tokens):
+        path = urlparse(candidate).path if "://" in candidate else candidate
+        if path.lower().endswith(".mpd"):
+            add_source(candidate)
+    outer = find_manifest_input(tokens)
+    if outer:
+        add_source(outer)
+    kids = set()
+    fresh = _is_amazon_manifest(tokens)
+    for group in source_groups:
+        for source in group:
+            if fresh:
+                text = fetch_manifest_text(source, headers, fresh=True)
+            else:
+                text = fetch_manifest_text(source, headers)
+            if not text:
+                continue
+            try:
+                root = ET.fromstring(text)
+            except ET.ParseError:
+                continue
+            source_kids = set()
+            for protection in root.iter():
+                if local_name(protection.tag) != "ContentProtection":
+                    continue
+                for name, value in protection.attrib.items():
+                    if local_name(name).lower() != "default_kid":
+                        continue
+                    kid = normalize_kid(value)
+                    if re.fullmatch(r"[0-9a-f]{32}", kid):
+                        source_kids.add(kid)
+            if source_kids:
+                kids.update(source_kids)
+                break
+    return sorted(kids)
+
+
+def discover_amazon_playready_tracks(tokens, license_auth=None):
+    license_url = _amazon_playready_license_url(license_auth)
+    if (
+        not license_url
+        and not _is_amazon_license_url(PLAYREADY_LICENSE_URL)
+        and not _is_amazon_manifest(tokens)
+    ):
+        return []
+    tracks = []
+    for kid in manifest_default_kids(tokens):
+        pssh = _wrm_pssh_from_kid(kid)
+        if not pssh:
+            continue
+        tracks.append({"kid": kid, "pssh": pssh})
+    return tracks
 
 
 def _wrm_la_url(header):
@@ -2161,6 +2718,211 @@ def _playready_url_from_widevine(candidate):
     return urlunsplit((parts.scheme, netloc, new_path, parts.query, parts.fragment))
 
 
+AMAZON_BROWSER_CLIENT_ID = "f22dbddb-ef2c-48c5-8876-bed0d47594fd"
+
+
+def _with_query_value(url, name, value):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query[name] = value
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+
+
+def _amazon_http_get_json(url, headers):
+    request_headers = dict(headers or {})
+    for name in list(request_headers):
+        if name.lower() in ("accept", "content-length", "content-type", "host"):
+            del request_headers[name]
+    request_headers["Accept"] = "application/json"
+    try:
+        from curl_cffi import requests as curl_requests
+    except ImportError:
+        curl_requests = None
+    if curl_requests is not None:
+        try:
+            response = curl_requests.get(
+                url,
+                headers=request_headers,
+                timeout=30,
+                impersonate="chrome",
+            )
+            if response.status_code >= 400:
+                app.logger.warning(
+                    "Amazon customerID-lookup HTTP %s", response.status_code
+                )
+                return None
+            return json.loads(response.text)
+        except Exception as exc:
+            app.logger.warning(
+                "Amazon customerID-lookup mislukt: %s", type(exc).__name__
+            )
+            return None
+    try:
+        request = urllib.request.Request(url, headers=request_headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
+            text = response.read(2_000_000).decode("utf-8", "replace")
+        return json.loads(text)
+    except Exception as exc:
+        app.logger.warning(
+            "Amazon customerID-lookup mislukt: %s", type(exc).__name__
+        )
+        return None
+
+
+def _amazon_playback_api_url(license_auth):
+    auth_url = str((license_auth or {}).get("url") or "").strip()
+    if not auth_url:
+        return ""
+    try:
+        parts = urlsplit(auth_url)
+    except ValueError:
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    title_id = str(query.get("asin") or query.get("titleId") or "").strip()
+    if not title_id:
+        return ""
+    quality = query.get("deviceVideoQualityOverride", "SD")
+    operating_system, operating_system_version = _amazon_playback_os(quality)
+    params = {
+        "asin": title_id,
+        "consumptionType": query.get("consumptionType", "Streaming"),
+        "desiredResources": ",".join(
+            [
+                "PlaybackUrls",
+                "AudioVideoUrls",
+                "CatalogMetadata",
+                "ForcedNarratives",
+                "SubtitlePresets",
+                "SubtitleUrls",
+                "TransitionTimecodes",
+                "TrickplayUrls",
+                "CuepointPlaylist",
+                "XRayMetadata",
+                "PlaybackSettings",
+            ]
+        ),
+        "deviceID": query.get("deviceID", ""),
+        "deviceTypeID": query.get("deviceTypeID", ""),
+        "firmware": query.get("firmware", "1"),
+        "gascEnabled": query.get("gascEnabled", "true"),
+        "marketplaceID": query.get("marketplaceID", ""),
+        "resourceUsage": "CacheResources",
+        "videoMaterialType": "Feature",
+        "playerType": "html5",
+        "clientId": AMAZON_BROWSER_CLIENT_ID,
+        "operatingSystemName": operating_system,
+        "operatingSystemVersion": operating_system_version,
+        "deviceDrmOverride": "CENC",
+        "deviceStreamingTechnologyOverride": "DASH",
+        "deviceProtocolOverride": "Https",
+        "deviceVideoCodecOverride": "H264",
+        "deviceBitrateAdaptationsOverride": "CBR",
+        "deviceVideoQualityOverride": query.get("deviceVideoQualityOverride", "SD"),
+        "deviceHdrFormatsOverride": "None",
+        "supportedDRMKeyScheme": "DUAL_KEY",
+        "liveManifestType": "live,accumulating",
+        "titleDecorationScheme": "primary-content",
+        "subtitleFormat": "TTMLv2",
+        "languageFeature": "MLFv2",
+        "uxLocale": "en_US",
+        "xrayDeviceClass": "normal",
+        "xrayPlaybackMode": "playback",
+        "xrayToken": "XRAY_WEB_2020_V1",
+        "playbackSettingsFormatVersion": "1.0.0",
+        "playerAttributes": json.dumps({"frameRate": "HFR"}),
+        "audioTrackId": "all",
+    }
+    path = parts.path
+    if "getplaybackresources" not in path.lower():
+        path = "/cdp/catalog/GetPlaybackResources"
+    return urlunsplit(
+        (parts.scheme, parts.netloc, path, urlencode(params), "")
+    )
+
+
+def _amazon_customer_id(license_auth, headers):
+    auth_url = str((license_auth or {}).get("url") or "").strip()
+    captured = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
+    if playback_url and _is_amazon_license_url(playback_url):
+        payload = _amazon_http_get_json(playback_url, headers)
+        if isinstance(payload, dict):
+            rendition = payload.get("returnedTitleRendition") or {}
+            entitlement = rendition.get("selectedEntitlement") or {}
+            if isinstance(entitlement, dict):
+                for name in ("grantedByCustomerId", "customerID", "customerId"):
+                    if entitlement.get(name):
+                        app.logger.warning(
+                            "Amazon customerID gevonden via playbackUrl"
+                        )
+                        return str(entitlement[name])
+        else:
+            app.logger.warning(
+                "Amazon playbackUrl-lookup gaf geen JSON-respons"
+            )
+    if captured:
+        return captured
+    if not auth_url:
+        return ""
+    try:
+        parts = urlsplit(auth_url)
+    except ValueError:
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    for name in ("customerID", "customerId"):
+        if query.get(name):
+            return str(query[name])
+    lookup_url = _amazon_playback_api_url(license_auth)
+    if not lookup_url:
+        return ""
+    payload = _amazon_http_get_json(lookup_url, headers)
+    if not isinstance(payload, dict):
+        app.logger.warning("Amazon customerID-lookup gaf geen JSON-respons")
+        return ""
+    errors = payload.get("errorsByResource") or {}
+    if isinstance(errors, dict) and errors:
+        codes = []
+        for resource, error in errors.items():
+            if isinstance(error, dict):
+                code = (
+                    error.get("errorCode")
+                    or error.get("type")
+                    or error.get("code")
+                    or "?"
+                )
+            else:
+                code = error
+            codes.append(f"{resource}={code}")
+        app.logger.warning("Amazon customerID-lookup errors: %s", ", ".join(codes))
+    rendition = payload.get("returnedTitleRendition") or {}
+    entitlement = rendition.get("selectedEntitlement") or {}
+    if not isinstance(entitlement, dict):
+        return ""
+    rights_exception = entitlement.get("rightsException")
+    if rights_exception:
+        code = (
+            rights_exception.get("errorCode")
+            if isinstance(rights_exception, dict)
+            else rights_exception
+        )
+        app.logger.warning("Amazon customerID-lookup rightsException: %s", code)
+    for name in ("grantedByCustomerId", "customerID", "customerId"):
+        if entitlement.get(name):
+            return str(entitlement[name])
+    app.logger.warning(
+        "Amazon customerID-lookup zonder grantedByCustomerId (keys=%s)",
+        ",".join(sorted(str(name) for name in payload)),
+    )
+    return ""
+
+
 def _playready_license_urls(header, license_auth):
     urls = []
 
@@ -2171,6 +2933,10 @@ def _playready_license_urls(header, license_auth):
 
     if PLAYREADY_LICENSE_URL:
         add(PLAYREADY_LICENSE_URL)
+        return urls
+    amazon_url = _amazon_playready_license_url(license_auth)
+    if amazon_url:
+        add(amazon_url)
         return urls
     add(_wrm_la_url(header))
     candidate = str((license_auth or {}).get("url") or "").strip()
@@ -2228,15 +2994,16 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
     headers = {}
     lower = str(url or "").lower()
     is_disney = "disney" in lower
+    is_amazon = _is_amazon_license_url(url)
     skip = set(PLAYREADY_LICENSE_SKIP_HEADERS)
-    if is_disney:
+    if is_disney or is_amazon:
         skip.update({"content-type", "accept", "soapaction"})
     for name, value in (manifest_headers or {}).items():
         if name and value is not None:
             _set_header(headers, str(name), str(value))
     if not any(name.lower() == "user-agent" for name in headers):
         headers["User-Agent"] = "Mozilla/5.0"
-    if not is_disney:
+    if not is_disney and not is_amazon:
         _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
         if not any(name.lower() == "soapaction" for name in headers):
             _set_header(
@@ -2265,6 +3032,9 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
             "Accept",
             "application/xml, application/vnd.media-service+json; version=2",
         )
+    elif is_amazon:
+        _set_header(headers, "Content-Type", "application/x-www-form-urlencoded")
+        _set_header(headers, "Accept", "application/json")
     else:
         _set_header(headers, "Content-Type", "text/xml; charset=UTF-8")
         _set_header(
@@ -2275,19 +3045,495 @@ def _playready_license_headers(manifest_headers, license_auth, url=""):
     return headers
 
 
+def _post_amazon_license_request(url, data, headers):
+    try:
+        from curl_cffi import requests as curl_requests
+    except ImportError:
+        return None
+    try:
+        response = curl_requests.post(
+            url,
+            data=data,
+            headers=headers,
+            timeout=30,
+            impersonate="chrome",
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {exc}") from exc
+    if response.status_code >= 400:
+        detail = (response.text or "")[:400]
+        raise RuntimeError(
+            f"licentieserver HTTP {response.status_code}: {detail}".strip()
+        )
+    return response.text
+
+
+def _decode_playready_license_response(value):
+    text = str(value or "")
+    try:
+        decoded = base64.b64decode(text, validate=True).decode("utf-8")
+    except Exception:
+        return text
+    if "Envelope" in decoded and "<" in decoded:
+        return decoded
+    return text
+
+
 def _post_playready_license(url, challenge, headers):
-    data = challenge.encode("utf-8") if isinstance(challenge, str) else challenge
+    is_amazon = _is_amazon_license_url(url)
+    text = None
+    if is_amazon:
+        value = challenge if isinstance(challenge, bytes) else challenge.encode("utf-8")
+        data = urlencode(
+            {
+                "playReadyChallenge": base64.b64encode(value).decode("ascii"),
+            }
+        ).encode("utf-8")
+        text = _post_amazon_license_request(url, data, headers)
+    else:
+        data = challenge.encode("utf-8") if isinstance(challenge, str) else challenge
+    if text is None:
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                text = response.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", "replace")[:400]
+            except Exception:
+                detail = ""
+            raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
+    if not is_amazon:
+        return text
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon PlayReady-licentie gaf geen JSON-respons")
+    license_data = payload.get("playReadyLicense") or {}
+    encoded = license_data.get("encodedLicenseResponse")
+    if encoded:
+        return _decode_playready_license_response(encoded)
+    errors = payload.get("errorsByResource") or {}
+    error = None
+    if isinstance(errors, dict):
+        for name in ("PlayReadyLicense", "playReadyLicense", "Widevine2License"):
+            if errors.get(name):
+                error = errors[name]
+                break
+        if error is None and errors:
+            error = errors
+    if error is None:
+        error = payload.get("error")
+    if error is None and any(
+        payload.get(name) for name in ("message", "errorCode", "type", "code")
+    ):
+        error = payload
+    if isinstance(error, dict):
+        message = error.get("message")
+        code = error.get("errorCode") or error.get("type") or error.get("code")
+        if message and code:
+            detail = f"{message} [{code}]"
+        else:
+            detail = message or code
+        if not detail:
+            detail = json.dumps(error, ensure_ascii=False)[:400]
+    elif isinstance(error, list):
+        detail = json.dumps(error, ensure_ascii=False)[:400]
+    elif error:
+        detail = str(error)
+    else:
+        detail = ""
+    if not detail:
+        detail = "keys=" + ",".join(sorted(str(name) for name in payload.keys()))
+    raise RuntimeError(f"Amazon PlayReady-licentie mislukt: {detail}")
+
+
+def _post_amazon_playready_json(
+    url,
+    challenge,
+    headers,
+    playback_envelope,
+    session_handoff_token,
+    packaging_format="MPEG_DASH",
+):
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    payload = {
+        "packagingFormat": str(packaging_format or "MPEG_DASH"),
+        "playbackEnvelope": playback_envelope,
+        "sessionHandoffToken": session_handoff_token,
+        "licenseChallenge": base64.b64encode(value).decode("ascii"),
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request_headers = dict(headers or {})
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
+    text = _post_amazon_license_request(url, body, request_headers)
+    if text is None:
+        raise RuntimeError("Amazon PlayReady-licentie kon niet verzonden worden")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    license_data = data.get("playReadyLicense") or data.get("playReady2License") or {}
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = data.get("license") or data.get("encodedLicenseResponse")
+    if encoded:
+        return _decode_playready_license_response(encoded)
+    detail = _amazon_license_error(data)
+    raise RuntimeError(
+        f"Amazon PlayReady-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
+def _amazon_widevine_service_certificate(url, headers):
+    from pywidevine.cdm import Cdm
+
+    data = urlencode(
+        {
+            "widevine2Challenge": base64.b64encode(
+                Cdm.service_certificate_challenge
+            ).decode("ascii"),
+            "includeHdcpTestKeyInLicense": "false",
+        }
+    ).encode("utf-8")
+    text = None
+    try:
+        text = _post_amazon_license_request(url, data, headers)
+    except Exception:
+        return None
+    if text is None:
+        return None
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return None
+    license_data = (
+        payload.get("widevine2License")
+        or payload.get("widevineLicense")
+        or payload.get("Widevine2License")
+        or {}
+    )
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        return None
+    try:
+        return base64.b64decode(encoded)
+    except Exception:
+        return None
+
+
+AMAZON_AUTH_COOKIE_RE = re.compile(
+    r"^(?:ubid|x|at)-(?:acb[a-z.]*|main(?:-av)?)$", re.I
+)
+
+
+def _amazon_auth_cookie(cookie_header):
+    parsed = []
+    seen = set()
+    for item in str(cookie_header or "").split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        name = item.split("=", 1)[0].strip()
+        key = name.lower()
+        if not AMAZON_AUTH_COOKIE_RE.match(key) or key in seen:
+            continue
+        seen.add(key)
+        parsed.append((key, item))
+    if not parsed:
+        return ""
+    suffix = ""
+    for key, _item in parsed:
+        match = re.match(r"^ubid-acb([a-z.]+)$", key)
+        if match:
+            suffix = match.group(1).strip(".")
+            if suffix:
+                break
+    lookup = dict(parsed)
+    acb_group = [f"{prefix}-acb{suffix}" for prefix in ("ubid", "x", "at")] if suffix else []
+    main_group = [f"{prefix}-main" for prefix in ("ubid", "x", "at")]
+    main_av_group = [f"{prefix}-main-av" for prefix in ("ubid", "x", "at")]
+    if acb_group and all(name in lookup for name in acb_group):
+        preferred = acb_group
+    elif all(name in lookup for name in main_group):
+        preferred = main_group
+    elif all(name in lookup for name in main_av_group):
+        preferred = main_av_group
+    else:
+        preferred = acb_group + main_group + main_av_group
+        for key in lookup:
+            if re.match(r"^(?:ubid|x|at)-acb", key):
+                preferred.append(key)
+    ordered = []
+    seen_order = set()
+    for name in preferred:
+        if name in lookup and name not in seen_order:
+            seen_order.add(name)
+            ordered.append(lookup[name])
+    if ordered:
+        return "; ".join(ordered)
+    return "; ".join(item for _key, item in parsed)
+
+
+def _amazon_cookie_tld(cookie_header):
+    for item in str(cookie_header or "").split(";"):
+        name = item.split("=", 1)[0].strip().lower()
+        match = re.match(r"^ubid-acb([a-z.]+)$", name)
+        if match:
+            tld = match.group(1).strip(".")
+            if tld:
+                return tld
+    return ""
+
+
+def _amazon_widevine_host(tld):
+    tld = str(tld or "com").strip(".").lower()
+    if tld == "com":
+        return "atv-ps.amazon.com"
+    return f"atv-ps-eu.amazon.{tld}"
+
+
+def _amazon_widevine_simple_url(license_auth, cookie_header=""):
+    candidate = str((license_auth or {}).get("url") or "").strip()
+    parts = None
+    query = {}
+    if candidate:
+        try:
+            parts = urlsplit(candidate)
+        except ValueError:
+            parts = None
+        if parts and parts.scheme in ("http", "https") and parts.netloc:
+            query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    asin = str(
+        query.get("asin")
+        or query.get("titleId")
+        or (license_auth or {}).get("asin")
+        or (license_auth or {}).get("titleId")
+        or ""
+    ).strip()
+    if not asin:
+        return ""
+    params = dict(query)
+    params.update(
+        {
+            "asin": asin,
+            "consumptionType": "Streaming",
+            "desiredResources": "Widevine2License",
+            "deviceDrmOverride": "CENC",
+            "deviceStreamingTechnologyOverride": "DASH",
+            "deviceTypeID": query.get("deviceTypeID") or "AOAGZA014O5RE",
+            "deviceVideoQualityOverride": "SD",
+            "firmware": query.get("firmware") or "1",
+            "resourceUsage": "ImmediateConsumption",
+            "videoMaterialType": query.get("videoMaterialType") or "Feature",
+        }
+    )
+    if not query.get("deviceID"):
+        params["userWatchSessionId"] = "x"
+    if "gascEnabled" not in params:
+        params["gascEnabled"] = "false"
+    if parts and parts.path:
+        host = parts.netloc
+        path = parts.path
+    else:
+        tld = _amazon_cookie_tld(cookie_header)
+        if not tld and candidate:
+            try:
+                host = (urlsplit(candidate).hostname or "").lower()
+            except ValueError:
+                host = ""
+            match = re.search(r"amazon\.([a-z.]+)$", host)
+            if match:
+                tld = match.group(1).strip(".")
+        host = _amazon_widevine_host(tld)
+        path = "/cdp/catalog/GetPlaybackResources"
+    return urlunsplit(("https", host, path, urlencode(params), ""))
+
+
+def _amazon_license_error(payload):
+    if not isinstance(payload, dict):
+        return ""
+    candidates = []
+    error = payload.get("error")
+    if error:
+        candidates.append(error)
+    errors = payload.get("errorsByResource")
+    if isinstance(errors, dict):
+        for value in errors.values():
+            if isinstance(value, dict):
+                candidates.append(value)
+        if not candidates:
+            candidates.append(errors)
+    elif errors:
+        candidates.append(errors)
+    for item in candidates:
+        if isinstance(item, dict):
+            message = item.get("message") or item.get("description") or ""
+            code = (
+                item.get("errorCode")
+                or item.get("code")
+                or item.get("type")
+                or ""
+            )
+            downstream = item.get("downstreamReason") or ""
+            detail = str(message) if message else ""
+            if code:
+                detail = f"{detail} [{code}]" if detail else f"[{code}]"
+            if downstream:
+                detail = f"{detail} (downstream={downstream})"
+            if detail:
+                return detail
+        elif item:
+            return str(item)
+    return ""
+
+
+def _post_amazon_widevine_simple(url, challenge, cookie_header):
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    data = urlencode(
+        {
+            "widevine2Challenge": base64.b64encode(value).decode("ascii"),
+            "includeHdcpTestKeyInLicense": "true",
+        }
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if cookie_header:
+        headers["Cookie"] = cookie_header
     request = urllib.request.Request(url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8", "replace")
+            text = response.read(2_000_000).decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
             detail = exc.read().decode("utf-8", "replace")[:400]
         except Exception:
             detail = ""
-        raise RuntimeError(f"licentieserver HTTP {exc.code}: {detail}".strip())
+        raise RuntimeError(
+            f"licentieserver HTTP {exc.code}: {detail}".strip()
+        )
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
+    license_data = (
+        payload.get("widevine2License")
+        or payload.get("widevineLicense")
+        or payload.get("Widevine2License")
+        or {}
+    )
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = payload.get("license")
+    if encoded:
+        try:
+            return base64.b64decode(encoded)
+        except Exception:
+            return str(encoded).encode("utf-8")
+    detail = _amazon_license_error(payload)
+    raise RuntimeError(
+        f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
+def _post_widevine_license(url, challenge, headers):
+    if not _is_amazon_license_url(url):
+        return None
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    data = urlencode(
+        {
+            "widevine2Challenge": base64.b64encode(value).decode("ascii"),
+            "includeHdcpTestKeyInLicense": "false",
+        }
+    ).encode("utf-8")
+    text = _post_amazon_license_request(url, data, headers)
+    if text is None:
+        raise RuntimeError("Amazon Widevine-licentie kon niet verzonden worden")
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
+    license_data = (
+        payload.get("widevine2License")
+        or payload.get("widevineLicense")
+        or payload.get("Widevine2License")
+        or {}
+    )
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = payload.get("license")
+    if encoded:
+        try:
+            return base64.b64decode(encoded)
+        except Exception:
+            return str(encoded).encode("utf-8")
+    detail = _amazon_license_error(payload)
+    raise RuntimeError(
+        f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
+    )
+
+
+def _post_amazon_widevine_json(
+    url,
+    challenge,
+    headers,
+    playback_envelope,
+    session_handoff_token,
+    include_hdcp=True,
+):
+    value = challenge if isinstance(challenge, bytes) else str(challenge).encode()
+    payload = {
+        "includeHdcpTestKey": bool(include_hdcp),
+        "playbackEnvelope": playback_envelope,
+        "sessionHandoffToken": session_handoff_token,
+        "licenseChallenge": base64.b64encode(value).decode("ascii"),
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    request_headers = dict(headers or {})
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
+    text = _post_amazon_license_request(url, body, request_headers)
+    if text is None:
+        raise RuntimeError("Amazon Widevine-licentie kon niet verzonden worden")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise RuntimeError("Amazon Widevine-licentie gaf geen JSON-respons")
+    license_data = data.get("widevineLicense") or data.get("widevine2License") or {}
+    encoded = None
+    if isinstance(license_data, dict):
+        encoded = license_data.get("license") or license_data.get(
+            "encodedLicenseResponse"
+        )
+    if not encoded:
+        encoded = data.get("license")
+    if encoded:
+        try:
+            return base64.b64decode(encoded)
+        except Exception:
+            return str(encoded).encode("utf-8")
+    detail = _amazon_license_error(data)
+    raise RuntimeError(
+        f"Amazon Widevine-licentie mislukt: {detail or 'onbekende fout'}"
+    )
 
 
 class PlayReadyResolution(dict):
@@ -2295,6 +3541,171 @@ class PlayReadyResolution(dict):
         super().__init__(resolved or {})
         self.failures = list(failures or [])
         self.kids = list(kids or [])
+
+
+WidevineResolution = PlayReadyResolution
+
+
+def acquire_widevine_keys(
+    tracks, manifest_headers, license_auth=None, device_path=None, allow_device_probe=True
+):
+    device_path = device_path or widevine_device_path()
+    if not device_path:
+        raise RuntimeError(
+            f"Widevine-device niet gevonden (WIDEVINE_DEVICE={WIDEVINE_DEVICE!r})"
+        )
+    from pywidevine.cdm import Cdm
+    from pywidevine.device import Device
+    from pywidevine.pssh import PSSH
+
+    form_url = _amazon_widevine_license_url(license_auth)
+    webplayer_url = _amazon_widevine_webplayer_url(license_auth)
+    playback_envelope = str(
+        (license_auth or {}).get("playbackEnvelope") or ""
+    ).strip()
+    session_handoff_token = str(
+        (license_auth or {}).get("sessionHandoffToken") or ""
+    ).strip()
+    include_hdcp = bool((license_auth or {}).get("includeHdcpTestKey", True))
+    use_json = bool(
+        playback_envelope and session_handoff_token and webplayer_url
+    )
+    url = webplayer_url if use_json else form_url
+    if not url:
+        raise RuntimeError("geen Widevine-licentie-URL")
+    headers = _playready_license_headers(manifest_headers, license_auth, url)
+    customer_id = _amazon_customer_id(license_auth, headers)
+    service_url = form_url or url
+    if customer_id:
+        service_url = _with_query_value(service_url, "customerID", customer_id)
+        if not use_json:
+            url = service_url
+    service_certificate = widevine_service_certificate()
+    if not service_certificate:
+        service_certificate = _amazon_widevine_service_certificate(
+            service_url, headers
+        )
+    requested = {}
+    for track in tracks:
+        requested.setdefault(track["kid"], track)
+    device = Device.load(device_path)
+    cdm = Cdm.from_device(device)
+    raw_cookie = headers.get("cookie") or headers.get("Cookie") or ""
+    cookie = _amazon_auth_cookie(raw_cookie)
+    simple_url = _amazon_widevine_simple_url(license_auth, cookie)
+    simple_form_route = bool(
+        simple_url
+        and urlsplit(simple_url).path.endswith("/GetPlaybackResources")
+    )
+    resolved = {}
+    simple_failures = []
+    if simple_form_route and _is_amazon_license_url(simple_url) and cookie:
+        for kid, track in requested.items():
+            session_id = cdm.open()
+            try:
+                if service_certificate:
+                    cdm.set_service_certificate(session_id, service_certificate)
+                pssh = PSSH(track["pssh"])
+                challenge = cdm.get_license_challenge(session_id, pssh)
+                license_bytes = _post_amazon_widevine_simple(
+                    simple_url, challenge, cookie
+                )
+                cdm.parse_license(session_id, license_bytes)
+                for key in cdm.get_keys(session_id):
+                    key_hex = key.key.hex()
+                    for candidate in _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None))):
+                        if candidate in requested:
+                            resolved[candidate] = key_hex
+            except Exception as exc:
+                simple_failures.append(f"form@{kid}: {exc}")
+            finally:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+        if resolved and all(kid in resolved for kid in requested):
+            return WidevineResolution(
+                resolved, failures=simple_failures, kids=list(requested)
+            )
+    failures = list(simple_failures)
+    for kid, track in requested.items():
+        if kid in resolved:
+            continue
+        session_id = None
+        try:
+            pssh = PSSH(track["pssh"])
+            session_id = cdm.open()
+            if service_certificate:
+                cdm.set_service_certificate(session_id, service_certificate)
+            challenge = cdm.get_license_challenge(session_id, pssh)
+            if use_json:
+                license_bytes = _post_amazon_widevine_json(
+                    url,
+                    challenge,
+                    headers,
+                    playback_envelope,
+                    session_handoff_token,
+                    include_hdcp,
+                )
+            else:
+                license_bytes = _post_widevine_license(url, challenge, headers)
+            cdm.parse_license(session_id, license_bytes)
+            for key in cdm.get_keys(session_id):
+                key_hex = key.key.hex()
+                for candidate in _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None))):
+                    if candidate in requested:
+                        resolved[candidate] = key_hex
+            if kid not in resolved:
+                failures.append(
+                    f"{'json' if use_json else 'form'}@{kid}: geen matching key in respons"
+                )
+        except Exception as exc:
+            failures.append(f"{'json' if use_json else 'form'}@{kid}: {exc}")
+        finally:
+            if session_id is not None:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+    if failures and not resolved:
+        detail = "; ".join(failures[-4:])
+        cdm_denied = any(
+            token in detail
+            for token in (
+                "UnsupportedCdmVersion",
+                "untrusted_device",
+                "PRS.Dependency.DRM.Widevine",
+                "Denied",
+            )
+        )
+        if not WIDEVINE_PROBE_ENABLED or not allow_device_probe or not cdm_denied:
+            raise RuntimeError(detail)
+        probe_failures = []
+        for candidate in _widevine_device_candidates(device_path):
+            if WIDEVINE_PROBE_DELAY:
+                time.sleep(WIDEVINE_PROBE_DELAY)
+            app.logger.warning("Widevine: probeer alternatief device %s", candidate.name)
+            try:
+                result = acquire_widevine_keys(
+                    tracks,
+                    manifest_headers,
+                    license_auth,
+                    device_path=str(candidate),
+                    allow_device_probe=False,
+                )
+                if result:
+                    combined = (
+                        list(failures)
+                        + probe_failures
+                        + list(getattr(result, "failures", []) or [])
+                    )
+                    return WidevineResolution(
+                        dict(result), failures=combined, kids=list(requested)
+                    )
+            except Exception as exc:
+                probe_failures.append(f"{candidate.name}: {str(exc)[:300]}")
+        raise RuntimeError("; ".join((probe_failures or failures)[-6:]))
+    return WidevineResolution(resolved, failures=failures, kids=list(requested))
 
 
 def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
@@ -2316,6 +3727,28 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     resolved = {}
     failures = []
     kids_found = list(requested)
+    amazon_customer_id = ""
+    webplayer_url = _amazon_playready_webplayer_url(license_auth)
+    playback_envelope = str(
+        (license_auth or {}).get("playbackEnvelope") or ""
+    ).strip()
+    session_handoff_token = str(
+        (license_auth or {}).get("sessionHandoffToken") or ""
+    ).strip()
+    use_json = bool(webplayer_url and playback_envelope and session_handoff_token)
+    app.logger.warning(
+        "PlayReady route=%s", "webplayer" if use_json else "form"
+    )
+    if license_auth and _is_amazon_license_url(str((license_auth or {}).get("url") or "")):
+        amazon_headers = _playready_license_headers(
+            manifest_headers,
+            license_auth,
+            str((license_auth or {}).get("url") or ""),
+        )
+        amazon_customer_id = _amazon_customer_id(license_auth, amazon_headers)
+        app.logger.warning(
+            "Amazon customerID aanwezig: %s", bool(amazon_customer_id)
+        )
     app.logger.warning("PlayReady KIDs ontdekt: %s", kids_found)
     for kid, track in requested.items():
         if kid in resolved:
@@ -2330,7 +3763,14 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
             failures.append(f"{kid}: geen WRM-header")
             continue
         wrm = wrm_headers[0]
-        urls = _playready_license_urls(wrm, license_auth)
+        urls = [webplayer_url] if use_json else _playready_license_urls(wrm, license_auth)
+        if amazon_customer_id and not use_json:
+            urls = [
+                _with_query_value(url, "customerID", amazon_customer_id)
+                if _is_amazon_license_url(url)
+                else url
+                for url in urls
+            ]
         if not urls:
             failures.append(f"{kid}: geen licentie-URL")
             continue
@@ -2356,12 +3796,21 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                             wrm,
                             rev_lists=rev_lists,
                         )
-                    response_text = _post_playready_license(url, challenge, headers)
+                    if use_json:
+                        response_text = _post_amazon_playready_json(
+                            url,
+                            challenge,
+                            headers,
+                            playback_envelope,
+                            session_handoff_token,
+                        )
+                    else:
+                        response_text = _post_playready_license(url, challenge, headers)
                     cdm.parse_license(session_id, response_text)
                     returned_kids = []
                     for key in cdm.get_keys(session_id):
                         key_hex = key.key.hex()
-                        variants = _kid_variants(key.key_id)
+                        variants = _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None)))
                         returned_kids.extend(variants)
                         for candidate in variants:
                             if candidate in requested:
@@ -2429,7 +3878,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
                     cdm.parse_license(session_id, response_text)
                     for key in cdm.get_keys(session_id):
                         key_hex = key.key.hex()
-                        variants = _kid_variants(key.key_id)
+                        variants = _kid_variants((getattr(key, "kid", None) or getattr(key, "key_id", None)))
                         for candidate in variants:
                             if candidate in requested:
                                 resolved[candidate] = key_hex
@@ -2490,11 +3939,26 @@ def normalize_license_auth(value):
         clean[name] = str(item)[:8000]
     if not clean:
         return None
-    return {
+    result = {
         "url": str(value.get("url") or "").strip(),
         "headers": clean,
         "captured_at": value.get("capturedAt") or value.get("captured_at"),
     }
+    customer_id = str(
+        value.get("customerID") or value.get("customerId") or ""
+    ).strip()
+    if customer_id:
+        result["customerID"] = customer_id
+    playback_url = str(value.get("playbackUrl") or "").strip()
+    if playback_url:
+        result["playbackUrl"] = playback_url
+    for field in ("playbackEnvelope", "sessionHandoffToken"):
+        item = str(value.get(field) or "").strip()
+        if item:
+            result[field] = item[:20000]
+    if "includeHdcpTestKey" in value:
+        result["includeHdcpTestKey"] = bool(value.get("includeHdcpTestKey"))
+    return result
 
 
 def playready_auth_configured(license_auth):
@@ -2546,6 +4010,319 @@ def _playready_diagnostic(stage, tracks=None, existing=None, license_auth=None, 
     )
 
 
+SUBTITLE_LANGUAGE_ALIASES = {
+    "dut": "nl",
+    "nld": "nl",
+    "eng": "en",
+    "ger": "de",
+    "deu": "de",
+    "fre": "fr",
+    "fra": "fr",
+    "msa": "ms",
+    "may": "ms",
+    "spa": "es",
+    "por": "pt",
+}
+
+
+def _subtitle_language_key(value):
+    text = str(value or "").strip().lower().replace("_", "-")
+    primary = text.split("-", 1)[0]
+    return SUBTITLE_LANGUAGE_ALIASES.get(primary, primary)
+
+
+def _subtitle_selector_languages(selector):
+    text = str(selector or "").lower()
+    if not text or "for=all" in text:
+        return None
+    languages = set()
+    ignored = {
+        "all", "audio", "best", "for", "lang", "period", "res", "subtitle", "video"
+    }
+    for token in re.findall(r"[a-z]+", text):
+        if len(token) < 2 or token in ignored:
+            continue
+        languages.add(_subtitle_language_key(token))
+    return languages or None
+
+
+def _subtitle_entries_from_payload(value, context="", depth=0, found=None):
+    found = [] if found is None else found
+    if not value or depth > 12:
+        return found
+    if isinstance(value, list):
+        for item in value:
+            _subtitle_entries_from_payload(item, context, depth + 1, found)
+        return found
+    if not isinstance(value, dict):
+        return found
+    if context and isinstance(value.get("url"), str) and value["url"]:
+        url = value["url"]
+        if not any(item["url"] == url for item in found):
+            language = (
+                value.get("languageCode")
+                or value.get("language")
+                or value.get("lang")
+                or "und"
+            )
+            found.append(
+                {
+                    "url": url,
+                    "languageCode": str(language).replace("_", "-"),
+                    "type": str(value.get("type") or value.get("subtitleType") or ""),
+                }
+            )
+    for name, item in value.items():
+        next_context = (
+            name
+            if re.search(r"subtitle|forcednarrative|timedtext", str(name), re.I)
+            else context
+        )
+        _subtitle_entries_from_payload(item, next_context, depth + 1, found)
+    return found
+
+
+def _amazon_playback_payload(license_auth, headers):
+    playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
+    url = (
+        playback_url
+        if playback_url and _is_amazon_license_url(playback_url)
+        else _amazon_playback_api_url(license_auth)
+    )
+    if not url:
+        return {}
+    payload = _amazon_http_get_json(url, headers)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _http_get_text(url, headers):
+    request = urllib.request.Request(url, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+        except Exception:
+            detail = ""
+        raise RuntimeError(f"HTTP {exc.code}: {detail}".strip())
+
+
+def _ttml_time_to_seconds(value):
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    try:
+        if text.endswith("ms"):
+            return float(text[:-2]) / 1000
+        if text.endswith("s"):
+            return float(text[:-1])
+        parts = text.split(":")
+        if len(parts) == 4:
+            hours, minutes, seconds, frames = parts
+            return (
+                int(hours) * 3600
+                + int(minutes) * 60
+                + int(seconds)
+                + int(frames) / 25.0
+            )
+        if len(parts) == 3:
+            hours, minutes, seconds = parts
+            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _srt_time(seconds):
+    total_ms = max(0, int(round(float(seconds) * 1000)))
+    hours, rest = divmod(total_ms, 3600000)
+    minutes, rest = divmod(rest, 60000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _ttml_node_text(node):
+    chunks = []
+
+    def walk(element):
+        if local_name(element.tag) == "br":
+            chunks.append("\n")
+        if element.text:
+            chunks.append(element.text)
+        for child in element:
+            walk(child)
+            if child.tail:
+                chunks.append(child.tail)
+
+    walk(node)
+    lines = []
+    for line in "".join(chunks).replace("\r", "").split("\n"):
+        cleaned = " ".join(line.split())
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines).strip()
+
+
+def _ttml_to_srt(text):
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return ""
+    blocks = []
+    for paragraph in root.iter():
+        if local_name(paragraph.tag) != "p":
+            continue
+        start = _ttml_time_to_seconds(paragraph.get("begin"))
+        end = _ttml_time_to_seconds(paragraph.get("end"))
+        if start is None or end is None or end <= start:
+            continue
+        content = _ttml_node_text(paragraph)
+        if not content:
+            continue
+        blocks.append(
+            f"{len(blocks) + 1}\n"
+            f"{_srt_time(start)} --> {_srt_time(end)}\n"
+            f"{content}"
+        )
+    return ("\n\n".join(blocks) + "\n") if blocks else ""
+
+
+def _subtitle_entry_priority(entry):
+    kind = str((entry or {}).get("type") or "").lower()
+    if "narrative" in kind:
+        return 3
+    if "forced" in kind:
+        return 2
+    if "sdh" in kind:
+        return 1
+    return 0
+
+
+def _amazon_subtitle_mux_imports(args, license_auth, languages=None):
+    if languages is None:
+        selector = stream_selectors(args).get("subtitle", "")
+        if not selector:
+            return [], ""
+        wanted = _subtitle_selector_languages(selector)
+        wanted_label = selector
+    else:
+        codes = [str(code).strip() for code in languages if str(code).strip()]
+        if not codes:
+            return [], ""
+        if any(code.lower() == "all" for code in codes):
+            wanted = None
+        else:
+            wanted = {_subtitle_language_key(code) for code in codes}
+        wanted_label = ",".join(codes)
+    if not has_option(args, {"-M", "--mux-after-done"}):
+        return [], "Ondertiteling: geen mux-optie, niet toegevoegd."
+    headers = _playready_license_headers(
+        {}, license_auth, str((license_auth or {}).get("url") or "")
+    )
+    payload = _amazon_playback_payload(license_auth, headers)
+    entries = _subtitle_entries_from_payload(payload)
+    if not entries:
+        return [], "Ondertiteling: geen subtitle-URLs in playback-response."
+    selected = [
+        entry
+        for entry in entries
+        if wanted is None
+        or _subtitle_language_key(entry["languageCode"]) in wanted
+    ]
+    if not selected:
+        return [], f"Ondertiteling: geen match voor {wanted_label}."
+    best = {}
+    for entry in selected:
+        language = _subtitle_language_key(entry["languageCode"])
+        current = best.get(language)
+        if current is None or _subtitle_entry_priority(entry) < _subtitle_entry_priority(
+            current
+        ):
+            best[language] = entry
+    selected = list(best.values())
+    folder = Path(tempfile.mkdtemp(prefix="prime-subs-"))
+    imports = []
+    languages = []
+    for index, entry in enumerate(selected, 1):
+        ttml = _http_get_text(entry["url"], headers)
+        srt = _ttml_to_srt(ttml)
+        if not srt:
+            continue
+        language = _subtitle_language_key(entry["languageCode"]) or "und"
+        label = entry["type"] or language
+        path = folder / f"{language}-{index}.srt"
+        path.write_text(srt, encoding="utf-8")
+        imports.append(
+            "--mux-import "
+            + shlex.quote(f"path={path}:lang={language}:name={label}")
+        )
+        languages.append(language)
+    note = (
+        f"Ondertiteling: {len(imports)} TTML(s) toegevoegd "
+        f"({','.join(sorted(set(languages))) or '-'})."
+    )
+    return imports, note
+
+
+def _external_subtitle_entries_from_argv(argv):
+    entries = []
+    seen = set()
+    for index, token in enumerate(argv):
+        if token != "--mux-import" or index + 1 >= len(argv):
+            continue
+        value = str(argv[index + 1])
+        language = re.search(r"(?:^|:)lang=([^:]+)", value)
+        name = re.search(r"(?:^|:)name=([^:]+)", value)
+        code = _subtitle_language_key(language.group(1) if language else "und")
+        label = name.group(1) if name else ""
+        key = (code, label)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(
+            {
+                "languageCode": code,
+                "type": label if label and label != code else "",
+                "selected": True,
+            }
+        )
+    return entries
+
+
+def _apply_external_subtitle_args(args, imports):
+    result = list(args)
+    if not imports:
+        return result
+    result, _ = strip_option(result, "-ss")
+    result, _ = strip_option(result, "--select-subtitle")
+    result += ["-ss", "id=^$:for=all"]
+    for fragment in imports:
+        result += shlex.split(fragment)
+    return result
+
+
+def _replace_amazon_subtitle_imports(command, license_auth, languages):
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return command, ""
+    if not tokens:
+        return command, ""
+    args = tokens[1:]
+    args, _ = strip_option(args, "--mux-import")
+    imports, note = _amazon_subtitle_mux_imports(
+        args, license_auth, languages=languages
+    )
+    if imports:
+        args = _apply_external_subtitle_args(args, imports)
+        return shlex.join([tokens[0]] + args), note
+    if languages:
+        return command, note
+    return shlex.join([tokens[0]] + args), note
+
+
 def augment_command_with_playready_keys(command, license_auth=None):
     added = []
     notes = []
@@ -2561,8 +4338,119 @@ def augment_command_with_playready_keys(command, license_auth=None):
         return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
+    if license_auth:
+        try:
+            subtitle_imports, subtitle_note = _amazon_subtitle_mux_imports(
+                args, license_auth
+            )
+        except Exception as exc:
+            notes.append(f"Ondertiteling: ophalen mislukt ({exc}).")
+        else:
+            if subtitle_imports:
+                command = shlex.join(
+                    [tokens[0]]
+                    + _apply_external_subtitle_args(args, subtitle_imports)
+                )
+            if subtitle_note:
+                notes.append(subtitle_note)
+    widevine_url = _amazon_widevine_license_url(license_auth)
+    if widevine_url:
+        widevine_fallback = False
+        if not widevine_device_path():
+            notes.append(
+                "Widevine: device niet gevonden (WIDEVINE_DEVICE="
+                f"{WIDEVINE_DEVICE!r}). Zet een .wvd in /settings."
+            )
+        else:
+            try:
+                wv_tracks, wv_headers = discover_widevine_tracks(args)
+            except Exception as exc:
+                notes.append(f"Widevine: manifest niet leesbaar ({exc}).")
+                return command, added, notes
+            wv_missing = [track for track in wv_tracks if track["kid"] not in existing]
+            auth_headers = (license_auth or {}).get("headers") or {}
+            raw_cookie = auth_headers.get("cookie") or auth_headers.get("Cookie") or ""
+            cookie = _amazon_auth_cookie(raw_cookie)
+            simple_url = _amazon_widevine_simple_url(license_auth, cookie)
+            simple_form_route = bool(
+                simple_url
+                and urlsplit(simple_url).path.endswith("/GetPlaybackResources")
+            )
+            diagnostic_url = simple_url or widevine_url
+            source_url = str((license_auth or {}).get("url") or "")
+            try:
+                source_parts = urlsplit(source_url)
+            except ValueError:
+                source_parts = None
+            cookie_names = ",".join(
+                item.split("=", 1)[0].strip()
+                for item in cookie.split(";")
+                if item.split("=", 1)[0].strip()
+            )
+            widevine_parts = urlsplit(diagnostic_url)
+            widevine_query = dict(
+                parse_qsl(widevine_parts.query, keep_blank_values=True)
+            )
+            notes.append(
+                "Widevine-diagnostiek: tracks="
+                + str(len(wv_tracks))
+                + "; kids="
+                + (",".join(sorted({track["kid"] for track in wv_tracks})) or "-")
+                + "; missing="
+                + str(len(wv_missing))
+                + "; device=True; license-url=True; route="
+                + ("form" if simple_form_route else "webplayer")
+                + "; source-host="
+                + ((source_parts.hostname if source_parts else "") or "-")
+                + "; host="
+                + (widevine_parts.hostname or "-")
+                + "; path="
+                + (widevine_parts.path or "-")
+                + "; asin="
+                + str(widevine_query.get("asin") or "-")
+                + "; desired="
+                + str(widevine_query.get("desiredResources") or "-")
+                + "; quality="
+                + str(widevine_query.get("deviceVideoQualityOverride") or "-")
+                + "; cookies="
+                + (cookie_names or "-")
+            )
+            if not wv_missing:
+                return command, added, notes
+            try:
+                resolved = acquire_widevine_keys(
+                    wv_missing, wv_headers, license_auth
+                )
+            except Exception as exc:
+                notes.append(f"Widevine: sleutels ophalen mislukt ({exc}).")
+                resolved = {}
+                widevine_fallback = True
+            for track in wv_missing:
+                kid = track["kid"]
+                key = resolved.get(kid)
+                if not key or kid in existing:
+                    continue
+                added.append(kid)
+                existing.add(kid)
+                command = command.rstrip() + f' --key "{kid}:{key}"'
+            unresolved = [
+                track["kid"] for track in wv_missing if track["kid"] not in existing
+            ]
+            if unresolved:
+                notes.append(
+                    "Widevine: geen sleutels verkregen voor ontbrekende KID(s): "
+                    + ", ".join(unresolved)
+                )
+                details = list(getattr(resolved, "failures", []) or [])
+                if details:
+                    notes.append("Widevine-diagnostiek: " + "; ".join(details[-8:]))
+                widevine_fallback = True
+            if not widevine_fallback:
+                return command, added, notes
     try:
         tracks, manifest_headers = discover_playready_tracks(args)
+        if not tracks:
+            tracks = discover_amazon_playready_tracks(args, license_auth)
     except Exception as exc:
         notes.append(f"PlayReady: manifest niet leesbaar ({exc}).")
         notes.append(
@@ -3224,6 +5112,7 @@ class Job:
         self.title = extract_title(argv)
         self.argv = argv
         self.title_override = title_override
+        self.license_auth = None
         self.key_kids = decryption_key_kids(argv)
         self.key_value_kids = decryption_key_value_kids(argv)
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
@@ -3239,6 +5128,7 @@ class Job:
             self.save_dir = DOWNLOAD_DIR
         self.save_name = option_value(argv, "--save-name")
         self.folder_name = job_folder_name(self.save_dir, self.save_name)
+        self.external_subtitles = _external_subtitle_entries_from_argv(argv)
         self.output = queue.Queue()
         self.streams = StreamCollector()
         self.progress_streams = {"video": [], "audio": [], "subtitle": []}
@@ -3268,6 +5158,7 @@ class Job:
             "status": self.status,
             "phase": self.phase,
             "selectors": stream_selectors(self.argv),
+            "external_subtitles": [dict(item) for item in self.external_subtitles],
             "needs_stream_selection": self.needs_stream_selection,
             "progress": self.progress,
             "detail": self.detail,
@@ -3472,7 +5363,7 @@ class Job:
                 ]
             setattr(self.streams, kind, [dict(item) for item in chosen])
 
-    def update_streams(self, selectors):
+    def update_streams(self, selectors, external_subtitles=None):
         selectors = dict(selectors)
         if load_settings().get("avoid_dv_video", True):
             swapped = prefer_non_dv_selectors(
@@ -3500,6 +5391,14 @@ class Job:
             self.output.put(("log", message))
             selectors = expanded
         command = rewrite_stream_selectors(self.command, selectors)
+        if external_subtitles is not None:
+            command, subtitle_note = _replace_amazon_subtitle_imports(
+                command, self.license_auth, external_subtitles
+            )
+            if subtitle_note:
+                message = f"[webserver] {subtitle_note}\n"
+                self.append_log(message)
+                self.output.put(("log", message))
         argv = parse_command(command, title_override=self.title_override)
         with _jobs_lock:
             if self.status not in ("queued", "needs_selection"):
@@ -3507,6 +5406,7 @@ class Job:
             self._apply_selected_streams(selectors)
             self.command = command
             self.argv = argv
+            self.external_subtitles = _external_subtitle_entries_from_argv(argv)
             self.title = extract_title(argv)
             self.save_dir = safe_dir(option_value(argv, "--save-dir"))
             self.save_name = option_value(argv, "--save-name")
@@ -4101,7 +6001,7 @@ def enqueue_job(
     augmented, added_keys, playready_notes = augment_command_with_playready_keys(
         command, license_auth
     )
-    if added_keys:
+    if augmented != command:
         try:
             argv = parse_command(augmented, title_override=title_override)
             command = augmented
@@ -4760,9 +6660,22 @@ def update_job_streams(job_id):
             for kind, value in overrides.items():
                 if kind in STREAM_OPTIONS and str(value).strip():
                     selectors[kind] = value
+        external_subtitles = data.get("external_subtitles")
+        if external_subtitles is not None:
+            if not isinstance(external_subtitles, list):
+                return jsonify({"error": "Ongeldige ondertitelselectie"}), 400
+            external_subtitles = [
+                str(value).strip()
+                for value in external_subtitles
+                if str(value).strip()
+            ]
+        if not selectors and external_subtitles is not None:
+            selectors = stream_selectors(job.argv)
         if not selectors:
             return jsonify({"error": "Geen streamselecties opgegeven"}), 400
-        info = job.update_streams(selectors)
+        info = job.update_streams(
+            selectors, external_subtitles=external_subtitles
+        )
         return jsonify(info)
     except RuntimeError as exc:
         return jsonify({"error": str(exc)}), 409

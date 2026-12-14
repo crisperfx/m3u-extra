@@ -28,6 +28,20 @@
     GROUPS.forEach(([key, labelKey]) => {
       (streams[key] || []).forEach((stream) => rows.push({ key, label: T(labelKey), stream }));
     });
+    const externalSeen = new Set();
+    ((job && job.external_subtitles) || []).forEach((item) => {
+      const code = String((item && item.languageCode) || '').trim();
+      if (!code || externalSeen.has(code)) return;
+      externalSeen.add(code);
+      rows.push({
+        key: 'subtitle',
+        label: T('stream.subtitle'),
+        stream: {
+          name: `${T('stream.external')}: ${code}`,
+          details: String((item && item.type) || '')
+        }
+      });
+    });
     if (!rows.length) return null;
 
     const wrap = document.createElement('div');

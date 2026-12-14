@@ -1,11 +1,17 @@
 const LICENSE_URL_PATTERNS = [
   "*://*/license*",
+  "*://*/License*",
   "*://*/RightsManager*",
   "*://*/licensing*",
   "*://*/*license*",
+  "*://*/*License*",
   "*://*/*RightsManager*",
   "*://*/*playready*",
-  "*://*/*widevine*"
+  "*://*/*PlayReady*",
+  "*://*/*widevine*",
+  "*://*/*Widevine*",
+  "*://*/*playbackresources*",
+  "*://*/*PlaybackResources*"
 ];
 
 const LICENSE_AUTH_HEADERS = [
@@ -30,14 +36,35 @@ const LICENSE_AUTH_HEADERS = [
 ];
 
 const LICENSE_AUTH_KEYS = ["dt-custom-data", "x-dt-custom-data", "x-dt-auth-token"];
+const AMAZON_HOST_RE = /(^|\.)primevideo\.com$|(^|\.)amazon\.[a-z.]+$/i;
+const CAPTURE_SKIP_HEADERS = new Set([
+  "accept-encoding",
+  "connection",
+  "content-length",
+  "host",
+  "transfer-encoding"
+]);
 const MAX_ENTRIES = 20;
 
-function captureHeaders(requestHeaders) {
+function isAmazonLicenseUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (!AMAZON_HOST_RE.test(parsed.hostname)) return false;
+    return /license|widevine|getplaybackresources|rightsmanager/i.test(
+      parsed.pathname + parsed.search
+    );
+  } catch (error) {
+    return false;
+  }
+}
+
+function captureHeaders(requestHeaders, captureAll) {
   const result = {};
   for (const header of requestHeaders || []) {
     if (!header || !header.name) continue;
     const name = header.name.toLowerCase();
-    if (LICENSE_AUTH_HEADERS.indexOf(name) === -1) continue;
+    if (CAPTURE_SKIP_HEADERS.has(name)) continue;
+    if (!captureAll && LICENSE_AUTH_HEADERS.indexOf(name) === -1) continue;
     if (header.value == null) continue;
     const value = String(header.value);
     if (Object.prototype.hasOwnProperty.call(result, name)) {
@@ -57,8 +84,68 @@ function hostOf(url) {
   }
 }
 
-function hasLicenseAuth(headers) {
-  return Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]));
+function customerIdOf(url) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.searchParams.get("customerID") ||
+      parsed.searchParams.get("customerId") ||
+      ""
+    );
+  } catch (error) {
+    return "";
+  }
+}
+
+function hasLicenseAuth(headers, url) {
+  if (Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]))) {
+    return true;
+  }
+  if (!isAmazonLicenseUrl(url)) return false;
+  if (headers.cookie) return true;
+  return Object.keys(headers).some((name) => name.startsWith("x-amz-"));
+}
+
+function licenseRank(url) {
+  try {
+    const parsed = new URL(url);
+    const desired = (parsed.searchParams.get("desiredResources") || "").toLowerCase();
+    const path = parsed.pathname;
+    if (desired.includes("widevine") || /widevine/i.test(path)) return 3;
+    if (/license|playready/.test(desired)) return 2;
+    if (/license|playready|rightsmanager/i.test(path)) return 2;
+    if (/getplaybackresources/i.test(path)) return 1;
+    return 0;
+  } catch (error) {
+    return 0;
+  }
+}
+
+function addAmazonCookies(url, headers) {
+  if (!isAmazonLicenseUrl(url)) return Promise.resolve(headers);
+  if (!(typeof chrome !== "undefined" && chrome.cookies && chrome.cookies.getAll)) {
+    return Promise.resolve(headers);
+  }
+  return chrome.cookies
+    .getAll({ url })
+    .then((cookies) => {
+      if (!cookies || !cookies.length) return headers;
+      const merged = {};
+      for (const part of String(headers.cookie || "").split(";")) {
+        const index = part.indexOf("=");
+        if (index > 0) {
+          merged[part.slice(0, index).trim()] = part.slice(index + 1).trim();
+        }
+      }
+      for (const cookie of cookies) {
+        merged[cookie.name] = cookie.value;
+      }
+      headers.cookie = Object.entries(merged)
+        .map(([name, value]) => name + "=" + value)
+        .join("; ");
+      return headers;
+    })
+    .catch(() => headers);
 }
 
 function pruneEntries(map) {
@@ -76,6 +163,62 @@ function pruneEntries(map) {
   return trimmed;
 }
 
+function decodeRequestBody(requestBody) {
+  if (!requestBody) return "";
+  if (requestBody.raw && requestBody.raw.length) {
+    const chunks = requestBody.raw.map((part) => part.bytes).filter(Boolean);
+    if (!chunks.length) return "";
+    const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
+    const merged = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(new Uint8Array(chunk), offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder("utf-8").decode(merged);
+  }
+  if (requestBody.formData) {
+    const params = new URLSearchParams();
+    for (const [name, values] of Object.entries(requestBody.formData)) {
+      for (const value of values || []) params.append(name, value);
+    }
+    return params.toString();
+  }
+  return "";
+}
+
+function storeLicenseBody(details, text) {
+  if (!text || !isAmazonLicenseUrl(details.url)) return;
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    return;
+  }
+  if (
+    !data ||
+    (!data.playbackEnvelope &&
+      !data.sessionHandoffToken &&
+      !data.licenseChallenge)
+  ) {
+    return;
+  }
+  const entry = {
+    url: details.url,
+    tabId: details.tabId,
+    playbackEnvelope: data.playbackEnvelope || "",
+    sessionHandoffToken: data.sessionHandoffToken || "",
+    includeHdcpTestKey: Boolean(data.includeHdcpTestKey),
+    updatedAt: Date.now()
+  };
+  chrome.storage.local.get("wp2LicenseBody").then((stored) => {
+    const map = (stored && stored.wp2LicenseBody) || {};
+    if (entry.tabId >= 0) map["tab:" + entry.tabId] = entry;
+    map.latest = entry;
+    chrome.storage.local.set({ wp2LicenseBody: pruneEntries(map) });
+  });
+}
+
 function storeLicenseAuth(entry) {
   chrome.storage.local.get("wp2LicenseAuth").then((stored) => {
     const map = (stored && stored.wp2LicenseAuth) || {};
@@ -83,16 +226,47 @@ function storeLicenseAuth(entry) {
     if (entry.tabId >= 0) keys.push("tab:" + entry.tabId);
     keys.push("latest");
     let changed = false;
+    const rank = licenseRank(entry.url);
     for (const key of keys) {
       const previous = map[key];
+      const customerID =
+        customerIdOf(entry.url) || (previous && previous.customerID) || "";
+      const playbackUrl = /getplaybackresources/i.test(entry.url)
+        ? entry.url
+        : (previous && previous.playbackUrl) || "";
+      const mergedHeaders = {
+        ...((previous && previous.headers) || {}),
+        ...(entry.headers || {})
+      };
+      const next = { ...entry, headers: mergedHeaders };
+      if (customerID) next.customerID = customerID;
+      if (playbackUrl) next.playbackUrl = playbackUrl;
       if (
         previous &&
-        previous.url === entry.url &&
-        JSON.stringify(previous.headers) === JSON.stringify(entry.headers)
+        previous.url === next.url &&
+        JSON.stringify(previous.headers) === JSON.stringify(next.headers) &&
+        previous.customerID === next.customerID &&
+        previous.playbackUrl === next.playbackUrl
       ) {
         continue;
       }
-      map[key] = entry;
+      if (previous && licenseRank(previous.url) > rank) {
+        let touched = false;
+        if (customerID && previous.customerID !== customerID) {
+          previous.customerID = customerID;
+          touched = true;
+        }
+        if (playbackUrl && previous.playbackUrl !== playbackUrl) {
+          previous.playbackUrl = playbackUrl;
+          touched = true;
+        }
+        if (touched) {
+          map[key] = previous;
+          changed = true;
+        }
+        continue;
+      }
+      map[key] = next;
       changed = true;
     }
     if (!changed) return;
@@ -104,23 +278,143 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBe
   chrome.webRequest.onBeforeSendHeaders.addListener(
     (details) => {
       if (!details || details.tabId === undefined) return;
+      const amazon = isAmazonLicenseUrl(details.url);
       let headers;
       try {
-        headers = captureHeaders(details.requestHeaders);
+        headers = captureHeaders(details.requestHeaders, amazon);
       } catch (error) {
         return;
       }
-      if (!hasLicenseAuth(headers)) return;
-      storeLicenseAuth({
-        url: details.url,
-        host: hostOf(details.url),
-        tabId: details.tabId,
-        method: details.method || "",
-        headers: headers,
-        updatedAt: Date.now()
-      });
+      const store = (finalHeaders) => {
+        if (!hasLicenseAuth(finalHeaders, details.url)) return;
+        storeLicenseAuth({
+          url: details.url,
+          host: hostOf(details.url),
+          tabId: details.tabId,
+          method: details.method || "",
+          headers: finalHeaders,
+          updatedAt: Date.now()
+        });
+      };
+      if (amazon) {
+        addAmazonCookies(details.url, headers).then(store);
+        return;
+      }
+      store(headers);
     },
     { urls: LICENSE_URL_PATTERNS },
     ["requestHeaders", "extraHeaders"]
   );
+}
+
+if (
+  typeof chrome !== "undefined" &&
+  chrome.webRequest &&
+  chrome.webRequest.onBeforeRequest
+) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      if (!details || details.tabId === undefined) return;
+      const text = decodeRequestBody(details.requestBody);
+      if (text) storeLicenseBody(details, text);
+    },
+    { urls: LICENSE_URL_PATTERNS },
+    ["requestBody"]
+  );
+}
+
+function ttmlLanguage(text) {
+  const match = String(text || "").match(
+    /\b(?:xml:lang|lang)=["']([^"']+)["']/i
+  );
+  return match ? match[1] : "";
+}
+
+if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onCompleted) {
+  chrome.webRequest.onCompleted.addListener(
+    (details) => {
+      if (!details || details.tabId === undefined || details.tabId < 0) return;
+      const url = String(details.url || "");
+      if (!/\.ttml2?(?:$|\?)/i.test(url) && !/timedtext/i.test(url)) return;
+      fetch(url, { credentials: "include" })
+        .then((response) => response.text())
+        .then((text) => {
+          const languageCode = ttmlLanguage(text) || "und";
+          console.info("[Crisperfx] Prime TTML:", languageCode);
+          chrome.storage.local.set({
+            wp2AmazonTtml: {
+              url,
+              languageCode,
+              tabId: details.tabId,
+              updatedAt: Date.now()
+            }
+          });
+          try {
+            chrome.tabs.sendMessage(
+              details.tabId,
+              { type: "amazonTtmlLanguage", languageCode },
+              () => void chrome.runtime.lastError
+            );
+          } catch (error) {
+            /* ignore */
+          }
+        })
+        .catch(() => {});
+    },
+    { urls: ["*://*.pv-cdn.net/*"] }
+  );
+}
+
+if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener((message) => {
+    if (!message) return;
+    if (message.type === "amazonCustomerID") {
+      const customerID = String(message.customerID || "").trim();
+      if (!customerID) return;
+      chrome.storage.local.set({ wp2AmazonCustomerID: customerID });
+      return;
+    }
+    if (message.type === "amazonTtml") {
+      const url = String(message.url || "").slice(0, 8000);
+      if (!url) return;
+      const languageCode = String(message.languageCode || "und").slice(0, 40);
+      console.info("[Crisperfx] Prime TTML:", languageCode);
+      chrome.storage.local.set({
+        wp2AmazonTtml: {
+          url,
+          languageCode,
+          titleId: String(message.titleId || "").trim(),
+          updatedAt: Date.now()
+        }
+      });
+      return;
+    }
+    if (message.type === "amazonSubtitles") {
+      const subtitles = (Array.isArray(message.subtitles) ? message.subtitles : [])
+        .slice(0, 200)
+        .map((item) => ({
+          url: String((item && item.url) || "").slice(0, 8000),
+          languageCode: String((item && item.languageCode) || "und").slice(0, 40),
+          type: String((item && item.type) || "").slice(0, 40)
+        }))
+        .filter((item) => item.url);
+      if (!subtitles.length) return;
+      console.info(
+        "[Crisperfx] Prime subtitle languages:",
+        subtitles
+          .map(
+            (item) =>
+              item.languageCode + (item.type ? ` (${item.type})` : "")
+          )
+          .join(", ")
+      );
+      chrome.storage.local.set({
+        wp2AmazonSubtitles: {
+          titleId: String(message.titleId || "").trim(),
+          subtitles,
+          updatedAt: Date.now()
+        }
+      });
+    }
+  });
 }

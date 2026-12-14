@@ -1,5 +1,6 @@
 import atexit
 import base64
+import gzip
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import struct
 import tempfile
 import unittest
 import uuid
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -801,6 +803,65 @@ class PlayReadyResolverTests(unittest.TestCase):
             {track["kid"] for track in tracks}, {self.KID_ONE, self.KID_TWO}
         )
 
+    def test_discover_playready_tracks_prefers_uncorrected_manifest(self):
+        corrected = "https://cdn.example.com/path/index_corrected.mpd?token=1"
+        original = "https://cdn.example.com/path/index.mpd?token=1"
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<Representation id='1'>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95'>"
+            "<cenc:pssh>AAAA</cenc:pssh>"
+            "</ContentProtection></Representation>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        seen = []
+
+        def fake_fetch(url, headers):
+            seen.append(url)
+            return manifest if url == original else None
+
+        with mock.patch.object(
+            app_module, "fetch_manifest_text", side_effect=fake_fetch
+        ):
+            tracks, _ = app_module.discover_playready_tracks(
+                ["N_m3u8DL-RE", corrected]
+            )
+        self.assertEqual([track["kid"] for track in tracks], [self.KID_ONE])
+        self.assertEqual(seen, [original])
+
+    def test_manifest_default_kids_prefers_uncorrected_manifest(self):
+        corrected = "https://cdn.example.com/path/index_corrected.mpd"
+        original = "https://cdn.example.com/path/index.mpd"
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            f"<ContentProtection cenc:default_KID='{self.KID_ONE}'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        seen = []
+
+        def fake_fetch(url, headers):
+            seen.append(url)
+            return manifest if url == original else None
+
+        with mock.patch.object(
+            app_module, "fetch_manifest_text", side_effect=fake_fetch
+        ):
+            kids = app_module.manifest_default_kids(["N_m3u8DL-RE", corrected])
+        self.assertEqual(kids, [self.KID_ONE])
+        self.assertEqual(seen, [original])
+
+    def test_playready_manifest_url_strips_corrected_suffix(self):
+        self.assertEqual(
+            app_module._playready_manifest_url(
+                "https://cdn.example.com/a/index_CORRECTED.mpd?x=1"
+            ),
+            "https://cdn.example.com/a/index.mpd?x=1",
+        )
+
     def test_playready_license_urls_disney_remap_to_playready_service(self):
         class Header:
             def dumps(self):
@@ -861,6 +922,21 @@ class PlayReadyResolverTests(unittest.TestCase):
         tracks = app_module.parse_playready_tracks(manifest)
         self.assertEqual(tracks, [{"kid": self.KID_ONE, "pssh": "AAAA"}])
 
+    def test_parse_playready_tracks_inherits_adaptation_set_protection(self):
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE.upper()}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95'>"
+            "<cenc:pssh>AAAA</cenc:pssh>"
+            "</ContentProtection>"
+            "<Representation id='1'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        tracks = app_module.parse_playready_tracks(manifest)
+        self.assertEqual(tracks, [{"kid": self.KID_ONE, "pssh": "AAAA"}])
+
     def test_parse_playready_tracks_skips_widevine_only(self):
         manifest = (
             "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
@@ -879,10 +955,26 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertIsNone(app_module.normalize_license_auth(None))
         self.assertIsNone(app_module.normalize_license_auth({"headers": {}}))
         result = app_module.normalize_license_auth(
-            {"url": " u ", "headers": {"dt-custom-data": "abc", "x": None}}
+            {
+                "url": " u ",
+                "headers": {"dt-custom-data": "abc", "x": None},
+                "customerID": " customer ",
+                "playbackUrl": " https://example.com/GetPlaybackResources?x=1 ",
+                "playbackEnvelope": " envelope ",
+                "sessionHandoffToken": " handoff ",
+                "includeHdcpTestKey": True,
+            }
         )
         self.assertEqual(result["url"], "u")
         self.assertEqual(result["headers"], {"dt-custom-data": "abc"})
+        self.assertEqual(result["customerID"], "customer")
+        self.assertEqual(
+            result["playbackUrl"],
+            "https://example.com/GetPlaybackResources?x=1",
+        )
+        self.assertEqual(result["playbackEnvelope"], "envelope")
+        self.assertEqual(result["sessionHandoffToken"], "handoff")
+        self.assertTrue(result["includeHdcpTestKey"])
 
     def test_license_headers_add_soapaction_and_override_case_insensitive(self):
         headers = app_module._playready_license_headers(
@@ -922,6 +1014,829 @@ class PlayReadyResolverTests(unittest.TestCase):
             ),
             base,
         )
+
+    def test_wrm_pssh_from_kid_roundtrips(self):
+        from pyplayready.system.pssh import PSSH
+
+        pssh = app_module._wrm_pssh_from_kid(self.KID_ONE)
+        parsed = PSSH(pssh)
+        self.assertEqual(parsed.wrm_headers[0].key_ids[0].value.hex, self.KID_ONE)
+
+    def test_amazon_playready_license_url_rewrites_widevine_endpoint(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST&customerID=customer"
+                "&deviceID=device&deviceTypeID=type&token=secret"
+                "&titleId=amzn1.dv.gti.test&nerid=stale"
+            )
+        }
+        url = app_module._amazon_playready_license_url(auth)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
+        self.assertEqual(query["desiredResources"], "PlayReadyLicense")
+        self.assertEqual(query["customerID"], "customer")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertEqual(query["token"], "secret")
+        self.assertNotIn("titleId", query)
+        self.assertNotIn("nerid", query)
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
+        self.assertEqual(query["asin"], "B0TEST")
+
+    def test_amazon_playready_license_url_uses_windows_for_hd(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST&deviceVideoQualityOverride=HD"
+            )
+        }
+        url = app_module._amazon_playready_license_url(auth)
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
+
+    def test_amazon_playready_license_url_adds_asin_from_title_id(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+                "&deviceID=device&deviceTypeID=type"
+                "&operatingSystemName=Windows&operatingSystemVersion=10.0"
+            )
+        }
+        url = app_module._amazon_playready_license_url(auth)
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        self.assertEqual(query["asin"], "amzn1.dv.gti.test")
+        self.assertNotIn("titleId", query)
+        self.assertEqual(query["operatingSystemName"], "Windows")
+        self.assertEqual(query["operatingSystemVersion"], "10.0")
+
+    def test_amazon_playready_webplayer_url_preserves_license_capture(self):
+        captured = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/GetPlayReadyLicense"
+            "?deviceID=device&deviceTypeID=type&gascEnabled=true"
+            "&marketplaceID=market&uxLocale=nl_NL&firmware=1"
+            "&titleId=amzn1.dv.gti.test&nerid=nonce"
+        )
+        url = app_module._amazon_playready_webplayer_url({"url": captured})
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetPlayReadyLicense")
+        self.assertEqual(query["titleId"], "amzn1.dv.gti.test")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
+
+    def test_amazon_playready_webplayer_url_builds_from_playback_resources(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources"
+                "?asin=B0TEST&deviceID=device&deviceTypeID=type"
+                "&marketplaceID=market&uxLocale=nl_NL&firmware=1&nerid=nonce"
+            )
+        }
+        url = app_module._amazon_playready_webplayer_url(auth)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetPlayReadyLicense")
+        self.assertEqual(query["titleId"], "B0TEST")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
+        self.assertEqual(query["gascEnabled"], "true")
+        self.assertNotIn("desiredResources", query)
+
+    def test_parse_widevine_tracks_inherits_adaptation_set_pssh(self):
+        pssh_data = base64.b64encode(
+            b"\x12\x10" + uuid.UUID(self.KID_ONE).bytes
+        ).decode()
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'><Period><AdaptationSet>"
+            "<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE}'/>"
+            "<ContentProtection schemeIdUri='urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed'>"
+            f"<cenc:pssh>{pssh_data}</cenc:pssh>"
+            "</ContentProtection>"
+            "<Representation id='1'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        tracks = app_module.parse_widevine_tracks(manifest)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["kid"], self.KID_ONE)
+        self.assertEqual(base64.b64decode(tracks[0]["pssh"])[4:8], b"pssh")
+
+    def test_widevine_pssh_from_kid_builds_full_box(self):
+        pssh = app_module._widevine_pssh_from_kid(self.KID_ONE)
+        raw = base64.b64decode(pssh)
+        self.assertEqual(raw[4:8], b"pssh")
+        self.assertEqual(
+            raw[12:28], uuid.UUID(app_module.WIDEVINE_SYSTEM_ID).bytes
+        )
+        self.assertEqual(app_module._widevine_kid_from_pssh(pssh), self.KID_ONE)
+
+    def test_amazon_widevine_license_url_rewrites_playback_resource(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST&customerID=customer"
+                "&desiredResources=PlayReadyLicense&nerid=nonce"
+            )
+        }
+        url = app_module._amazon_widevine_license_url(auth)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
+        self.assertEqual(query["desiredResources"], "Widevine2License")
+        self.assertEqual(query["customerID"], "customer")
+        self.assertEqual(query["asin"], "B0TEST")
+        self.assertEqual(query["nerid"], "nonce")
+
+    def test_post_widevine_license_decodes_encoded_response(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=Widevine2License"
+        )
+        response_text = json.dumps(
+            {
+                "widevine2License": {
+                    "license": base64.b64encode(b"license").decode()
+                }
+            }
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_widevine_license(
+                url, b"challenge", {"Accept": "application/json"}
+            )
+        self.assertEqual(result, b"license")
+        body = post_mock.call_args.args[1].decode("utf-8")
+        self.assertIn("widevine2Challenge=Y2hhbGxlbmdl", body)
+        self.assertIn("includeHdcpTestKeyInLicense=false", body)
+
+    def test_post_amazon_widevine_json_uses_envelope_payload(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+            "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+        )
+        response_text = json.dumps(
+            {
+                "widevineLicense": {
+                    "license": base64.b64encode(b"license").decode()
+                }
+            }
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_amazon_widevine_json(
+                url,
+                b"challenge",
+                {"Accept": "application/json"},
+                "envelope",
+                "handoff",
+                True,
+            )
+        self.assertEqual(result, b"license")
+        headers = post_mock.call_args.args[2]
+        self.assertEqual(headers["Content-Type"], "text/plain")
+        self.assertEqual(headers["Accept"], "*/*")
+        body = json.loads(post_mock.call_args.args[1])
+        self.assertEqual(body["playbackEnvelope"], "envelope")
+        self.assertEqual(body["sessionHandoffToken"], "handoff")
+        self.assertTrue(body["includeHdcpTestKey"])
+        self.assertNotIn("deviceCapabilityFamily", body)
+        self.assertEqual(
+            body["licenseChallenge"],
+            base64.b64encode(b"challenge").decode(),
+        )
+
+    def test_amazon_widevine_webplayer_url_uses_license_endpoint(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?asin=B0TEST&deviceID=device"
+                "&deviceTypeID=type&gascEnabled=true&marketplaceID=market"
+                "&uxLocale=nl_NL&firmware=1&nerid=nonce"
+            )
+        }
+        url = app_module._amazon_widevine_webplayer_url(auth)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetWidevineLicense")
+        self.assertEqual(query["titleId"], "B0TEST")
+        self.assertEqual(query["uxLocale"], "en_US")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
+        self.assertNotIn("desiredResources", query)
+
+    def test_amazon_widevine_webplayer_url_preserves_license_capture(self):
+        captured = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/GetWidevineLicense"
+            "?deviceID=device&deviceTypeID=type&gascEnabled=true"
+            "&marketplaceID=market&uxLocale=nl_NL&firmware=1"
+            "&titleId=amzn1.dv.gti.test&nerid=nonce"
+        )
+        url = app_module._amazon_widevine_webplayer_url({"url": captured})
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query))
+        self.assertEqual(parts.path, "/playback/drm-vod/GetWidevineLicense")
+        self.assertEqual(query["titleId"], "amzn1.dv.gti.test")
+        self.assertEqual(query["deviceID"], "device")
+        self.assertNotEqual(query["nerid"], "nonce")
+        self.assertEqual(len(query["nerid"]), 24)
+
+    def test_widevine_device_candidates_prioritize_recent_system_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp)
+            names = [
+                "device.wvd",
+                "samsung_old_4445_l3.wvd",
+                "device-1.wvd",
+                "samsung_28917_l3.wvd",
+                "samsung_28919_l3.wvd",
+            ]
+            for name in names:
+                (settings / name).write_bytes(b"x")
+            with mock.patch.object(app_module, "SETTINGS_DIR", settings):
+                candidates = app_module._widevine_device_candidates(
+                    str(settings / "device.wvd")
+                )
+        selected = [path.name for path in candidates]
+        self.assertEqual(
+            selected[:2], ["samsung_28917_l3.wvd", "samsung_28919_l3.wvd"]
+        )
+        self.assertNotIn("device.wvd", selected)
+        self.assertIn("device-1.wvd", selected)
+
+    def test_amazon_auth_cookie_keeps_only_auth_cookies(self):
+        cookie = (
+            "session-id=x; ubid-main=u; x-main=v; at-main=a; "
+            "ubid-main=u; foo=b"
+        )
+        self.assertEqual(
+            app_module._amazon_auth_cookie(cookie),
+            "ubid-main=u; x-main=v; at-main=a",
+        )
+
+    def test_amazon_auth_cookie_prefers_marketplace_cookies(self):
+        cookie = (
+            "ubid-main=u; x-main=v; at-main=a; "
+            "ubid-acbde=de; x-acbde=xde; at-acbde=ade; ubid-acbde=de"
+        )
+        self.assertEqual(
+            app_module._amazon_auth_cookie(cookie),
+            "ubid-acbde=de; x-acbde=xde; at-acbde=ade",
+        )
+
+    def test_amazon_widevine_simple_url_preserves_capture_and_forces_sd(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?asin=B0TEST&customerID=customer"
+                "&desiredResources=PlayReadyLicense&playerType=xp"
+                "&deviceVideoQualityOverride=HD"
+            )
+        }
+        cookie = "ubid-acbde=de; x-acbde=xde; at-acbde=ade; session-id=x"
+        url = app_module._amazon_widevine_simple_url(auth, cookie)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query, keep_blank_values=True))
+        self.assertEqual(parts.hostname, "atv-ps-eu.primevideo.com")
+        self.assertEqual(parts.path, "/cdp/catalog/GetPlaybackResources")
+        self.assertEqual(query["asin"], "B0TEST")
+        self.assertEqual(query["customerID"], "customer")
+        self.assertEqual(query["playerType"], "xp")
+        self.assertEqual(query["desiredResources"], "Widevine2License")
+        self.assertEqual(query["resourceUsage"], "ImmediateConsumption")
+        self.assertEqual(query["deviceDrmOverride"], "CENC")
+        self.assertEqual(query["deviceStreamingTechnologyOverride"], "DASH")
+        self.assertEqual(query["deviceVideoQualityOverride"], "SD")
+
+    def test_amazon_widevine_simple_url_preserves_main_av_host(self):
+        auth = {
+            "url": (
+                "https://atv-ps.primevideo.com/cdp/catalog/GetPlaybackResources"
+                "?asin=B0TEST&desiredResources=Widevine2License"
+            )
+        }
+        cookie = (
+            "ubid-main-av=u; x-main-av=v; at-main-av=a; session-id=x"
+        )
+        url = app_module._amazon_widevine_simple_url(auth, cookie)
+        parts = app_module.urlsplit(url)
+        query = dict(app_module.parse_qsl(parts.query, keep_blank_values=True))
+        self.assertEqual(parts.hostname, "atv-ps.primevideo.com")
+        self.assertEqual(query["deviceVideoQualityOverride"], "SD")
+
+    def test_amazon_license_error_exposes_downstream_reason(self):
+        payload = {
+            "errorsByResource": {
+                "Widevine2License": {
+                    "errorCode": "PRS.Dependency.DRM.Widevine.UnsupportedCdmVersion",
+                    "downstreamReason": "untrusted_device",
+                    "message": "Cannot complete request.",
+                }
+            }
+        }
+        detail = app_module._amazon_license_error(payload)
+        self.assertIn("Cannot complete request.", detail)
+        self.assertIn("UnsupportedCdmVersion", detail)
+        self.assertIn("untrusted_device", detail)
+
+    def test_post_amazon_widevine_simple_uses_cookie_only(self):
+        class Response:
+            def read(self, _size):
+                return json.dumps(
+                    {
+                        "widevine2License": {
+                            "license": base64.b64encode(b"license").decode()
+                        }
+                    }
+                ).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=Response(),
+        ) as urlopen:
+            result = app_module._post_amazon_widevine_simple(
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?desiredResources=Widevine2License",
+                b"challenge",
+                "ubid-main=u; x-main=v; at-main=a",
+            )
+        self.assertEqual(result, b"license")
+        request = urlopen.call_args.args[0]
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(
+            headers["cookie"],
+            "ubid-main=u; x-main=v; at-main=a",
+        )
+        self.assertEqual(
+            headers["content-type"], "application/x-www-form-urlencoded"
+        )
+        body = request.data.decode()
+        self.assertIn("widevine2Challenge=Y2hhbGxlbmdl", body)
+        self.assertIn("includeHdcpTestKeyInLicense=true", body)
+
+    def test_amazon_widevine_service_certificate_decodes_license(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=Widevine2License"
+        )
+        response_text = json.dumps(
+            {"widevine2License": {"license": base64.b64encode(b"cert").decode()}}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ):
+            certificate = app_module._amazon_widevine_service_certificate(
+                url, {"Accept": "application/json"}
+            )
+        self.assertEqual(certificate, b"cert")
+
+    def test_widevine_service_certificate_reads_file(self):
+        directory = tempfile.mkdtemp(prefix="m3u-extra-cert-")
+        path = Path(directory) / "cert.b64"
+        path.write_text("  AAAA\n BBBB  ", encoding="utf-8")
+        try:
+            with mock.patch.object(
+                app_module, "WIDEVINE_SERVICE_CERTIFICATE", str(path)
+            ):
+                certificate = app_module.widevine_service_certificate()
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+        self.assertEqual(certificate, "AAAABBBB")
+
+    def test_acquire_widevine_keys_returns_matching_key(self):
+        key_bytes = bytes.fromhex("11" * 16)
+        kid = self.KID_ONE
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.value = value
+
+        kid_uuid = uuid.UUID(kid)
+
+        class FakeKey:
+            key = key_bytes
+            kid = kid_uuid
+
+        class FakeCDM:
+            def __init__(self):
+                self.certificates = []
+
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def set_service_certificate(self, session_id, certificate):
+                self.certificates.append(certificate)
+
+            def get_license_challenge(self, session_id, pssh):
+                return b"challenge"
+
+            def parse_license(self, session_id, license_message):
+                return None
+
+            def get_keys(self, session_id):
+                return [FakeKey()]
+
+        cdm = FakeCDM()
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="dev.wvd"
+        ), mock.patch.object(
+            app_module,
+            "_amazon_widevine_license_url",
+            return_value="https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=Widevine2License",
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", return_value="customer"
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_service_certificate", return_value=b"cert"
+        ), mock.patch.object(
+            app_module, "_post_widevine_license", return_value=b"license"
+        ) as post_mock, mock.patch(
+            "pywidevine.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pywidevine.cdm.Cdm.from_device", return_value=cdm
+        ), mock.patch(
+            "pywidevine.pssh.PSSH", FakePSSH
+        ):
+            resolved = app_module.acquire_widevine_keys(
+                [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}
+            )
+        self.assertEqual(resolved[self.KID_ONE], key_bytes.hex())
+        self.assertEqual(cdm.certificates, [b"cert"])
+        post_url = post_mock.call_args.args[0]
+        post_query = dict(
+            app_module.parse_qsl(app_module.urlsplit(post_url).query)
+        )
+        self.assertEqual(post_query["customerID"], "customer")
+
+    def test_acquire_widevine_keys_does_not_probe_when_disabled(self):
+        class FakePSSH:
+            def __init__(self, value):
+                self.value = value
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def set_service_certificate(self, session_id, certificate):
+                return None
+
+            def get_license_challenge(self, session_id, pssh):
+                return b"challenge"
+
+            def parse_license(self, session_id, license_message):
+                return None
+
+            def get_keys(self, session_id):
+                return []
+
+        candidates = mock.patch.object(
+            app_module, "_widevine_device_candidates", return_value=["dev-0.wvd"]
+        )
+        with candidates as candidate_mock, mock.patch.object(
+            app_module, "WIDEVINE_PROBE_ENABLED", False
+        ), mock.patch.object(
+            app_module, "WIDEVINE_SERVICE_CERTIFICATE", ""
+        ), mock.patch.object(
+            app_module,
+            "_amazon_widevine_license_url",
+            return_value="https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources?desiredResources=Widevine2License",
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_webplayer_url", return_value=""
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_simple_url", return_value=""
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", return_value=""
+        ), mock.patch.object(
+            app_module, "_amazon_widevine_service_certificate", return_value=b"cert"
+        ), mock.patch.object(
+            app_module,
+            "_post_widevine_license",
+            side_effect=RuntimeError("Denied.UnsupportedCdmVersion"),
+        ), mock.patch(
+            "pywidevine.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pywidevine.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pywidevine.pssh.PSSH", FakePSSH
+        ):
+            with self.assertRaises(RuntimeError):
+                app_module.acquire_widevine_keys(
+                    [{"kid": self.KID_ONE, "pssh": "AAAA"}],
+                    {},
+                    {
+                        "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources?desiredResources=Widevine2License"
+                    },
+                    device_path="dev.wvd",
+                )
+        candidate_mock.assert_not_called()
+
+    def test_amazon_license_headers_use_form_json(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        headers = app_module._playready_license_headers(
+            {"User-Agent": "UA"},
+            {
+                "url": url,
+                "headers": {
+                    "authorization": "Bearer test",
+                    "cookie": "a=b",
+                },
+            },
+            url,
+        )
+        self.assertEqual(
+            headers["Content-Type"], "application/x-www-form-urlencoded"
+        )
+        self.assertEqual(headers["Accept"], "application/json")
+        self.assertNotIn("SOAPAction", headers)
+        self.assertEqual(headers["authorization"], "Bearer test")
+        self.assertEqual(headers["cookie"], "a=b")
+
+    def test_post_amazon_license_encodes_challenge_and_extracts_license(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response_text = json.dumps(
+            {"playReadyLicense": {"encodedLicenseResponse": "license"}}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_playready_license(
+                url, "<soap/>", {"Accept": "application/json"}
+            )
+        self.assertEqual(result, "license")
+        body = post_mock.call_args.args[1].decode("utf-8")
+        self.assertIn("playReadyChallenge=PHNvYXAvPg%3D%3D", body)
+        self.assertNotIn("includeHdcpTestKeyInLicense", body)
+
+    def test_post_amazon_playready_json_uses_webplayer_payload(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+            "GetPlayReadyLicense?titleId=amzn1.dv.gti.test"
+        )
+        encoded_soap = base64.b64encode(
+            b"<?xml version='1.0'?><soap:Envelope></soap:Envelope>"
+        ).decode()
+        response_text = json.dumps(
+            {"playReadyLicense": {"license": encoded_soap}}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ) as post_mock:
+            result = app_module._post_amazon_playready_json(
+                url,
+                b"challenge",
+                {"Content-Type": "application/x-www-form-urlencoded"},
+                "envelope",
+                "handoff",
+            )
+        self.assertEqual(
+            result, "<?xml version='1.0'?><soap:Envelope></soap:Envelope>"
+        )
+        headers = post_mock.call_args.args[2]
+        self.assertEqual(headers["Content-Type"], "text/plain")
+        self.assertEqual(headers["Accept"], "*/*")
+        body = json.loads(post_mock.call_args.args[1])
+        self.assertEqual(body["packagingFormat"], "MPEG_DASH")
+        self.assertEqual(body["playbackEnvelope"], "envelope")
+        self.assertEqual(body["sessionHandoffToken"], "handoff")
+        self.assertEqual(
+            body["licenseChallenge"],
+            base64.b64encode(b"challenge").decode(),
+        )
+        self.assertNotIn("includeHdcpTestKey", body)
+        self.assertNotIn("deviceCapabilityFamily", body)
+
+    def test_post_amazon_license_reports_capitalized_error_resource(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response_text = json.dumps(
+            {
+                "errorsByResource": {
+                    "PlayReadyLicense": {
+                        "errorCode": "PRS.InvalidRequest",
+                        "message": "Invalid request",
+                    }
+                }
+            }
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ):
+            with self.assertRaisesRegex(RuntimeError, "PRS.InvalidRequest"):
+                app_module._post_playready_license(
+                    url, "<soap/>", {"Accept": "application/json"}
+                )
+
+    def test_post_amazon_license_reports_top_level_error(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response_text = json.dumps(
+            {"errorCode": "PRS.NoRights.NotOwned", "message": "Not owned"}
+        )
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=response_text
+        ):
+            with self.assertRaisesRegex(RuntimeError, "PRS.NoRights.NotOwned"):
+                app_module._post_playready_license(
+                    url, "<soap/>", {"Accept": "application/json"}
+                )
+
+    def test_amazon_customer_id_from_playback_response(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?titleId=amzn1.dv.gti.test"
+                "&deviceID=device&deviceTypeID=type&marketplaceID=market"
+                "&uxLocale=nl_NL&desiredResources=PlayReadyLicense"
+            )
+        }
+        payload = {
+            "returnedTitleRendition": {
+                "selectedEntitlement": {"grantedByCustomerId": "customer"}
+            }
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ) as get_mock:
+            customer_id = app_module._amazon_customer_id(auth, {"cookie": "a=b"})
+        self.assertEqual(customer_id, "customer")
+        requested_url = get_mock.call_args.args[0]
+        query = dict(app_module.parse_qsl(app_module.urlsplit(requested_url).query))
+        self.assertEqual(query["asin"], "amzn1.dv.gti.test")
+        desired = query["desiredResources"].split(",")
+        self.assertIn("PlaybackUrls", desired)
+        self.assertIn("AudioVideoUrls", desired)
+        self.assertIn("CatalogMetadata", desired)
+        self.assertEqual(query["deviceID"], "device")
+        self.assertEqual(query["marketplaceID"], "market")
+        self.assertEqual(query["supportedDRMKeyScheme"], "DUAL_KEY")
+        self.assertEqual(query["uxLocale"], "en_US")
+        self.assertEqual(query["operatingSystemName"], "Linux")
+        self.assertEqual(query["operatingSystemVersion"], "unknown")
+
+    def test_amazon_customer_id_prefers_captured_value(self):
+        auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources",
+            "customerID": "captured-customer",
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json"
+        ) as get_mock:
+            customer_id = app_module._amazon_customer_id(auth, {})
+        self.assertEqual(customer_id, "captured-customer")
+        get_mock.assert_not_called()
+
+    def test_amazon_customer_id_uses_captured_playback_url(self):
+        playback = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?asin=B0TEST&exact=1"
+        )
+        auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources",
+            "playbackUrl": playback,
+        }
+        payload = {
+            "returnedTitleRendition": {
+                "selectedEntitlement": {"grantedByCustomerId": "customer"}
+            }
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ) as get_mock:
+            customer_id = app_module._amazon_customer_id(auth, {"cookie": "a=b"})
+        self.assertEqual(customer_id, "customer")
+        self.assertEqual(get_mock.call_args.args[0], playback)
+
+    def test_amazon_customer_id_prefers_playback_url_over_captured(self):
+        auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources",
+            "customerID": "captured-customer",
+            "playbackUrl": "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?exact=1",
+        }
+        payload = {
+            "returnedTitleRendition": {
+                "selectedEntitlement": {"grantedByCustomerId": "playback-customer"}
+            }
+        }
+        with mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ):
+            customer_id = app_module._amazon_customer_id(auth, {})
+        self.assertEqual(customer_id, "playback-customer")
+
+    def test_post_amazon_license_falls_back_to_urllib(self):
+        url = (
+            "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+            "GetPlaybackResources?desiredResources=PlayReadyLicense"
+        )
+        response = mock.Mock()
+        response.read.return_value = json.dumps(
+            {"playReadyLicense": {"encodedLicenseResponse": "license"}}
+        ).encode("utf-8")
+        context = mock.MagicMock()
+        context.__enter__.return_value = response
+        with mock.patch.object(
+            app_module, "_post_amazon_license_request", return_value=None
+        ), mock.patch(
+            "app.urllib.request.urlopen", return_value=context
+        ) as open_mock:
+            result = app_module._post_playready_license(
+                url, "<soap/>", {"Accept": "application/json"}
+            )
+        self.assertEqual(result, "license")
+        self.assertEqual(open_mock.call_count, 1)
+
+    def test_discover_amazon_playready_tracks_uses_manifest_kids(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?asin=B0TEST"
+            )
+        }
+        with mock.patch.object(
+            app_module,
+            "manifest_default_kids",
+            return_value=[self.KID_ONE],
+        ):
+            tracks = app_module.discover_amazon_playready_tracks(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"], auth
+            )
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["kid"], self.KID_ONE)
+        self.assertTrue(tracks[0]["pssh"])
+
+    def test_manifest_default_kids_reads_adaptation_set_level_kids(self):
+        manifest = (
+            "<MPD xmlns='urn:mpeg:dash:schema:mpd:2011'"
+            " xmlns:cenc='urn:mpeg:cenc:2013'>"
+            "<Period><AdaptationSet>"
+            f"<ContentProtection schemeIdUri='urn:mpeg:dash:mp4protection:2011'"
+            f" cenc:default_KID='{self.KID_ONE.upper()}'/>"
+            "</AdaptationSet></Period></MPD>"
+        )
+        with mock.patch.object(
+            app_module, "fetch_manifest_text", return_value=manifest
+        ):
+            kids = app_module.manifest_default_kids(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"]
+            )
+        self.assertEqual(kids, [self.KID_ONE])
+
+    def test_discover_amazon_playready_tracks_reads_amazon_manifest_without_auth(self):
+        with mock.patch.object(
+            app_module,
+            "manifest_default_kids",
+            return_value=[self.KID_ONE],
+        ):
+            tracks = app_module.discover_amazon_playready_tracks(
+                [
+                    "N_m3u8DL-RE",
+                    "https://abc.ta.mid-pop-vod-dash.main.amazon.pv-cdn.net/index.mpd",
+                ]
+            )
+        self.assertEqual([track["kid"] for track in tracks], [self.KID_ONE])
+
+    def test_discover_amazon_playready_tracks_ignores_non_amazon(self):
+        with mock.patch.object(app_module, "PLAYREADY_LICENSE_URL", ""):
+            tracks = app_module.discover_amazon_playready_tracks(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+                {"url": "https://example.com/license"},
+            )
+        self.assertEqual(tracks, [])
 
     def test_kid_check_reports_key_status_without_printing_secret(self):
         kid_one = "e315a0db6aae3454b95b8de43f650393"
@@ -1007,6 +1922,65 @@ class PlayReadyResolverTests(unittest.TestCase):
                 )
         self.assertTrue(calls)
         self.assertEqual(calls[0], RevocationList.SupportedListIds)
+
+    def test_acquire_amazon_customer_id_uses_captured_auth_headers(self):
+        seen = {}
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.wrm_headers = [object()]
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(self, *args, **kwargs):
+                raise RuntimeError("stop")
+
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?titleId=amzn1.dv.gti.test"
+                "&desiredResources=PlayReadyLicense"
+            ),
+            "headers": {
+                "cookie": "session=abc",
+                "origin": "https://www.primevideo.com",
+                "user-agent": "UA",
+            },
+        }
+
+        def fake_customer_id(license_auth, headers):
+            seen.update(headers)
+            return "customer"
+
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch(
+            "pyplayready.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pyplayready.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pyplayready.system.pssh.PSSH", FakePSSH
+        ), mock.patch.object(
+            app_module,
+            "_playready_license_urls",
+            return_value=[
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?desiredResources=PlayReadyLicense"
+            ],
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", side_effect=fake_customer_id
+        ):
+            with self.assertRaises(RuntimeError):
+                app_module.acquire_playready_keys(
+                    [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}, auth
+                )
+        self.assertEqual(seen.get("cookie"), "session=abc")
+        self.assertEqual(seen.get("origin"), "https://www.primevideo.com")
 
     def test_acquire_playready_keys_retries_without_revocation_lists_on_bad_request(self):
         calls = []
@@ -1103,6 +2077,70 @@ class PlayReadyResolverTests(unittest.TestCase):
             post_calls[2]["Content-Type"], "text/xml; charset=utf-8"
         )
 
+    def test_acquire_playready_keys_uses_webplayer_json_route(self):
+        key_bytes = bytes.fromhex("22" * 16)
+
+        class FakePSSH:
+            def __init__(self, value):
+                self.wrm_headers = [object()]
+
+        class FakeKey:
+            key = key_bytes
+            key_id = uuid.UUID(self.KID_ONE)
+
+        class FakeCDM:
+            def open(self):
+                return b"session"
+
+            def close(self, session_id):
+                return None
+
+            def get_license_challenge(self, session_id, wrm):
+                return b"challenge"
+
+            def parse_license(self, session_id, response_text):
+                return None
+
+            def get_keys(self, session_id):
+                return [FakeKey()]
+
+        license_auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetPlayReadyLicense?titleId=amzn1.dv.gti.test&nerid=nonce"
+            ),
+            "playbackEnvelope": "envelope",
+            "sessionHandoffToken": "handoff",
+        }
+        with mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch(
+            "pyplayready.device.Device.load", return_value=object()
+        ), mock.patch(
+            "pyplayready.cdm.Cdm.from_device", return_value=FakeCDM()
+        ), mock.patch(
+            "pyplayready.system.pssh.PSSH", FakePSSH
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_customer_id", return_value=""
+        ), mock.patch.object(
+            app_module,
+            "_playready_license_urls",
+            side_effect=AssertionError("form route should not be used"),
+        ), mock.patch.object(
+            app_module, "_post_amazon_playready_json", return_value="license"
+        ) as post_mock, mock.patch.object(
+            app_module, "_post_playready_license"
+        ) as form_mock:
+            result = app_module.acquire_playready_keys(
+                [{"kid": self.KID_ONE, "pssh": "AAAA"}], {}, license_auth
+            )
+        self.assertEqual(result[self.KID_ONE], key_bytes.hex())
+        self.assertEqual(post_mock.call_args.args[3], "envelope")
+        self.assertEqual(post_mock.call_args.args[4], "handoff")
+        form_mock.assert_not_called()
+
     def test_augment_adds_missing_playready_keys(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
         pending = [{"kid": self.KID_TWO, "pssh": "AAAA"}]
@@ -1171,6 +2209,38 @@ class PlayReadyResolverTests(unittest.TestCase):
         self.assertIn("PlayReady-diagnostiek", diagnostic)
         self.assertIn("HTTP 403", diagnostic)
         self.assertIn(self.KID_TWO, diagnostic)
+
+    def test_augment_falls_back_to_playready_after_widevine_failure(self):
+        license_auth = {
+            "url": "https://atv-ps-eu.primevideo.com/cdp/catalog/GetPlaybackResources?asin=x&customerID=y",
+            "headers": {"cookie": "ubid-main-av=a; x-main-av=b; at-main-av=c"},
+            "customerID": "y",
+        }
+        wv_track = {"kid": self.KID_ONE, "pssh": "AAAA"}
+        pr_track = {"kid": self.KID_TWO, "pssh": "BBBB"}
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="dev.wvd"
+        ), mock.patch.object(
+            app_module, "discover_widevine_tracks", return_value=([wv_track], {})
+        ), mock.patch.object(
+            app_module, "acquire_widevine_keys", return_value={}
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value="dev.prd"
+        ), mock.patch.object(
+            app_module, "discover_playready_tracks", return_value=([pr_track], {})
+        ), mock.patch.object(
+            app_module,
+            "acquire_playready_keys",
+            return_value={self.KID_TWO: self.KEY_TWO},
+        ):
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                self.BASE, license_auth
+            )
+        self.assertEqual(added, [self.KID_TWO])
+        self.assertIn(f'--key "{self.KID_TWO}:{self.KEY_TWO}"', result)
+        diagnostic = " ".join(notes)
+        self.assertIn("Widevine: geen sleutels verkregen", diagnostic)
+        self.assertNotIn("PlayReady: device niet gevonden", diagnostic)
 
     def test_augment_skips_when_key_already_present(self):
         command = f"{self.BASE} --key {self.KID_ONE}:{self.KEY_ONE}"
@@ -1287,6 +2357,113 @@ class TitleMetadataTests(unittest.TestCase):
             ),
             "Omerta S01E03",
         )
+
+    def test_prime_video_series_name_strips_provider_and_season_label(self):
+        self.assertEqual(
+            app_module.normalize_series_name(
+                "Prime Video_ Fallout - seizoen 1 S01E01"
+            ),
+            "Fallout S01E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Prime Video_ Fallout - seizoen 1 S01E01"}
+            ),
+            "Fallout S01E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Prime Video_ Fallout", "season": "1", "episode": "1"}
+            ),
+            "Fallout S01E01",
+        )
+
+    def test_amazon_subtitle_entries_and_language_selector(self):
+        payload = {
+            "timedTextUrls": {
+                "result": {
+                    "subtitleUrls": [
+                        {
+                            "url": "https://example.test/nl.ttml2",
+                            "languageCode": "nl_NL",
+                            "type": "SDH",
+                        },
+                        {
+                            "url": "https://example.test/de.ttml2",
+                            "languageCode": "de-DE",
+                        },
+                    ]
+                }
+            }
+        }
+        entries = app_module._subtitle_entries_from_payload(payload)
+        self.assertEqual(
+            [entry["languageCode"] for entry in entries], ["nl-NL", "de-DE"]
+        )
+        self.assertEqual(
+            app_module._subtitle_selector_languages("lang=^nl$|^nld$"), {"nl"}
+        )
+        self.assertIsNone(app_module._subtitle_selector_languages("for=all"))
+
+    def test_ttml_to_srt(self):
+        ttml = (
+            "<?xml version='1.0' encoding='utf-8'?>"
+            "<tt xmlns='http://www.w3.org/ns/ttml' xml:lang='nl'>"
+            "<body><div><p begin='00:00:01.000' end='00:00:03.500'>"
+            "Hallo<br/>wereld</p></div></body></tt>"
+        )
+        srt = app_module._ttml_to_srt(ttml)
+        self.assertIn("00:00:01,000 --> 00:00:03,500", srt)
+        self.assertIn("Hallo\nwereld", srt)
+
+    def test_amazon_subtitle_mux_import_filters_language(self):
+        payload = {
+            "timedTextUrls": {
+                "result": {
+                    "subtitleUrls": [
+                        {
+                            "url": "https://example.test/nl.ttml2",
+                            "languageCode": "nl-NL",
+                        },
+                        {
+                            "url": "https://example.test/nl-narrative.ttml2",
+                            "languageCode": "nl-NL",
+                            "type": "narrative",
+                        },
+                        {
+                            "url": "https://example.test/de.ttml2",
+                            "languageCode": "de-DE",
+                        },
+                    ]
+                }
+            }
+        }
+        ttml = (
+            "<tt xmlns='http://www.w3.org/ns/ttml' xml:lang='nl'>"
+            "<body><div><p begin='1s' end='2s'>Hallo</p></div></body></tt>"
+        )
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            app_module, "_amazon_playback_payload", return_value=payload
+        ), mock.patch.object(
+            app_module, "_http_get_text", return_value=ttml
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module.tempfile, "mkdtemp", return_value=tmp
+        ):
+            imports, note = app_module._amazon_subtitle_mux_imports(
+                ["url", "-ss", "lang=^nl$", "-M", "format=mkv"],
+                {
+                    "url": (
+                        "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                        "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+                    )
+                },
+            )
+        self.assertEqual(len(imports), 1)
+        self.assertIn("lang=nl", imports[0])
+        self.assertNotIn("narrative", imports[0])
+        self.assertIn("1 TTML", note)
 
     def test_series_title_from_meta_normalizes_raw_site_name(self):
         self.assertEqual(
@@ -2352,6 +3529,34 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertEqual(job.status, "needs_selection")
         self.assertEqual(job.streams.info()["audio"][0]["track"], "15")
 
+    def test_enqueue_job_keeps_subtitle_import_without_new_keys(self):
+        command = (
+            "N_m3u8DL-RE https://example.com/index.mpd "
+            "--save-name Test -M format=mkv"
+        )
+        augmented = (
+            command + ' --mux-import "path=subs/nl.srt:lang=nl:name=Nederlands"'
+        )
+        with (
+            mock.patch.object(app_module, "_jobs", {}),
+            mock.patch.object(
+                app_module,
+                "augment_command_with_playready_keys",
+                return_value=(
+                    augmented,
+                    [],
+                    ["Ondertiteling: 1 TTML(s) toegevoegd (nl)."],
+                ),
+            ),
+            mock.patch.object(app_module, "write_archived_info"),
+        ):
+            job = app_module.enqueue_job(
+                command, app_module.parse_command(command), queue=True
+            )
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        self.assertIn("--mux-import", job.argv)
+
     def test_probe_argv_adds_skip_download_and_selects_all_without_filters(self):
         argv = ["N_m3u8DL-RE", "https://example.com/index.mpd"]
         expected = argv + [
@@ -2514,6 +3719,67 @@ class JobStreamEditTests(unittest.TestCase):
         self.assertEqual(info["status"], "queued")
         self.assertEqual(job.status, "queued")
         self.assertFalse(job.needs_stream_selection)
+
+    def test_update_streams_replaces_external_subtitle_imports(self):
+        command = "N_m3u8DL-RE https://example.com/index.mpd -M format=mkv"
+        job = app_module.Job(
+            command, ["N_m3u8DL-RE", "https://example.com/index.mpd", "-M", "format=mkv"]
+        )
+        job.status = "queued"
+        updated = (
+            command
+            + ' --mux-import "path=nl.srt:lang=nl:name=Nederlands"'
+        )
+        with (
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+            mock.patch.object(
+                app_module,
+                "_replace_amazon_subtitle_imports",
+                return_value=(updated, "Ondertiteling: 1 TTML(s) toegevoegd (nl)."),
+            ) as replace,
+        ):
+            info = job.update_streams(
+                {"audio": "for=all"}, external_subtitles=["nl"]
+            )
+        replace.assert_called_once()
+        self.assertIn("--mux-import", info["command"])
+        self.assertEqual(info["external_subtitles"][0]["languageCode"], "nl")
+
+    def test_replace_external_subtitles_disables_mpd_subtitle_selection(self):
+        command = (
+            "N_m3u8DL-RE https://example.com/index.mpd "
+            '-ss "for=all" -M format=mkv'
+        )
+        fragment = '--mux-import "path=nl.srt:lang=nl:name=nl"'
+        with mock.patch.object(
+            app_module,
+            "_amazon_subtitle_mux_imports",
+            return_value=([fragment], "Ondertiteling: 1 TTML(s) toegevoegd (nl)."),
+        ):
+            result, note = app_module._replace_amazon_subtitle_imports(
+                command, {}, ["nl"]
+            )
+        tokens = shlex.split(result)
+        self.assertEqual(tokens.count("-ss"), 1)
+        self.assertEqual(tokens[tokens.index("-ss") + 1], "id=^$:for=all")
+        self.assertIn("--mux-import", tokens)
+        self.assertIn("1 TTML", note)
+
+    def test_external_subtitle_entries_parse_mux_imports(self):
+        entries = app_module._external_subtitle_entries_from_argv(
+            [
+                "N_m3u8DL-RE",
+                "https://example.com/index.mpd",
+                "--mux-import",
+                "path=nl.srt:lang=nl:name=Nederlands",
+                "--mux-import",
+                "path=en.srt:lang=en:name=eng",
+            ]
+        )
+        self.assertEqual(
+            [(item["languageCode"], item["type"]) for item in entries],
+            [("nl", "Nederlands"), ("en", "eng")],
+        )
 
     def test_selector_for_tracks_builds_id_regex(self):
         self.assertEqual(
@@ -2915,6 +4181,13 @@ class EffectiveResolutionTests(unittest.TestCase):
             app_module.strip_name_tags("The Odyssey (2026) YTS", ["YTS"]),
             "The Odyssey (2026)",
         )
+
+    def test_resolution_label_uses_width_for_widescreen(self):
+        self.assertEqual(app_module._resolution_label(1920, 1080), "1080p")
+        self.assertEqual(app_module._resolution_label(1920, 800), "1080p")
+        self.assertEqual(app_module._resolution_label(1280, 720), "720p")
+        self.assertEqual(app_module._resolution_label(1440, 1080), "1080p")
+        self.assertEqual(app_module._resolution_label(3840, 1600), "2160p")
 
     def test_apply_effective_resolution_renames_output(self):
         directory = Path(tempfile.mkdtemp(dir=app_module.DOWNLOAD_DIR))
@@ -3596,6 +4869,90 @@ class DolbyVisionAvoidanceTests(unittest.TestCase):
             "DV-video vervangen",
             Path(app_module.log_file_path(job.id)).read_text(encoding="utf-8"),
         )
+
+
+class ManifestFetchTests(unittest.TestCase):
+    class Response:
+        def __init__(self, body, headers=None):
+            self.body = body
+            self.headers = headers or {}
+
+        def read(self, _size):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    def setUp(self):
+        app_module._manifest_cache.clear()
+
+    def tearDown(self):
+        app_module._manifest_cache.clear()
+
+    def test_forces_identity_accept_encoding(self):
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=self.Response(b"<MPD/>"),
+        ) as urlopen:
+            text = app_module.fetch_manifest_text(
+                "https://example.com/identity.mpd",
+                {"Accept-Encoding": "gzip, deflate, br, zstd", "Cookie": "a=b"},
+            )
+        self.assertEqual(text, "<MPD/>")
+        request = urlopen.call_args.args[0]
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual(headers["accept-encoding"], "identity")
+        self.assertEqual(headers["cookie"], "a=b")
+
+    def test_decodes_gzip_response(self):
+        manifest = "<MPD><Period/></MPD>"
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=self.Response(
+                gzip.compress(manifest.encode()), {"Content-Encoding": "gzip"}
+            ),
+        ):
+            text = app_module.fetch_manifest_text(
+                "https://example.com/gzip.mpd", {}
+            )
+        self.assertEqual(text, manifest)
+
+    def test_decodes_deflate_response(self):
+        manifest = "<MPD><Period/></MPD>"
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            return_value=self.Response(
+                zlib.compress(manifest.encode()), {"Content-Encoding": "deflate"}
+            ),
+        ):
+            text = app_module.fetch_manifest_text(
+                "https://example.com/deflate.mpd", {}
+            )
+        self.assertEqual(text, manifest)
+
+    def test_fresh_bypasses_cached_manifest(self):
+        url = "https://example.com/rotating.mpd"
+        with mock.patch.object(
+            app_module.urllib.request,
+            "urlopen",
+            side_effect=[
+                self.Response(b"<MPD id='old'/>"),
+                self.Response(b"<MPD id='new'/>"),
+            ],
+        ) as urlopen:
+            first = app_module.fetch_manifest_text(url, {})
+            second = app_module.fetch_manifest_text(url, {})
+            fresh = app_module.fetch_manifest_text(url, {}, fresh=True)
+        self.assertEqual(first, "<MPD id='old'/>")
+        self.assertEqual(second, first)
+        self.assertEqual(fresh, "<MPD id='new'/>")
+        self.assertEqual(urlopen.call_count, 2)
 
 
 class ManifestUrlNormalizationTests(unittest.TestCase):

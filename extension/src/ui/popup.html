@@ -3,14 +3,18 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#080c18">
     <title>Crisperfx StreamStudio</title>
     <link rel="stylesheet" href="popup.css">
 </head>
 <body>
 <div class="app">
-    <header class="titlebar">
+    <header class="titlebar topbar">
         <div class="titlebar-info">
-            <h1><a class="title-link" href="https://github.com/crisperfx/m3u-extra" target="_blank" rel="noopener noreferrer">Crisperfx StreamStudio</a><a class="byline" href="https://github.com/crisperfx" target="_blank" rel="noopener noreferrer">by Crisperfx</a></h1>
+            <div class="brand">
+                <div class="logo" aria-hidden="true"></div>
+                <h1><a class="title-link" href="https://github.com/crisperfx/m3u-extra" target="_blank" rel="noopener noreferrer">Crisperfx <span>Stream Studio</span></a><a class="byline" href="https://github.com/crisperfx" target="_blank" rel="noopener noreferrer">by Crisperfx</a></h1>
+            </div>
             <div class="version-stack">
                 <span class="version active" id="version">Active: …</span>
                 <span class="version scripts" id="versionScripts">Scripts: …</span>
@@ -19,6 +23,12 @@
             </div>
         </div>
         <div class="titlebar-status">
+            <a href="#" id="openOptions" class="head-btn gear-btn" title="Options" data-i18n-title="popup.optionsTitle" aria-label="Options">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"></path>
+                </svg>
+            </a>
             <div class="state" id="statePill">
                 <span class="dot"></span><span id="stateText">disabled</span>
             </div>
@@ -30,70 +40,6 @@
             <button type="button" id="liveUpdate" class="head-btn" title="Update scripts from GitHub" data-i18n="popup.update" data-i18n-title="popup.updateTitle">Update</button>
         </div>
     </header>
-
-    <!-- Settings -->
-    <section class="section">
-        <h2 data-i18n="popup.settings">Settings</h2>
-        <div id="settings">
-            <div class="opt-inline">
-                <div class="opt-row">
-                    <input type="checkbox" id="enabled">
-                    <label for="enabled" data-i18n="popup.enabled">Enabled</label>
-                </div>
-                <div class="opt-row">
-                    <label class="switch">
-                        <input type="checkbox" id="darkModeToggle">
-                        <span class="slider"></span>
-                    </label>
-                    <label for="darkModeToggle" data-i18n="popup.darkMode">Dark mode</label>
-                </div>
-            </div>
-            <div class="opt-row">
-                <a href="#" id="openOptions" class="minilabel inline set-label" title="Server, token, YouTube en knopacties" data-i18n="popup.options" data-i18n-title="popup.optionsTitle">Opties</a>
-            </div>
-            <div class="opt-row toggle-row">
-                <span class="minilabel inline set-label" data-i18n="popup.proxyMode">Proxy mode</span>
-                <div class="segmented segmented-sm" data-proxy>
-                    <input type="radio" name="proxy_mode" id="proxy_event" value="event" checked>
-                    <label for="proxy_event" data-i18n="popup.event">Event</label>
-                    <input type="radio" name="proxy_mode" id="proxy_property" value="property">
-                    <label for="proxy_property" data-i18n="popup.property">Property</label>
-                </div>
-            </div>
-            <div class="opt-row toggle-row">
-                <span class="minilabel inline set-label" data-i18n="popup.serviceCert">Service cert</span>
-                <div class="segmented segmented-sm" data-cert title="When to encrypt the client id" data-i18n-title="popup.serviceCertTitle">
-                    <input type="radio" name="server_cert" id="cert_never" value="never" checked>
-                    <label for="cert_never" data-i18n="popup.never">Never</label>
-                    <input type="radio" name="server_cert" id="cert_when" value="when">
-                    <label for="cert_when" data-i18n="popup.whenUsed">When used</label>
-                </div>
-            </div>
-            <div id="type-select">
-                <a class="minilabel" data-i18n="popup.deviceType">Device Type</a>
-                <div class="segmented">
-                    <input type="radio" id="wvd_select" name="cdm_type" value="wvd" checked>
-                    <label for="wvd_select" data-i18n="popup.wvd">Widevine Device</label>
-                    <input type="radio" id="remote_select" name="cdm_type" value="remote">
-                    <label for="remote_select" data-i18n="popup.remoteCdm">Remote CDM</label>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <!-- Widevine Device -->
-    <section class="section device-section" id="wvd">
-        <div class="dropdown" data-dropdown data-kind="wvd" data-add-label="Choose File" data-empty="No device loaded" data-i18n-add-label="popup.chooseFile" data-i18n-empty="popup.noDevice">
-            <select id="wvd-combobox" class="dd-native" data-role="select"></select>
-        </div>
-    </section>
-
-    <!-- Remote CDM -->
-    <section class="section device-section" id="remote">
-        <div class="dropdown" data-dropdown data-kind="remote" data-add-label="Choose remote.json" data-empty="No remote CDM loaded" data-i18n-add-label="popup.chooseRemote" data-i18n-empty="popup.noRemote">
-            <select id="remote-combobox" class="dd-native" data-role="select"></select>
-        </div>
-    </section>
 
     <!-- DRM status -->
     <section class="section" id="drm-status-section">
@@ -116,7 +62,92 @@
         </div>
     </section>
 
-    <!-- Command options -->
+    <!-- Keys -->
+    <section class="section">
+        <h2><span data-i18n="popup.keysTitle">Keys (past 5 min.)</span>
+            <button type="button" id="openHistory" class="head-btn" data-i18n="popup.history">History</button>
+        </h2>
+        <div id="key-container">
+            <div class="empty" data-i18n="popup.noKeys">no keys captured</div>
+        </div>
+    </section>
+
+    <!-- YouTube -->
+    <section class="section" id="youtube-section" hidden>
+        <h2 data-i18n="popup.youtube">YouTube</h2>
+        <div class="youtube-form">
+            <ul class="youtube-urls" id="youtube-urls"></ul>
+            <div class="opt-row">
+                <button type="button" id="youtube-action" class="kv-copy">copy+send</button>
+            </div>
+            <p class="minilabel" id="youtube-status"></p>
+        </div>
+    </section>
+
+    <!-- Settings (collapsed, bottom) -->
+    <section class="section collapsible collapsed" id="settings-section">
+        <h2 class="collapse-head"><span data-i18n="popup.settings">Settings</span><span class="collapse-caret">▾</span></h2>
+        <div class="collapse-body">
+            <div id="settings">
+                <div class="opt-inline opt-inline-split">
+                    <div class="opt-row">
+                        <input type="checkbox" id="enabled">
+                        <label for="enabled" data-i18n="popup.enabled">Enabled</label>
+                    </div>
+                    <div class="opt-row">
+                        <label class="switch">
+                            <input type="checkbox" id="darkModeToggle">
+                            <span class="slider"></span>
+                        </label>
+                        <label for="darkModeToggle" data-i18n="popup.darkMode">Dark mode</label>
+                    </div>
+                </div>
+                <div class="opt-row toggle-row">
+                    <span class="minilabel inline set-label" data-i18n="popup.proxyMode">Proxy mode</span>
+                    <div class="segmented segmented-sm" data-proxy>
+                        <input type="radio" name="proxy_mode" id="proxy_event" value="event" checked>
+                        <label for="proxy_event" data-i18n="popup.event">Event</label>
+                        <input type="radio" name="proxy_mode" id="proxy_property" value="property">
+                        <label for="proxy_property" data-i18n="popup.property">Property</label>
+                    </div>
+                </div>
+                <div class="opt-row toggle-row">
+                    <span class="minilabel inline set-label" data-i18n="popup.serviceCert">Service cert</span>
+                    <div class="segmented segmented-sm" data-cert title="When to encrypt the client id" data-i18n-title="popup.serviceCertTitle">
+                        <input type="radio" name="server_cert" id="cert_never" value="never" checked>
+                        <label for="cert_never" data-i18n="popup.never">Never</label>
+                        <input type="radio" name="server_cert" id="cert_when" value="when">
+                        <label for="cert_when" data-i18n="popup.whenUsed">When used</label>
+                    </div>
+                </div>
+                <div id="type-select">
+                    <a class="minilabel" data-i18n="popup.deviceType">Device Type</a>
+                    <div class="segmented">
+                        <input type="radio" id="wvd_select" name="cdm_type" value="wvd" checked>
+                        <label for="wvd_select" data-i18n="popup.wvd">Widevine Device</label>
+                        <input type="radio" id="remote_select" name="cdm_type" value="remote">
+                        <label for="remote_select" data-i18n="popup.remoteCdm">Remote CDM</label>
+                    </div>
+                </div>
+
+                <!-- Widevine Device -->
+                <div class="device-section" id="wvd">
+                    <div class="dropdown" data-dropdown data-kind="wvd" data-add-label="Choose File" data-empty="No device loaded" data-i18n-add-label="popup.chooseFile" data-i18n-empty="popup.noDevice">
+                        <select id="wvd-combobox" class="dd-native" data-role="select"></select>
+                    </div>
+                </div>
+
+                <!-- Remote CDM -->
+                <div class="device-section" id="remote" style="display: none;">
+                    <div class="dropdown" data-dropdown data-kind="remote" data-add-label="Choose remote.json" data-empty="No remote CDM loaded" data-i18n-add-label="popup.chooseRemote" data-i18n-empty="popup.noRemote">
+                        <select id="remote-combobox" class="dd-native" data-role="select"></select>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Command options (collapsed, bottom) -->
     <section class="section collapsible collapsed" id="command-options">
         <h2 class="collapse-head"><span data-i18n="popup.commandOptions">Command Options</span><span class="collapse-caret">▾</span></h2>
         <div class="collapse-body">
@@ -161,28 +192,10 @@
             </div>
         </div>
     </section>
-    <section class="section" id="youtube-section" hidden>
-        <h2 data-i18n="popup.youtube">YouTube</h2>
-        <div class="youtube-form">
-            <ul class="youtube-urls" id="youtube-urls"></ul>
-            <div class="opt-row">
-                <button type="button" id="youtube-action" class="kv-copy">copy+send</button>
-            </div>
-            <p class="minilabel" id="youtube-status"></p>
-        </div>
-    </section>
-
-    <section class="section">
-        <h2><span data-i18n="popup.keysTitle">Keys (past 5 min.)</span>
-            <button type="button" id="openHistory" class="head-btn" data-i18n="popup.history">History</button>
-        </h2>
-        <div id="key-container">
-            <div class="empty" data-i18n="popup.noKeys">no keys captured</div>
-        </div>
-    </section>
 </div>
 <script src="i18n.js"></script>
 <script src="license-auth.js"></script>
+<script src="popup-settings.js"></script>
 <script src="popup.min.js"></script>
 <script src="youtube.js"></script>
 </body>

@@ -7,6 +7,7 @@
     nl: {
       "options.documentTitle": "Crisperfx StreamStudio - Opties",
       "options.title": "opties",
+      "options.extension": "Extensie",
       "options.loading": "Opties laden…",
       "options.interfaceGroup": "Interface",
       "options.interfaceLanguage": "Taal van de interface",
@@ -38,6 +39,7 @@
       "options.youtubeHint": "De popup gebruikt deze standaardwaarden. Pas ze per taak aan in de YouTube-wachtrij van de app.",
       "options.streamSelection": "Streamselectie",
       "options.video": "Video (-sv)",
+      "options.preset": "Preset",
       "options.trackCount": "Aantal tracks (for)",
       "options.defaultBest": "Standaard (beste)",
       "options.best1": "Beste 1",
@@ -186,6 +188,7 @@
     en: {
       "options.documentTitle": "Crisperfx StreamStudio - Options",
       "options.title": "options",
+      "options.extension": "Extension",
       "options.loading": "Loading options…",
       "options.interfaceGroup": "Interface",
       "options.interfaceLanguage": "Interface language",
@@ -217,6 +220,7 @@
       "options.youtubeHint": "The popup uses these defaults. Adjust them per job in the app's YouTube queue.",
       "options.streamSelection": "Stream selection",
       "options.video": "Video (-sv)",
+      "options.preset": "Preset",
       "options.trackCount": "Number of tracks (for)",
       "options.defaultBest": "Default (best)",
       "options.best1": "Best 1",
@@ -365,6 +369,7 @@
     fr: {
       "options.documentTitle": "Crisperfx StreamStudio - Options",
       "options.title": "options",
+      "options.extension": "Extension",
       "options.loading": "Chargement des options…",
       "options.interfaceGroup": "Interface",
       "options.interfaceLanguage": "Langue de l’interface",
@@ -396,6 +401,7 @@
       "options.youtubeHint": "La popup utilise ces valeurs par défaut. Modifiez-les par tâche dans la file YouTube de l’application.",
       "options.streamSelection": "Sélection des flux",
       "options.video": "Vidéo (-sv)",
+      "options.preset": "Préréglage",
       "options.trackCount": "Nombre de pistes (for)",
       "options.defaultBest": "Par défaut (meilleure)",
       "options.best1": "Meilleure 1",
