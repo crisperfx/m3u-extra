@@ -2378,6 +2378,87 @@ class TitleMetadataTests(unittest.TestCase):
             "Fallout S01E01",
         )
 
+    def test_amazon_subtitle_entries_and_language_selector(self):
+        payload = {
+            "timedTextUrls": {
+                "result": {
+                    "subtitleUrls": [
+                        {
+                            "url": "https://example.test/nl.ttml2",
+                            "languageCode": "nl_NL",
+                            "type": "SDH",
+                        },
+                        {
+                            "url": "https://example.test/de.ttml2",
+                            "languageCode": "de-DE",
+                        },
+                    ]
+                }
+            }
+        }
+        entries = app_module._subtitle_entries_from_payload(payload)
+        self.assertEqual(
+            [entry["languageCode"] for entry in entries], ["nl-NL", "de-DE"]
+        )
+        self.assertEqual(
+            app_module._subtitle_selector_languages("lang=^nl$|^nld$"), {"nl"}
+        )
+        self.assertIsNone(app_module._subtitle_selector_languages("for=all"))
+
+    def test_ttml_to_srt(self):
+        ttml = (
+            "<?xml version='1.0' encoding='utf-8'?>"
+            "<tt xmlns='http://www.w3.org/ns/ttml' xml:lang='nl'>"
+            "<body><div><p begin='00:00:01.000' end='00:00:03.500'>"
+            "Hallo<br/>wereld</p></div></body></tt>"
+        )
+        srt = app_module._ttml_to_srt(ttml)
+        self.assertIn("00:00:01,000 --> 00:00:03,500", srt)
+        self.assertIn("Hallo\nwereld", srt)
+
+    def test_amazon_subtitle_mux_import_filters_language(self):
+        payload = {
+            "timedTextUrls": {
+                "result": {
+                    "subtitleUrls": [
+                        {
+                            "url": "https://example.test/nl.ttml2",
+                            "languageCode": "nl-NL",
+                        },
+                        {
+                            "url": "https://example.test/de.ttml2",
+                            "languageCode": "de-DE",
+                        },
+                    ]
+                }
+            }
+        }
+        ttml = (
+            "<tt xmlns='http://www.w3.org/ns/ttml' xml:lang='nl'>"
+            "<body><div><p begin='1s' end='2s'>Hallo</p></div></body></tt>"
+        )
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            app_module, "_amazon_playback_payload", return_value=payload
+        ), mock.patch.object(
+            app_module, "_http_get_text", return_value=ttml
+        ), mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module.tempfile, "mkdtemp", return_value=tmp
+        ):
+            imports, note = app_module._amazon_subtitle_mux_imports(
+                ["url", "-ss", "lang=^nl$", "-M", "format=mkv"],
+                {
+                    "url": (
+                        "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                        "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+                    )
+                },
+            )
+        self.assertEqual(len(imports), 1)
+        self.assertIn("lang=nl", imports[0])
+        self.assertIn("1 TTML", note)
+
     def test_series_title_from_meta_normalizes_raw_site_name(self):
         self.assertEqual(
             app_module.title_from_meta(

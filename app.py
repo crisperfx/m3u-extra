@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.31-dev"
-APP_DISPLAY_VERSION = "2.0.31-dev"
+APP_VERSION = "2.0.32-dev"
+APP_DISPLAY_VERSION = "2.0.32-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2772,32 +2772,8 @@ def _amazon_http_get_json(url, headers):
         return None
 
 
-def _amazon_customer_id(license_auth, headers):
+def _amazon_playback_api_url(license_auth):
     auth_url = str((license_auth or {}).get("url") or "").strip()
-    captured = str(
-        (license_auth or {}).get("customerID")
-        or (license_auth or {}).get("customerId")
-        or ""
-    ).strip()
-    playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
-    if playback_url and _is_amazon_license_url(playback_url):
-        payload = _amazon_http_get_json(playback_url, headers)
-        if isinstance(payload, dict):
-            rendition = payload.get("returnedTitleRendition") or {}
-            entitlement = rendition.get("selectedEntitlement") or {}
-            if isinstance(entitlement, dict):
-                for name in ("grantedByCustomerId", "customerID", "customerId"):
-                    if entitlement.get(name):
-                        app.logger.warning(
-                            "Amazon customerID gevonden via playbackUrl"
-                        )
-                        return str(entitlement[name])
-        else:
-            app.logger.warning(
-                "Amazon playbackUrl-lookup gaf geen JSON-respons"
-            )
-    if captured:
-        return captured
     if not auth_url:
         return ""
     try:
@@ -2805,9 +2781,6 @@ def _amazon_customer_id(license_auth, headers):
     except ValueError:
         return ""
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
-    for name in ("customerID", "customerId"):
-        if query.get(name):
-            return str(query[name])
     title_id = str(query.get("asin") or query.get("titleId") or "").strip()
     if not title_id:
         return ""
@@ -2865,10 +2838,51 @@ def _amazon_customer_id(license_auth, headers):
     path = parts.path
     if "getplaybackresources" not in path.lower():
         path = "/cdp/catalog/GetPlaybackResources"
-    payload = _amazon_http_get_json(
-        urlunsplit((parts.scheme, parts.netloc, path, urlencode(params), "")),
-        headers,
+    return urlunsplit(
+        (parts.scheme, parts.netloc, path, urlencode(params), "")
     )
+
+
+def _amazon_customer_id(license_auth, headers):
+    auth_url = str((license_auth or {}).get("url") or "").strip()
+    captured = str(
+        (license_auth or {}).get("customerID")
+        or (license_auth or {}).get("customerId")
+        or ""
+    ).strip()
+    playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
+    if playback_url and _is_amazon_license_url(playback_url):
+        payload = _amazon_http_get_json(playback_url, headers)
+        if isinstance(payload, dict):
+            rendition = payload.get("returnedTitleRendition") or {}
+            entitlement = rendition.get("selectedEntitlement") or {}
+            if isinstance(entitlement, dict):
+                for name in ("grantedByCustomerId", "customerID", "customerId"):
+                    if entitlement.get(name):
+                        app.logger.warning(
+                            "Amazon customerID gevonden via playbackUrl"
+                        )
+                        return str(entitlement[name])
+        else:
+            app.logger.warning(
+                "Amazon playbackUrl-lookup gaf geen JSON-respons"
+            )
+    if captured:
+        return captured
+    if not auth_url:
+        return ""
+    try:
+        parts = urlsplit(auth_url)
+    except ValueError:
+        return ""
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    for name in ("customerID", "customerId"):
+        if query.get(name):
+            return str(query[name])
+    lookup_url = _amazon_playback_api_url(license_auth)
+    if not lookup_url:
+        return ""
+    payload = _amazon_http_get_json(lookup_url, headers)
     if not isinstance(payload, dict):
         app.logger.warning("Amazon customerID-lookup gaf geen JSON-respons")
         return ""
@@ -3996,6 +4010,231 @@ def _playready_diagnostic(stage, tracks=None, existing=None, license_auth=None, 
     )
 
 
+SUBTITLE_LANGUAGE_ALIASES = {
+    "dut": "nl",
+    "nld": "nl",
+    "eng": "en",
+    "ger": "de",
+    "deu": "de",
+    "fre": "fr",
+    "fra": "fr",
+    "msa": "ms",
+    "may": "ms",
+    "spa": "es",
+    "por": "pt",
+}
+
+
+def _subtitle_language_key(value):
+    text = str(value or "").strip().lower().replace("_", "-")
+    primary = text.split("-", 1)[0]
+    return SUBTITLE_LANGUAGE_ALIASES.get(primary, primary)
+
+
+def _subtitle_selector_languages(selector):
+    text = str(selector or "").lower()
+    if not text or "for=all" in text:
+        return None
+    languages = set()
+    ignored = {
+        "all", "audio", "best", "for", "lang", "period", "res", "subtitle", "video"
+    }
+    for token in re.findall(r"[a-z]+", text):
+        if len(token) < 2 or token in ignored:
+            continue
+        languages.add(_subtitle_language_key(token))
+    return languages or None
+
+
+def _subtitle_entries_from_payload(value, context="", depth=0, found=None):
+    found = [] if found is None else found
+    if not value or depth > 12:
+        return found
+    if isinstance(value, list):
+        for item in value:
+            _subtitle_entries_from_payload(item, context, depth + 1, found)
+        return found
+    if not isinstance(value, dict):
+        return found
+    if context and isinstance(value.get("url"), str) and value["url"]:
+        url = value["url"]
+        if not any(item["url"] == url for item in found):
+            language = (
+                value.get("languageCode")
+                or value.get("language")
+                or value.get("lang")
+                or "und"
+            )
+            found.append(
+                {
+                    "url": url,
+                    "languageCode": str(language).replace("_", "-"),
+                    "type": str(value.get("type") or value.get("subtitleType") or ""),
+                }
+            )
+    for name, item in value.items():
+        next_context = (
+            name
+            if re.search(r"subtitle|forcednarrative|timedtext", str(name), re.I)
+            else context
+        )
+        _subtitle_entries_from_payload(item, next_context, depth + 1, found)
+    return found
+
+
+def _amazon_playback_payload(license_auth, headers):
+    playback_url = str((license_auth or {}).get("playbackUrl") or "").strip()
+    url = (
+        playback_url
+        if playback_url and _is_amazon_license_url(playback_url)
+        else _amazon_playback_api_url(license_auth)
+    )
+    if not url:
+        return {}
+    payload = _amazon_http_get_json(url, headers)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _http_get_text(url, headers):
+    request = urllib.request.Request(url, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:400]
+        except Exception:
+            detail = ""
+        raise RuntimeError(f"HTTP {exc.code}: {detail}".strip())
+
+
+def _ttml_time_to_seconds(value):
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    try:
+        if text.endswith("ms"):
+            return float(text[:-2]) / 1000
+        if text.endswith("s"):
+            return float(text[:-1])
+        parts = text.split(":")
+        if len(parts) == 4:
+            hours, minutes, seconds, frames = parts
+            return (
+                int(hours) * 3600
+                + int(minutes) * 60
+                + int(seconds)
+                + int(frames) / 25.0
+            )
+        if len(parts) == 3:
+            hours, minutes, seconds = parts
+            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _srt_time(seconds):
+    total_ms = max(0, int(round(float(seconds) * 1000)))
+    hours, rest = divmod(total_ms, 3600000)
+    minutes, rest = divmod(rest, 60000)
+    secs, millis = divmod(rest, 1000)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
+
+
+def _ttml_node_text(node):
+    chunks = []
+
+    def walk(element):
+        if local_name(element.tag) == "br":
+            chunks.append("\n")
+        if element.text:
+            chunks.append(element.text)
+        for child in element:
+            walk(child)
+            if child.tail:
+                chunks.append(child.tail)
+
+    walk(node)
+    lines = []
+    for line in "".join(chunks).replace("\r", "").split("\n"):
+        cleaned = " ".join(line.split())
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines).strip()
+
+
+def _ttml_to_srt(text):
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return ""
+    blocks = []
+    for paragraph in root.iter():
+        if local_name(paragraph.tag) != "p":
+            continue
+        start = _ttml_time_to_seconds(paragraph.get("begin"))
+        end = _ttml_time_to_seconds(paragraph.get("end"))
+        if start is None or end is None or end <= start:
+            continue
+        content = _ttml_node_text(paragraph)
+        if not content:
+            continue
+        blocks.append(
+            f"{len(blocks) + 1}\n"
+            f"{_srt_time(start)} --> {_srt_time(end)}\n"
+            f"{content}"
+        )
+    return ("\n\n".join(blocks) + "\n") if blocks else ""
+
+
+def _amazon_subtitle_mux_imports(args, license_auth):
+    selector = stream_selectors(args).get("subtitle", "")
+    if not selector:
+        return [], ""
+    if not has_option(args, {"-M", "--mux-after-done"}):
+        return [], "Ondertiteling: geen mux-optie, niet toegevoegd."
+    headers = _playready_license_headers(
+        {}, license_auth, str((license_auth or {}).get("url") or "")
+    )
+    payload = _amazon_playback_payload(license_auth, headers)
+    entries = _subtitle_entries_from_payload(payload)
+    if not entries:
+        return [], "Ondertiteling: geen subtitle-URLs in playback-response."
+    wanted = _subtitle_selector_languages(selector)
+    selected = [
+        entry
+        for entry in entries
+        if wanted is None
+        or _subtitle_language_key(entry["languageCode"]) in wanted
+    ]
+    if not selected:
+        return [], f"Ondertiteling: geen match voor {selector}."
+    folder = Path(tempfile.mkdtemp(prefix="prime-subs-"))
+    imports = []
+    languages = []
+    for index, entry in enumerate(selected, 1):
+        ttml = _http_get_text(entry["url"], headers)
+        srt = _ttml_to_srt(ttml)
+        if not srt:
+            continue
+        language = _subtitle_language_key(entry["languageCode"]) or "und"
+        label = entry["type"] or language
+        path = folder / f"{language}-{index}.srt"
+        path.write_text(srt, encoding="utf-8")
+        imports.append(
+            "--mux-import "
+            + shlex.quote(f"path={path}:lang={language}:name={label}")
+        )
+        languages.append(language)
+    note = (
+        f"Ondertiteling: {len(imports)} TTML(s) toegevoegd "
+        f"({','.join(sorted(set(languages))) or '-'})."
+    )
+    return imports, note
+
+
 def augment_command_with_playready_keys(command, license_auth=None):
     added = []
     notes = []
@@ -4011,6 +4250,18 @@ def augment_command_with_playready_keys(command, license_auth=None):
         return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
+    if license_auth:
+        try:
+            subtitle_imports, subtitle_note = _amazon_subtitle_mux_imports(
+                args, license_auth
+            )
+        except Exception as exc:
+            notes.append(f"Ondertiteling: ophalen mislukt ({exc}).")
+        else:
+            if subtitle_imports:
+                command = command.rstrip() + " " + " ".join(subtitle_imports)
+            if subtitle_note:
+                notes.append(subtitle_note)
     widevine_url = _amazon_widevine_license_url(license_auth)
     if widevine_url:
         widevine_fallback = False
