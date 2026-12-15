@@ -4974,8 +4974,9 @@ class ManifestFetchTests(unittest.TestCase):
             self.body = body
             self.headers = headers or {}
 
-        def read(self, _size):
-            return self.body
+        def read(self, size):
+            self.last_read_size = size
+            return self.body[:size]
 
         def __enter__(self):
             return self
@@ -5004,6 +5005,17 @@ class ManifestFetchTests(unittest.TestCase):
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(headers["accept-encoding"], "identity")
         self.assertEqual(headers["cookie"], "a=b")
+
+    def test_reads_manifest_up_to_large_limit(self):
+        response = self.Response(b"<MPD/>")
+        with mock.patch.object(
+            app_module.urllib.request, "urlopen", return_value=response
+        ):
+            text = app_module.fetch_manifest_text(
+                "https://example.com/large.mpd", {}
+            )
+        self.assertEqual(text, "<MPD/>")
+        self.assertEqual(response.last_read_size, app_module.MANIFEST_MAX_BYTES)
 
     def test_decodes_gzip_response(self):
         manifest = "<MPD><Period/></MPD>"

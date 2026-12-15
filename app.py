@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.38-dev"
-APP_DISPLAY_VERSION = "2.0.38-dev"
+APP_VERSION = "2.0.39-dev"
+APP_DISPLAY_VERSION = "2.0.39-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -103,6 +103,7 @@ DEFAULT_SETTINGS = {
 KID_OUTPUT_PATTERN = re.compile(r"\bKID:\s*([0-9a-fA-F]{32})")
 JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
+MANIFEST_MAX_BYTES = 64 * 1024 * 1024
 RESOLUTION_TAG_PATTERN = re.compile(r"(?<!\S)\d{3,4}p(?!\S)", re.I)
 SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}E\d{1,4}(?!\S)", re.I)
 SERIES_NAME_PATTERNS = (
@@ -1612,7 +1613,7 @@ def fetch_manifest_text(url, headers, fresh=False):
     try:
         request = urllib.request.Request(url, headers=request_headers)
         with urllib.request.urlopen(request, timeout=10) as response:
-            body = response.read(2_000_000)
+            body = response.read(MANIFEST_MAX_BYTES)
             content_encoding = (
                 response.headers.get("Content-Encoding") or ""
             ).strip().lower()
