@@ -179,7 +179,7 @@ function renderJobItem(job, isFinishedList) {
       item.className = `drm-chip ${state || 'skip'}`;
       const icon = document.createElement('span');
       icon.className = 'drm-icon';
-      icon.textContent = state === 'ok' ? '?' : state === 'fail' ? '?' : '?';
+      icon.textContent = state === 'ok' ? '\u2714' : state === 'fail' ? '\u2716' : '\u2013';
       const text = document.createElement('span');
       text.textContent = label;
       item.append(icon, text);
@@ -189,15 +189,15 @@ function renderJobItem(job, isFinishedList) {
       ? 'ok'
       : ((drm.widevine === 'fail' || drm.playready === 'fail') ? 'fail' : 'skip');
     row.append(mk('DRM', overall), mk('Widevine', drm.widevine), mk('PlayReady', drm.playready));
-    const keys = document.createElement('span');
-    keys.className = `drm-chip keys ${(drm.keys || 0) > 0 ? 'ok' : 'fail'}`;
+    const keysChip = document.createElement('span');
+    keysChip.className = `drm-chip keys ${(drm.keys || 0) > 0 ? 'ok' : 'fail'}`;
     const kIcon = document.createElement('span');
     kIcon.className = 'drm-icon';
-    kIcon.textContent = (drm.keys || 0) > 0 ? '?' : '?';
+    kIcon.textContent = (drm.keys || 0) > 0 ? '\u2714' : '\u2716';
     const kText = document.createElement('span');
-    kText.textContent = `${T('job.keys', 'Keys')}: ${drm.keys || 0}`;
-    keys.append(kIcon, kText);
-    row.append(keys);
+    kText.textContent = `${T('job.keys')}: ${drm.keys || 0}`;
+    keysChip.append(kIcon, kText);
+    row.append(keysChip);
     details.append(row);
   }
   const meta = document.createElement('div');

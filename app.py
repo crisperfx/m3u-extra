@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.41-dev"
-APP_DISPLAY_VERSION = "2.0.41-dev"
+APP_VERSION = "2.0.42-dev"
+APP_DISPLAY_VERSION = "2.0.42-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1880,7 +1880,11 @@ def decryption_key_kids(tokens):
 
 
 def decryption_key_value_kids(tokens):
-    result = set()
+    return set(decryption_key_map(tokens).keys())
+
+
+def decryption_key_map(tokens):
+    result = {}
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -1897,8 +1901,9 @@ def decryption_key_value_kids(tokens):
             continue
         kid, key_value = value.split(":", 1)
         kid = normalize_kid(kid)
-        if key_value.strip() and re.fullmatch(r"[0-9a-f]{32}", kid):
-            result.add(kid)
+        key_value = str(key_value or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{32}", kid) and key_value:
+            result[kid] = key_value
     return result
 
 
@@ -5375,6 +5380,10 @@ class Job:
             "progress": self.progress,
             "detail": self.detail,
             "drm": dict(self.drm_info) if getattr(self, "drm_info", None) else None,
+            "keys": [
+                {"kid": kid, "key": key}
+                for kid, key in sorted(decryption_key_map(getattr(self, "argv", []) or []).items())
+            ],
             "streams": self.streams.info(),
             "progress_streams": {
                 kind: [dict(item) for item in items]
