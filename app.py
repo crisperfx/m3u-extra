@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.37-dev"
-APP_DISPLAY_VERSION = "2.0.37-dev"
+APP_VERSION = "2.0.38-dev"
+APP_DISPLAY_VERSION = "2.0.38-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4111,16 +4111,177 @@ def _amazon_main_manifest(payload):
     return "", {}
 
 
+def _amazon_title_id(license_auth):
+    try:
+        query = dict(
+            parse_qsl(
+                urlsplit(str((license_auth or {}).get("url") or "")).query,
+                keep_blank_values=True,
+            )
+        )
+    except ValueError:
+        query = {}
+    return str(
+        query.get("titleId")
+        or query.get("asin")
+        or (license_auth or {}).get("titleId")
+        or (license_auth or {}).get("asin")
+        or ""
+    ).strip()
+
+
+def _amazon_playback_post_body(license_auth, title_id, codec, bitrate):
+    envelope = str((license_auth or {}).get("playbackEnvelope") or "").strip()
+    if not envelope or not title_id:
+        return None
+    return {
+        "globalParameters": {
+            "deviceCapabilityFamily": "WebPlayer",
+            "playbackEnvelope": envelope,
+            "capabilityDiscriminators": {
+                "operatingSystem": {"name": "Windows", "version": "10.0"},
+                "middleware": {"name": "Chrome", "version": "159.0.0.0"},
+                "nativeApplication": {"name": "Chrome", "version": "159.0.0.0"},
+                "hfrControlMode": "Legacy",
+                "displayResolution": {"height": 1080, "width": 1920},
+            },
+        },
+        "auditPingsRequest": {},
+        "widevineServiceCertificateRequest": {},
+        "playbackDataRequest": {},
+        "timedTextUrlsRequest": {
+            "supportedTimedTextFormats": ["TTMLv2", "DFXP"]
+        },
+        "trickplayUrlsRequest": {},
+        "transitionTimecodesRequest": {},
+        "vodPlaylistedPlaybackUrlsRequest": {
+            "device": {
+                "hdcpLevel": "1.4",
+                "maxVideoResolution": "1080p",
+                "supportedStreamingTechnologies": ["DASH"],
+                "streamingTechnologies": {
+                    "DASH": {
+                        "bitrateAdaptations": [bitrate],
+                        "codecs": [codec],
+                        "drmKeyScheme": "DualKey",
+                        "drmType": "Widevine",
+                        "dynamicRangeFormats": ["None"],
+                        "edgeDeliveryAuthorizationSchemes": [
+                            "PVExchangeV1",
+                            "Transparent",
+                        ],
+                        "fragmentRepresentations": [
+                            "ByteOffsetRange",
+                            "SeparateFile",
+                        ],
+                        "frameRates": ["Standard", "High"],
+                        "stitchType": "MultiPeriod",
+                        "segmentInfoType": "Base",
+                        "timedTextRepresentations": [
+                            "NotInManifestNorStream",
+                            "SeparateStreamInManifest",
+                        ],
+                        "trickplayRepresentations": ["NotInManifestNorStream"],
+                        "variableAspectRatio": "supported",
+                    }
+                },
+                "displayWidth": 1920,
+                "displayHeight": 1080,
+            },
+            "ads": {
+                "sitePageUrl": "https://www.primevideo.com/",
+                "gdpr": {"enabled": False, "consentMap": {}},
+                "mainContentResumeOffsetHintMillis": 0,
+                "playerContractVersion": 1,
+            },
+            "playbackCustomizations": {},
+            "playbackSettingsRequest": {
+                "operatingSystemName": "Windows",
+                "firmware": "UNKNOWN",
+                "playerType": "xp",
+                "responseFormatVersion": "1.0.0",
+                "titleId": title_id,
+            },
+        },
+        "vodXrayMetadataRequest": {
+            "xrayDeviceClass": "normal",
+            "xrayPlaybackMode": "playback",
+            "xrayToken": "XRAY_WEB_2026_V1",
+        },
+    }
+
+
+def _amazon_playback_post_payload(license_auth, headers, codec, bitrate):
+    auth_url = str((license_auth or {}).get("url") or "").strip()
+    title_id = _amazon_title_id(license_auth)
+    body = _amazon_playback_post_body(license_auth, title_id, codec, bitrate)
+    if not auth_url or not body:
+        return {}
+    try:
+        parts = urlsplit(auth_url)
+    except ValueError:
+        return {}
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    params = {
+        "deviceID": query.get("deviceID", ""),
+        "deviceTypeID": query.get("deviceTypeID", ""),
+        "gascEnabled": query.get("gascEnabled", "true"),
+        "marketplaceID": query.get("marketplaceID", ""),
+        "uxLocale": query.get("uxLocale", "en_US"),
+        "firmware": query.get("firmware", "1"),
+        "titleId": title_id,
+        "nerid": _amazon_nerid(),
+    }
+    url = urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/playback/prs/GetVodPlaybackResources",
+            urlencode(params),
+            "",
+        )
+    )
+    request_headers = dict(headers or {})
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
+    text = _post_amazon_license_request(
+        url,
+        json.dumps(body, separators=(",", ":")).encode("utf-8"),
+        request_headers,
+    )
+    if text is None:
+        return {}
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    handoff = (payload.get("sessionization") or {}).get("sessionHandoffToken")
+    if handoff and isinstance(license_auth, dict):
+        license_auth["sessionHandoffToken"] = str(handoff)
+    return payload
+
+
 def _prefer_amazon_h265_manifest(args, license_auth):
     source = find_manifest_input(args)
     auth_url = str((license_auth or {}).get("url") or "")
     if not source or not _is_amazon_license_url(auth_url):
         return args, ""
     headers = _playready_license_headers({}, license_auth, auth_url)
-    lookup_url = _amazon_playback_api_url(license_auth, "H265", "CVBR")
-    if not lookup_url:
-        return args, ""
-    payload = _amazon_http_get_json(lookup_url, headers)
+    payload = {}
+    if str((license_auth or {}).get("playbackEnvelope") or "").strip():
+        try:
+            payload = _amazon_playback_post_payload(
+                license_auth, headers, "H265", "CVBR"
+            )
+        except Exception:
+            payload = {}
+    if not payload:
+        lookup_url = _amazon_playback_api_url(license_auth, "H265", "CVBR")
+        if not lookup_url:
+            return args, ""
+        payload = _amazon_http_get_json(lookup_url, headers)
     url, metadata = _amazon_main_manifest(payload)
     codec = str((metadata or {}).get("codec") or "").upper()
     if not url or (codec and codec != "H265"):

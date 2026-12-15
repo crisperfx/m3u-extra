@@ -2511,6 +2511,57 @@ class TitleMetadataTests(unittest.TestCase):
         self.assertEqual(args[0], "https://cdn.example/new.mpd")
         self.assertIn("H265", note)
 
+    def test_amazon_playback_post_body_requests_h265_cvbr(self):
+        body = app_module._amazon_playback_post_body(
+            {"playbackEnvelope": "envelope"}, "amzn1.dv.gti.test", "H265", "CVBR"
+        )
+        dash = body["vodPlaylistedPlaybackUrlsRequest"]["device"][
+            "streamingTechnologies"
+        ]["DASH"]
+        self.assertEqual(dash["codecs"], ["H265"])
+        self.assertEqual(dash["bitrateAdaptations"], ["CVBR"])
+        self.assertEqual(
+            body["globalParameters"]["playbackEnvelope"], "envelope"
+        )
+
+    def test_prefer_amazon_h265_manifest_uses_webplayer_post(self):
+        payload = {
+            "vodPlaylistedPlaybackUrls": {
+                "result": {
+                    "playbackUrls": {
+                        "intraTitlePlaylist": [
+                            {
+                                "type": "Main",
+                                "manifestMetadata": {"codec": "H265"},
+                                "urls": [{"url": "https://cdn.example/post.mpd"}],
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+            ),
+            "playbackEnvelope": "envelope",
+        }
+        with mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_playback_post_payload", return_value=payload
+        ) as post_mock, mock.patch.object(
+            app_module, "_amazon_http_get_json"
+        ) as get_mock:
+            args, note = app_module._prefer_amazon_h265_manifest(
+                ["https://cdn.example/old.mpd", "-M", "format=mkv"], auth
+            )
+        self.assertEqual(args[0], "https://cdn.example/post.mpd")
+        self.assertIn("H265", note)
+        post_mock.assert_called_once()
+        get_mock.assert_not_called()
+
     def test_series_title_from_meta_normalizes_raw_site_name(self):
         self.assertEqual(
             app_module.title_from_meta(
