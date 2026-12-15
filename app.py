@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.36-dev"
-APP_DISPLAY_VERSION = "2.0.36-dev"
+APP_VERSION = "2.0.37-dev"
+APP_DISPLAY_VERSION = "2.0.37-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2772,7 +2772,7 @@ def _amazon_http_get_json(url, headers):
         return None
 
 
-def _amazon_playback_api_url(license_auth):
+def _amazon_playback_api_url(license_auth, codec="H264", bitrate="CBR"):
     auth_url = str((license_auth or {}).get("url") or "").strip()
     if not auth_url:
         return ""
@@ -2818,8 +2818,8 @@ def _amazon_playback_api_url(license_auth):
         "deviceDrmOverride": "CENC",
         "deviceStreamingTechnologyOverride": "DASH",
         "deviceProtocolOverride": "Https",
-        "deviceVideoCodecOverride": "H264",
-        "deviceBitrateAdaptationsOverride": "CBR",
+        "deviceVideoCodecOverride": codec,
+        "deviceBitrateAdaptationsOverride": bitrate,
         "deviceVideoQualityOverride": query.get("deviceVideoQualityOverride", "SD"),
         "deviceHdrFormatsOverride": "None",
         "supportedDRMKeyScheme": "DUAL_KEY",
@@ -4095,6 +4095,41 @@ def _amazon_playback_payload(license_auth, headers):
     return payload if isinstance(payload, dict) else {}
 
 
+def _amazon_main_manifest(payload):
+    playback = (
+        ((payload or {}).get("vodPlaylistedPlaybackUrls") or {}).get("result")
+        or {}
+    ).get("playbackUrls") or {}
+    for item in playback.get("intraTitlePlaylist") or []:
+        if str(item.get("type") or "").lower() != "main":
+            continue
+        metadata = item.get("manifestMetadata") or {}
+        for source in item.get("urls") or []:
+            url = str((source or {}).get("url") or "").strip()
+            if url:
+                return url, metadata
+    return "", {}
+
+
+def _prefer_amazon_h265_manifest(args, license_auth):
+    source = find_manifest_input(args)
+    auth_url = str((license_auth or {}).get("url") or "")
+    if not source or not _is_amazon_license_url(auth_url):
+        return args, ""
+    headers = _playready_license_headers({}, license_auth, auth_url)
+    lookup_url = _amazon_playback_api_url(license_auth, "H265", "CVBR")
+    if not lookup_url:
+        return args, ""
+    payload = _amazon_http_get_json(lookup_url, headers)
+    url, metadata = _amazon_main_manifest(payload)
+    codec = str((metadata or {}).get("codec") or "").upper()
+    if not url or (codec and codec != "H265"):
+        return args, "Amazon manifest: H265 niet beschikbaar, H264 behouden."
+    return [url if token == source else token for token in args], (
+        "Amazon manifest: H265 1080p CVBR."
+    )
+
+
 def _http_get_text(url, headers):
     request = urllib.request.Request(url, headers=headers or {}, method="GET")
     try:
@@ -4337,6 +4372,20 @@ def augment_command_with_playready_keys(command, license_auth=None):
         notes.append(_playready_diagnostic("no-tokens", license_auth=license_auth))
         return command, added, notes
     args = tokens[1:]
+    if license_auth:
+        try:
+            h265_args, manifest_note = _prefer_amazon_h265_manifest(
+                args, license_auth
+            )
+        except Exception as exc:
+            notes.append(f"Amazon manifest: H265-lookup mislukt ({exc}).")
+        else:
+            if h265_args != args:
+                args = h265_args
+                command = shlex.join([tokens[0]] + args)
+                tokens = shlex.split(command)
+            if manifest_note:
+                notes.append(manifest_note)
     existing = decryption_key_kids(args)
     if license_auth:
         try:

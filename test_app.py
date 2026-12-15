@@ -2465,6 +2465,52 @@ class TitleMetadataTests(unittest.TestCase):
         self.assertNotIn("narrative", imports[0])
         self.assertIn("1 TTML", note)
 
+    def test_amazon_playback_api_url_uses_requested_codec(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?asin=B0TEST&deviceID=device"
+                "&deviceTypeID=type&marketplaceID=market"
+            )
+        }
+        url = app_module._amazon_playback_api_url(auth, "H265", "CVBR")
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        self.assertEqual(query["deviceVideoCodecOverride"], "H265")
+        self.assertEqual(query["deviceBitrateAdaptationsOverride"], "CVBR")
+
+    def test_prefer_amazon_h265_manifest_replaces_input(self):
+        payload = {
+            "vodPlaylistedPlaybackUrls": {
+                "result": {
+                    "playbackUrls": {
+                        "intraTitlePlaylist": [
+                            {
+                                "type": "Main",
+                                "manifestMetadata": {"codec": "H265"},
+                                "urls": [{"url": "https://cdn.example/new.mpd"}],
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+            )
+        }
+        with mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ):
+            args, note = app_module._prefer_amazon_h265_manifest(
+                ["https://cdn.example/old.mpd", "-M", "format=mkv"], auth
+            )
+        self.assertEqual(args[0], "https://cdn.example/new.mpd")
+        self.assertIn("H265", note)
+
     def test_series_title_from_meta_normalizes_raw_site_name(self):
         self.assertEqual(
             app_module.title_from_meta(
