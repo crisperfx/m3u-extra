@@ -170,6 +170,36 @@ function renderJobItem(job, isFinishedList) {
   const details = document.createElement('div');
   details.className = 'job-details';
   details.hidden = collapsed;
+  const drm = job.drm || null;
+  if (drm) {
+    const row = document.createElement('div');
+    row.className = 'drm-status-row';
+    const mk = (label, state) => {
+      const item = document.createElement('span');
+      item.className = `drm-chip ${state || 'skip'}`;
+      const icon = document.createElement('span');
+      icon.className = 'drm-icon';
+      icon.textContent = state === 'ok' ? '?' : state === 'fail' ? '?' : '?';
+      const text = document.createElement('span');
+      text.textContent = label;
+      item.append(icon, text);
+      return item;
+    };
+    const overall = (drm.widevine === 'ok' || drm.playready === 'ok' || (drm.keys || 0) > 0)
+      ? 'ok'
+      : ((drm.widevine === 'fail' || drm.playready === 'fail') ? 'fail' : 'skip');
+    row.append(mk('DRM', overall), mk('Widevine', drm.widevine), mk('PlayReady', drm.playready));
+    const keys = document.createElement('span');
+    keys.className = `drm-chip keys ${(drm.keys || 0) > 0 ? 'ok' : 'fail'}`;
+    const kIcon = document.createElement('span');
+    kIcon.className = 'drm-icon';
+    kIcon.textContent = (drm.keys || 0) > 0 ? '?' : '?';
+    const kText = document.createElement('span');
+    kText.textContent = `${T('job.keys', 'Keys')}: ${drm.keys || 0}`;
+    keys.append(kIcon, kText);
+    row.append(keys);
+    details.append(row);
+  }
   const meta = document.createElement('div');
   meta.className = 'job-meta';
   const time = document.createElement('span');

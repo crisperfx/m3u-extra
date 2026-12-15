@@ -23,8 +23,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlu
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.39-dev"
-APP_DISPLAY_VERSION = "2.0.39-dev"
+APP_VERSION = "2.0.40-dev"
+APP_DISPLAY_VERSION = "2.0.40-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -5333,6 +5333,7 @@ class Job:
         self.selected_streams_seen = False
         self.auto_selection_retry = False
         self.resolution_tag = bool(load_settings().get("resolution_tag"))
+        self.drm_info = None
         try:
             self.save_dir = safe_dir(option_value(argv, "--save-dir"))
         except ValueError:
@@ -5373,6 +5374,7 @@ class Job:
             "needs_stream_selection": self.needs_stream_selection,
             "progress": self.progress,
             "detail": self.detail,
+            "drm": dict(self.drm_info) if getattr(self, "drm_info", None) else None,
             "streams": self.streams.info(),
             "progress_streams": {
                 kind: [dict(item) for item in items]
@@ -6241,9 +6243,79 @@ def enqueue_job(
             job.phase = "streams controleren"
         _jobs[job.id] = job
         job.license_auth = license_auth
+    widevine_notes = [n for n in playready_notes if n.startswith("Widevine")]
+    playready_note_list = [n for n in playready_notes if n.startswith("PlayReady")]
+    widevine_attempted = any(n.startswith("Widevine-diagnostiek:") for n in widevine_notes)
+    widevine_failed = any(
+        n.startswith("Widevine: geen sleutels")
+        or n.startswith("Widevine: sleutels ophalen mislukt")
+        or n.startswith("Widevine: manifest niet leesbaar")
+        or n.startswith("Widevine: device niet gevonden")
+        for n in widevine_notes
+    )
+    playready_failed = any(
+        n.startswith("PlayReady: geen sleutels")
+        or n.startswith("PlayReady: manifest niet leesbaar")
+        or n.startswith("PlayReady: geen licentie-headers")
+        or n.startswith("PlayReady: geen device")
+        or n.startswith("PlayReady-licentie mislukt")
+        for n in playready_note_list
+    )
+    if widevine_attempted and not widevine_failed and added_keys:
+        key_source = "widevine"
+    elif added_keys:
+        key_source = "playready"
+    else:
+        key_source = None
+    if widevine_attempted and not widevine_failed:
+        widevine_status = "ok"
+    elif widevine_failed:
+        widevine_status = "fail"
+    else:
+        widevine_status = "skip"
+    if key_source == "playready":
+        playready_status = "ok"
+        if widevine_attempted and widevine_failed:
+            pass
+        elif not widevine_attempted:
+            widevine_status = "skip"
+    elif playready_failed:
+        playready_status = "fail"
+    elif playready_note_list and widevine_attempted and not widevine_failed:
+        playready_status = "skip"
+    elif playready_note_list:
+        playready_status = "unknown"
+    else:
+        playready_status = "skip" if widevine_status in ("ok", "fail") else "skip"
+    try:
+        final_tokens = shlex.split(command, posix=True)
+        final_args = final_tokens[1:] if final_tokens else []
+    except ValueError:
+        final_args = argv
+    job.key_kids = decryption_key_kids(final_args)
+    job.key_value_kids = decryption_key_value_kids(final_args)
+    key_count = len(job.key_value_kids) or len(added_keys)
+    no_drm_tracks = any("geen versleutelde tracks" in n.lower() for n in playready_note_list)
+    has_drm_signal = (
+        widevine_attempted
+        or bool(added_keys)
+        or bool(job.key_value_kids)
+        or any(n.startswith("PlayReady") and not no_drm_tracks for n in playready_note_list)
+        or widevine_failed
+    )
+    if has_drm_signal:
+        job.drm_info = {
+            "widevine": widevine_status,
+            "playready": playready_status,
+            "keys": key_count,
+            "key_source": key_source,
+        }
+    else:
+        job.drm_info = None
     if added_keys:
+        label = "Widevine-sleutels toegevoegd" if key_source == "widevine" else "PlayReady-sleutels toegevoegd"
         message = (
-            "[webserver] PlayReady-sleutels toegevoegd ("
+            "[webserver] " + label + " ("
             + str(len(added_keys))
             + "): "
             + ", ".join(added_keys)

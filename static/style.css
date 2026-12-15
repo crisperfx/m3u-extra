@@ -261,6 +261,56 @@ pre {
 .job-toggle { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
 .job-toggle:hover { color: var(--accent-2); }
 .job-details[hidden] { display: none; }
+
+.drm-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.drm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  background: rgba(255,255,255,0.04);
+  color: var(--muted);
+}
+
+.drm-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.drm-chip.ok {
+  color: #1f8f4e;
+  border-color: rgba(31,143,78,0.35);
+  background: rgba(31,143,78,0.10);
+}
+
+.drm-chip.ok .drm-icon { background: rgba(31,143,78,0.18); }
+
+.drm-chip.fail {
+  color: #d14b4b;
+  border-color: rgba(209,75,75,0.35);
+  background: rgba(209,75,75,0.10);
+}
+
+.drm-chip.fail .drm-icon { background: rgba(209,75,75,0.18); }
+
+.drm-chip.skip .drm-icon,
+.drm-chip.unknown .drm-icon { background: rgba(127,127,127,0.16); }
 .job-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .job-phase { font-size: 11px; color: var(--accent-2); white-space: nowrap; }
 .job-pct { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
