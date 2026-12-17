@@ -5201,6 +5201,21 @@ class NetflixResolverTests(unittest.TestCase):
         )
         self.assertEqual(found, b"k" * 16)
 
+    def test_phone_esn_prefers_captured_browser_identity(self):
+        import netflix_drm
+
+        self.assertEqual(
+            netflix_drm._phone_esn(
+                None, {"x-netflix-client-ftl-esn": "NFCDCH-02-ABC123"}
+            ),
+            "NFCDCH-02-ABC123",
+        )
+        self.assertEqual(netflix_drm._esn_prefix("NFCDCH-02-ABC123"), "NFCDCH-02-")
+        self.assertEqual(
+            netflix_drm._esn_prefix("NFANDROID1-PRV-P-ACME-DEVICE-123-SUFFIX"),
+            "NFANDROID1-PRV-P-",
+        )
+
     def test_phone_find_key_uses_permissions_when_kid_differs(self):
         import netflix_drm
 

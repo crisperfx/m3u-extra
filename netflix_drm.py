@@ -1016,6 +1016,16 @@ PHONE_USER_AGENT = (
 )
 
 
+def _esn_prefix(esn):
+    text = str(esn or "")
+    parts = text.split("-")
+    if text.startswith("NFANDROID") and len(parts) >= 3:
+        return "-".join(parts[:3]) + "-"
+    if len(parts) >= 2:
+        return "-".join(parts[:2]) + "-"
+    return "NFCDCH-02-"
+
+
 def _phone_headers(request_name, esn, viewable_id=None):
     headers = {
         "User-Agent": PHONE_USER_AGENT,
@@ -1026,7 +1036,7 @@ def _phone_headers(request_name, esn, viewable_id=None):
         "x-netflix.appver": "9.64.0",
         "x-netflix.clienttype": "samurai",
         "x-netflix.request.client.context": '{"appState":"foreground","appView":"playback"}',
-        "x-netflix.esnprefix": "NFANDROID1-PRV-P-",
+        "x-netflix.esnprefix": _esn_prefix(esn),
         "x-netflix.request.uuid": str(uuid.uuid4()),
         "x-netflix.androidapi": "35",
         "x-netflix.deviceformfactor": "PHONE",
@@ -1157,10 +1167,14 @@ def _phone_device(device_path):
     return WidevineDevice.load(device_path)
 
 
-def _phone_esn(device):
+def _phone_esn(device, headers=None):
     env = (os.environ.get("NETFLIX_ESN") or "").strip()
     if env.startswith("NFANDROID"):
         return env
+    for name in ("x-netflix-client-ftl-esn", "x-netflix.esn"):
+        value = _pick_header(headers, name)
+        if isinstance(value, str) and value.strip().startswith("NF"):
+            return value.strip()
     try:
         from netflix_esn import generate_esn
     except Exception as exc:
@@ -1389,7 +1403,7 @@ def _build_phone_session(cookies, headers):
 
 def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
     device = _phone_device(device_path)
-    esn = _phone_esn(device)
+    esn = _phone_esn(device, headers)
     session = _build_phone_session(cookies, headers or {})
     endpoint = _deep_get(
         config,
@@ -1532,7 +1546,7 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
                 device_path,
                 cookies,
                 config,
-                getattr(license_auth, "headers", None) or {},
+                _get_auth_value(license_auth, "headers") or {},
             )
         except Exception as exc:
             raise RuntimeError(f"Netflix phone MSL failed: {str(exc)}")
