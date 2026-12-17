@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.61-dev"
-APP_DISPLAY_VERSION = "2.0.61-dev"
+APP_VERSION = "2.0.62-dev"
+APP_DISPLAY_VERSION = "2.0.62-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4074,8 +4074,10 @@ def _augment_command_with_netflix(command, license_auth, tokens, args, existing)
         auth = dict(license_auth) if isinstance(license_auth, dict) else {}
         merged_headers = dict(auth.get("headers") or {})
         for name, value in command_headers.items():
-            if not any(str(key).lower() == name.lower() for key in merged_headers):
-                merged_headers[name] = value
+            for existing_name in list(merged_headers):
+                if existing_name.lower() == name.lower():
+                    del merged_headers[existing_name]
+            merged_headers[name] = value
         auth["headers"] = merged_headers
         license_auth = auth
     title_id = detect_title_id(*args, license_auth)
