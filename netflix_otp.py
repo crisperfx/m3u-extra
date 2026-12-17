@@ -11,7 +11,7 @@ from urllib.parse import quote, urlencode
 
 import requests
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("app.netflix_otp")
 
 
 class NetflixOTPLogin:
