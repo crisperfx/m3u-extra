@@ -5113,6 +5113,12 @@ class NetflixResolverTests(unittest.TestCase):
     KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
     TITLE = "81234567"
 
+    def test_dockerfile_copies_netflix_module(self):
+        from pathlib import Path
+
+        dockerfile = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY netflix_drm.py ./", dockerfile)
+
     def test_detect_title_id_and_pssh_builders(self):
         import netflix_drm
 
