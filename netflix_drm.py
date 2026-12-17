@@ -1589,7 +1589,14 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     try:
         manifest = _fetch_manifest(client, title_id, esn, drm, config, challenge)
     except Exception as exc:
-        raise RuntimeError(f"Netflix manifest request failed: {str(exc)}")
+        if not challenge:
+            raise RuntimeError(f"Netflix manifest request failed: {exc}")
+        try:
+            manifest = _fetch_manifest(client, title_id, esn, drm, config, "")
+        except Exception as retry_exc:
+            raise RuntimeError(
+                f"Netflix manifest request failed: {exc}; without challenge: {retry_exc}"
+            )
     tracks = _extract_tracks(manifest, drm)
     if not tracks:
         raise RuntimeError("Netflix manifest did not contain DRM tracks")
