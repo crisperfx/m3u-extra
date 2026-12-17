@@ -340,13 +340,22 @@ class MSLClient:
         if keyrequestdata is not None:
             header["keyrequestdata"] = [keyrequestdata]
         if self.user_auth and not is_handshake:
-            header["userauthdata"] = {
-                "scheme": "NETFLIXID",
-                "authdata": {
-                    "netflixid": self.user_auth.get("NetflixId") or self.user_auth.get("netflixid") or "",
-                    "securenetflixid": self.user_auth.get("SecureNetflixId") or self.user_auth.get("securenetflixid") or "",
-                },
-            }
+            if self.user_auth.get("email") and self.user_auth.get("password"):
+                header["userauthdata"] = {
+                    "scheme": "EMAIL_PASSWORD",
+                    "authdata": {
+                        "email": self.user_auth.get("email"),
+                        "password": self.user_auth.get("password"),
+                    },
+                }
+            else:
+                header["userauthdata"] = {
+                    "scheme": "NETFLIXID",
+                    "authdata": {
+                        "netflixid": self.user_auth.get("NetflixId") or self.user_auth.get("netflixid") or "",
+                        "securenetflixid": self.user_auth.get("SecureNetflixId") or self.user_auth.get("securenetflixid") or "",
+                    },
+                }
         return json.dumps(header, separators=(",", ":"))
 
     @staticmethod
@@ -1192,6 +1201,18 @@ def _phone_permission_name(value):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", text).lower()
 
 
+def _phone_user_auth(cookies, config):
+    email = (os.environ.get("NETFLIX_EMAIL") or "").strip() or str(
+        _deep_get(config, "credentials", "email", default=config.get("email") if isinstance(config, dict) else "") or ""
+    ).strip()
+    password = os.environ.get("NETFLIX_PASSWORD") or str(
+        _deep_get(config, "credentials", "password", default=config.get("password") if isinstance(config, dict) else "") or ""
+    )
+    if email and password:
+        return {"email": email, "password": password}
+    return cookies
+
+
 def _phone_find_key(keys, key_id, permissions):
     needed = {_phone_permission_name(item) for item in permissions}
     permission_match = None
@@ -1403,7 +1424,8 @@ def _build_phone_session(cookies, headers):
 
 def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
     device = _phone_device(device_path)
-    esn = _phone_esn(device, headers)
+    user_auth = _phone_user_auth(cookies, config)
+    esn = _phone_esn(device, None if user_auth.get("password") else headers)
     session = _build_phone_session(cookies, headers or {})
     endpoint = _deep_get(
         config,
@@ -1411,7 +1433,7 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
         "phone_handshake",
         default=DEFAULTS["endpoints"]["phone_handshake"],
     )
-    client = _phone_handshake(session, endpoint, esn, device, cookies, config)
+    client = _phone_handshake(session, endpoint, esn, device, user_auth, config)
     manifest = _phone_manifest(client, title_id, esn, config)
     tracks = _extract_tracks(manifest, "widevine", require_kid=False)
     if not tracks:
@@ -1522,7 +1544,10 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     failures = []
     config = _load_config(settings_dir)
     cookies = _parse_cookies(license_auth)
-    if not cookies.get("NetflixId") or not cookies.get("SecureNetflixId"):
+    user_auth = _phone_user_auth(cookies, config)
+    if (
+        not cookies.get("NetflixId") or not cookies.get("SecureNetflixId")
+    ) and not user_auth.get("password"):
         found = ", ".join(sorted(cookies)) or "none"
         raise RuntimeError(f"Netflix cookies are missing required tokens (found: {found})")
     command_values = []

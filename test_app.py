@@ -5201,6 +5201,44 @@ class NetflixResolverTests(unittest.TestCase):
         )
         self.assertEqual(found, b"k" * 16)
 
+    def test_phone_user_auth_prefers_credentials(self):
+        import netflix_drm
+
+        cookies = {"NetflixId": "a", "SecureNetflixId": "b"}
+        with mock.patch.dict(
+            os.environ, {"NETFLIX_EMAIL": "user@example.com", "NETFLIX_PASSWORD": "pw"}
+        ):
+            auth = netflix_drm._phone_user_auth(cookies, {})
+        self.assertEqual(auth, {"email": "user@example.com", "password": "pw"})
+        with mock.patch.dict(
+            os.environ, {"NETFLIX_EMAIL": "", "NETFLIX_PASSWORD": ""}
+        ):
+            auth = netflix_drm._phone_user_auth(cookies, {})
+        self.assertEqual(auth, cookies)
+
+    def test_msl_client_can_use_email_password_auth(self):
+        import base64
+        import json
+        import netflix_drm
+
+        token = base64.b64encode(b'{"sequencenumber":1}').decode()
+        client = netflix_drm.MSLClient(
+            None,
+            "https://example.invalid",
+            "NFANDROID1-PRV-P-TEST",
+            None,
+            {"tokendata": token},
+            b"k" * 16,
+            b"s" * 32,
+            user_auth={"email": "user@example.com", "password": "pw"},
+        )
+        header = json.loads(client._header(False))
+        self.assertEqual(header["userauthdata"]["scheme"], "EMAIL_PASSWORD")
+        self.assertEqual(
+            header["userauthdata"]["authdata"],
+            {"email": "user@example.com", "password": "pw"},
+        )
+
     def test_phone_esn_prefers_captured_browser_identity(self):
         import netflix_drm
 
