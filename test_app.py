@@ -5339,6 +5339,38 @@ class NetflixResolverTests(unittest.TestCase):
         self.assertEqual(resolve.call_args.args[2], "/settings/device.wvd")
         self.assertTrue(any("Netflix: title=" in note for note in notes))
 
+    def test_augment_netflix_uses_cookie_from_command_headers(self):
+        command = (
+            'N_m3u8DL-RE "https://www.netflix.com/title/81234567" '
+            '-H "Cookie: NetflixId=a; SecureNetflixId=b"'
+        )
+        license_auth = {
+            "url": "https://www.netflix.com/watch/81234567",
+            "headers": {"user-agent": "UA"},
+            "pageUrl": "https://www.netflix.com/title/81234567",
+        }
+        resolution = {
+            "failures": [],
+            "tracks": [{"kid": self.KID}],
+            "video_url": "https://cdn.example.com/manifest.mpd",
+            "drm": "widevine",
+            "title_id": self.TITLE,
+            "keys": [{"kid": self.KID, "key": self.KEY}],
+        }
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="/settings/device.wvd"
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ), mock.patch.object(
+            app_module, "resolve_netflix_keys", return_value=resolution
+        ) as resolve:
+            app_module.augment_command_with_playready_keys(command, license_auth)
+        auth = resolve.call_args.args[1]
+        cookie = next(
+            value for name, value in auth["headers"].items() if name.lower() == "cookie"
+        )
+        self.assertEqual(cookie, "NetflixId=a; SecureNetflixId=b")
+
     def test_augment_netflix_reports_missing_device(self):
         with mock.patch.object(
             app_module, "widevine_device_path", return_value=None
