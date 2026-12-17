@@ -400,6 +400,40 @@ function storeLicenseAuth(entry, meta) {
   });
 }
 
+if (
+  typeof chrome !== "undefined" &&
+  chrome.tabs &&
+  chrome.tabs.onUpdated &&
+  chrome.cookies &&
+  chrome.cookies.getAll
+) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!tab || !tab.url || !isNetflixPageUrl(tab.url)) return;
+    if (changeInfo.status !== "complete" && !changeInfo.url) return;
+    chrome.cookies
+      .getAll({ url: tab.url })
+      .then((cookies) => {
+        const cookieText = (cookies || [])
+          .map((cookie) => cookie.name + "=" + cookie.value)
+          .join("; ");
+        const cookie = netflixAuthCookie(cookieText);
+        if (!cookie) return;
+        storeLicenseAuth(
+          {
+            url: tab.url,
+            host: hostOf(tab.url),
+            tabId,
+            method: "GET",
+            headers: { cookie },
+            updatedAt: Date.now()
+          },
+          { pageUrl: tab.url, titleId: titleIdFromUrl(tab.url) }
+        );
+      })
+      .catch(() => {});
+  });
+}
+
 if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBeforeSendHeaders) {
   chrome.webRequest.onBeforeSendHeaders.addListener(
     (details) => {
@@ -459,40 +493,6 @@ if (
     { urls: LICENSE_URL_PATTERNS },
     ["requestBody"]
   );
-}
-
-if (
-  typeof chrome !== "undefined" &&
-  chrome.tabs &&
-  chrome.tabs.onUpdated &&
-  chrome.cookies &&
-  chrome.cookies.getAll
-) {
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (!tab || !tab.url || !isNetflixPageUrl(tab.url)) return;
-    if (changeInfo.status !== "complete" && !changeInfo.url) return;
-    chrome.cookies
-      .getAll({ url: tab.url })
-      .then((cookies) => {
-        const cookieText = (cookies || [])
-          .map((cookie) => cookie.name + "=" + cookie.value)
-          .join("; ");
-        const cookie = netflixAuthCookie(cookieText);
-        if (!cookie) return;
-        storeLicenseAuth(
-          {
-            url: tab.url,
-            host: hostOf(tab.url),
-            tabId,
-            method: "GET",
-            headers: { cookie },
-            updatedAt: Date.now()
-          },
-          { pageUrl: tab.url, titleId: titleIdFromUrl(tab.url) }
-        );
-      })
-      .catch(() => {});
-  });
 }
 
 function ttmlLanguage(text) {

@@ -192,7 +192,49 @@
     return null;
   }
 
+  async function activeNetflixAuth() {
+    if (
+      !(window.chrome && chrome.tabs && chrome.tabs.query) ||
+      !(chrome.cookies && chrome.cookies.getAll)
+    ) {
+      return null;
+    }
+    let tab;
+    try {
+      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+      tab = tabs && tabs[0];
+    } catch (error) {
+      return null;
+    }
+    if (!tab || !tab.url || !isNetflixPageUrl(tab.url)) return null;
+    let cookies;
+    try {
+      cookies = await chrome.cookies.getAll({ url: tab.url });
+    } catch (error) {
+      return null;
+    }
+    const wanted = new Set(["NetflixId", "SecureNetflixId"]);
+    const cookie = (cookies || [])
+      .filter((item) => wanted.has(item.name))
+      .map((item) => item.name + "=" + item.value)
+      .join("; ");
+    if (!cookie.includes("NetflixId=") || !cookie.includes("SecureNetflixId=")) {
+      return null;
+    }
+    return {
+      url: tab.url,
+      headers: { cookie },
+      pageUrl: tab.url,
+      titleId: titleIdFromUrl(tab.url),
+      drmSystem: "widevine",
+      service: "netflix",
+      capturedAt: Date.now()
+    };
+  }
+
   async function latestLicenseAuth() {
+    const active = await activeNetflixAuth();
+    if (active) return active;
     if (!(window.chrome && chrome.storage && chrome.storage.local)) return null;
     let stored;
     try {
