@@ -5119,6 +5119,7 @@ class NetflixResolverTests(unittest.TestCase):
         dockerfile = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
         self.assertIn("COPY netflix_drm.py ./", dockerfile)
         self.assertIn("COPY netflix_esn.py ./", dockerfile)
+        self.assertIn("COPY netflix_otp.py ./", dockerfile)
 
     def test_bundle_does_not_register_netflix_eme_scripts(self):
         from pathlib import Path

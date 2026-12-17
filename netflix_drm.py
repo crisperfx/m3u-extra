@@ -286,6 +286,37 @@ def _select_challenge(drm, config):
     return val or ""
 
 
+def _tv_msl_headers(request_name, referer=None):
+    return {
+        "User-Agent": (
+            "Netflix/2026.1.6.0 "
+            "(DEVTYPE=NFANDROID2-PRV-TWILIGHT; "
+            "Platform=Android%20Ninja/ninja/13.1.4; "
+            "Milo=1.0.6353; build_number=6353; build_sha=6774f443)"
+        ),
+        "Accept": "*/*",
+        "Accept-Encoding": "deflate,gzip",
+        "Content-Type": "application/json",
+        "Content-Encoding": "msl_v1",
+        "X-Gibbon-Cache-Control": "no-cache",
+        "X-AllowCompression": "true",
+        "X-Client-Request-Id": uuid.uuid4().hex,
+        "X-DeviceModel": "Xiaomi_MiTV-AFMU0",
+        "x-netflix.client.ftl.esn": (
+            "NFANDROID2-PRV-TWILIGHT-XIAOMMITV-AFMU0-36179-"
+            "44063A3885C813583A261CB03DCF37D11B0121BDF898116154210C1C502C02EB"
+        ),
+        "x-netflix.client.nrdjs.version": "v4.4.121-8-g9da807e87",
+        "x-netflix.client.netjs.version": "3.0.9",
+        "x-netflix.request.expiry.timeout": "12750",
+        "X-Netflix.Client.Request.Name": request_name,
+        "X-Netflix.Request.NonJson.Headers": "true",
+        "X-Netflix.Request.Client.Context": '{"appstate":"foreground","reason":"unknown"}',
+        "X-Netflix.request.attempt": "1",
+        "Referer": referer or "",
+    }
+
+
 class MSLClient:
     def __init__(self, session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=None, user_auth=None):
         self.session = session
@@ -482,6 +513,47 @@ class MSLClient:
         if resp.status_code >= 400:
             raise RuntimeError(f"Netflix MSL request failed ({resp.status_code})")
         return self._parse_message(resp.text)
+
+    def mint_cookies(self, referer=None):
+        payload = {
+            "version": 2,
+            "common": {
+                "sdk": "2026.1.6.0",
+                "platform": "2026.1.6.0",
+                "application": (
+                    "13.1.4-26080 R 2026.1 android-34-JPLAYER2 "
+                    "ninja_10==Xiaomi/twilight/twilight:14/"
+                    "UKG3.250107.001/V816.0.25.7.22.UZFAABX:user/release-keys"
+                ),
+                "uiversion": (
+                    "UI-release-20260911_51373-gibbon-r100-darwinql-"
+                    "clientName=tvui-uiExperience=eclipse-uiExperienceTier=standard-"
+                    "nrdjs=v4.4.121_8_g9da807e87-80311=3,87043=2"
+                ),
+                "uiPlatform": "tv_ui",
+                "clientVersion": "v4.4.121-8-g9da807e87",
+                "apkVersion": "13.1.4",
+            },
+            "url": "/mintCookies",
+            "languages": ["en-US", "en"],
+            "params": {},
+        }
+        endpoint = "https://nrdp26.prod.ftl.netflix.com/nq/nrdjs/pbo_tokens/%5E1.0.0/router"
+        self.send(
+            endpoint,
+            {},
+            payload,
+            headers=_tv_msl_headers("mintCookies", referer),
+            compress=False,
+        )
+        cookies = {
+            cookie.name: cookie.value
+            for cookie in self.session.cookies
+            if cookie.value
+        }
+        if not cookies.get("NetflixId") or not cookies.get("SecureNetflixId"):
+            raise RuntimeError("Netflix MSL mintCookies did not return auth cookies")
+        return cookies
 
 
 def _handshake(session, endpoint, sender):
@@ -1206,6 +1278,10 @@ def _phone_permission_name(value):
     return re.sub(r"(?<!^)(?=[A-Z])", "_", text).lower()
 
 
+def _otp_enabled():
+    return (os.environ.get("NETFLIX_OTP") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _phone_user_auth(cookies, config):
     email = (os.environ.get("NETFLIX_EMAIL") or "").strip() or str(
         _deep_get(config, "credentials", "email", default=config.get("email") if isinstance(config, dict) else "") or ""
@@ -1429,9 +1505,14 @@ def _build_phone_session(cookies, headers):
 
 def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
     device = _phone_device(device_path)
-    user_auth = _phone_user_auth(cookies, config)
-    esn = _phone_esn(device, None if user_auth.get("password") else headers)
-    session = _build_phone_session(cookies, headers or {})
+    otp_enabled = _otp_enabled()
+    user_auth = None if otp_enabled else _phone_user_auth(cookies, config)
+    esn = _phone_esn(device, None if otp_enabled or user_auth.get("password") else headers)
+    session_cookies = dict(cookies)
+    if otp_enabled:
+        session_cookies.pop("NetflixId", None)
+        session_cookies.pop("SecureNetflixId", None)
+    session = _build_phone_session(session_cookies, headers or {})
     endpoint = _deep_get(
         config,
         "endpoints",
@@ -1439,6 +1520,11 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
         default=DEFAULTS["endpoints"]["phone_handshake"],
     )
     client = _phone_handshake(session, endpoint, esn, device, user_auth, config)
+    if otp_enabled:
+        from netflix_otp import NetflixOTPLogin
+        otp_cookies = NetflixOTPLogin(session=session, msl=client).login()
+        session.cookies.update(otp_cookies)
+        client.user_auth = otp_cookies
     manifest = _phone_manifest(client, title_id, esn, config)
     tracks = _extract_tracks(manifest, "widevine", require_kid=False)
     if not tracks:
@@ -1552,7 +1638,7 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     user_auth = _phone_user_auth(cookies, config)
     if (
         not cookies.get("NetflixId") or not cookies.get("SecureNetflixId")
-    ) and not user_auth.get("password"):
+    ) and not user_auth.get("password") and not _otp_enabled():
         found = ", ".join(sorted(cookies)) or "none"
         raise RuntimeError(f"Netflix cookies are missing required tokens (found: {found})")
     command_values = []
@@ -1570,7 +1656,7 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     drm = _select_drm(device_path, config)
     flow = (os.environ.get("NETFLIX_FLOW") or "auto").strip().lower()
     if flow == "auto":
-        flow = "phone" if _phone_user_auth(cookies, config).get("password") else "browser"
+        flow = "phone" if _otp_enabled() or _phone_user_auth(cookies, config).get("password") else "browser"
     if drm == "widevine" and flow != "browser":
         try:
             return _resolve_phone_keys(

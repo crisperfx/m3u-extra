@@ -107,6 +107,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py ./
 COPY netflix_drm.py ./
 COPY netflix_esn.py ./
+COPY netflix_otp.py ./
 COPY templates/ ./templates/
 COPY static/ ./static/
 
