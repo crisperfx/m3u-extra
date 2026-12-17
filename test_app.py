@@ -5187,6 +5187,15 @@ class NetflixResolverTests(unittest.TestCase):
         suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
         self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
 
+    def test_parse_cookies_reads_dict_headers(self):
+        import netflix_drm
+
+        cookies = netflix_drm._parse_cookies(
+            {"headers": {"cookie": "NetflixId=a; SecureNetflixId=b"}}
+        )
+        self.assertEqual(cookies.get("NetflixId"), "a")
+        self.assertEqual(cookies.get("SecureNetflixId"), "b")
+
     def test_phone_headers_and_manifest_payload(self):
         import netflix_drm
 

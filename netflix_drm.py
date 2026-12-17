@@ -178,7 +178,8 @@ def detect_title_id(*values):
 def _parse_cookies(license_auth):
     cookies = {}
     cookie_sources = []
-    headers = getattr(license_auth, "headers", None) or {}
+    headers = license_auth.get("headers") if isinstance(license_auth, dict) else getattr(license_auth, "headers", None)
+    headers = headers or {}
     if isinstance(headers, dict):
         for k, v in headers.items():
             if str(k).lower() == "cookie" and isinstance(v, str) and v.strip():
