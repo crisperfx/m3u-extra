@@ -5108,5 +5108,114 @@ class ManifestUrlNormalizationTests(unittest.TestCase):
         self.assertIn("Referer: https://www.disneyplus.com/", cleaned)
 
 
+class NetflixResolverTests(unittest.TestCase):
+    KID = "2d4a8b6c9f0e4d7b8a1c3e5f60718293"
+    KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    TITLE = "81234567"
+
+    def test_detect_title_id_and_pssh_builders(self):
+        import netflix_drm
+
+        from pyplayready.system.pssh import PSSH as PlayReadyPSSH
+        from pywidevine.pssh import PSSH as WidevinePSSH
+
+        self.assertEqual(
+            netflix_drm.detect_title_id("https://www.netflix.com/watch/81234567?jbv=81234567"),
+            self.TITLE,
+        )
+        self.assertTrue(
+            netflix_drm.is_netflix_license_url(
+                "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1"
+            )
+        )
+        widevine = WidevinePSSH(netflix_drm._make_wv_pssh(self.KID))
+        playready = PlayReadyPSSH(netflix_drm._make_pr_pssh(self.KID))
+        self.assertEqual(widevine.init_data, bytes.fromhex("1210") + uuid.UUID(hex=self.KID).bytes)
+        self.assertEqual(len(playready.wrm_headers), 1)
+
+    def test_netflix_requested_detects_page_and_license_auth(self):
+        self.assertTrue(
+            app_module.netflix_requested(
+                'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
+            )
+        )
+        self.assertTrue(
+            app_module.netflix_requested(
+                "N_m3u8DL-RE placeholder",
+                {
+                    "url": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+                    "headers": {"cookie": "NetflixId=a; SecureNetflixId=b"},
+                },
+            )
+        )
+        self.assertFalse(
+            app_module.netflix_requested('N_m3u8DL-RE "https://example.com/a.mpd"')
+        )
+
+    def test_normalize_license_auth_keeps_netflix_fields(self):
+        result = app_module.normalize_license_auth(
+            {
+                "url": "https://www.netflix.com/msl/playapi/router",
+                "headers": {"cookie": "NetflixId=a"},
+                "pageUrl": " https://www.netflix.com/watch/81234567 ",
+                "titleId": " 81234567 ",
+                "drmSystem": "playready",
+            }
+        )
+        self.assertEqual(result["pageUrl"], "https://www.netflix.com/watch/81234567")
+        self.assertEqual(result["titleId"], "81234567")
+        self.assertEqual(result["drmSystem"], "playready")
+
+    def test_augment_rewrites_netflix_input_and_adds_keys(self):
+        command = (
+            'N_m3u8DL-RE "https://www.netflix.com/title/81234567" '
+            '-H "Cookie: NetflixId=a; SecureNetflixId=b"'
+        )
+        license_auth = {
+            "url": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+            "headers": {"cookie": "NetflixId=a; SecureNetflixId=b"},
+            "pageUrl": "https://www.netflix.com/title/81234567",
+        }
+        resolution = {
+            "failures": [],
+            "tracks": [{"kid": self.KID}],
+            "video_url": "https://cdn.example.com/manifest.mpd",
+            "drm": "widevine",
+            "title_id": self.TITLE,
+            "keys": [{"kid": self.KID, "key": self.KEY}],
+        }
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="/settings/device.wvd"
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ), mock.patch.object(
+            app_module, "resolve_netflix_keys", return_value=resolution
+        ) as resolve:
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                command, license_auth
+            )
+        self.assertEqual(added, [self.KID])
+        self.assertIn("https://cdn.example.com/manifest.mpd", result)
+        self.assertIn(f'--key "{self.KID}:{self.KEY}"', result)
+        self.assertNotIn("netflix.com/title", result)
+        self.assertEqual(resolve.call_args.args[2], "/settings/device.wvd")
+        self.assertTrue(any("Netflix: title=" in note for note in notes))
+
+    def test_augment_netflix_reports_missing_device(self):
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value=None
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ):
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
+            )
+        self.assertEqual(added, [])
+        self.assertEqual(
+            result, 'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
+        )
+        self.assertTrue(any("geen device gevonden" in note for note in notes))
+
+
 if __name__ == "__main__":
     unittest.main()

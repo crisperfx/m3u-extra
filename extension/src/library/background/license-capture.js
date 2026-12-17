@@ -11,7 +11,12 @@ const LICENSE_URL_PATTERNS = [
   "*://*/*widevine*",
   "*://*/*Widevine*",
   "*://*/*playbackresources*",
-  "*://*/*PlaybackResources*"
+  "*://*/*PlaybackResources*",
+  "*://*.netflix.com/msl/*",
+  "*://*.netflix.com/*/msl/*",
+  "*://*.netflix.com/*playapi*",
+  "*://*.netflix.com/*licensedmanifest*",
+  "*://*.netflix.com/nq/website/memberapi/*"
 ];
 
 const LICENSE_AUTH_HEADERS = [
@@ -37,6 +42,7 @@ const LICENSE_AUTH_HEADERS = [
 
 const LICENSE_AUTH_KEYS = ["dt-custom-data", "x-dt-custom-data", "x-dt-auth-token"];
 const AMAZON_HOST_RE = /(^|\.)primevideo\.com$|(^|\.)amazon\.[a-z.]+$/i;
+const NETFLIX_HOST_RE = /(^|\.)netflix\.com$/i;
 const CAPTURE_SKIP_HEADERS = new Set([
   "accept-encoding",
   "connection",
@@ -56,6 +62,50 @@ function isAmazonLicenseUrl(url) {
   } catch (error) {
     return false;
   }
+}
+
+function isNetflixLicenseUrl(url) {
+  try {
+    const parsed = new URL(url);
+    if (!NETFLIX_HOST_RE.test(parsed.hostname)) return false;
+    return /msl|playapi|licensedmanifest|pathEvaluator/i.test(
+      parsed.pathname + parsed.search
+    );
+  } catch (error) {
+    return false;
+  }
+}
+
+function titleIdFromUrl(url) {
+  const text = String(url || "");
+  const match =
+    text.match(/\/netflix\.com\/(?:title|watch)\/(\d{6,})/i) ||
+    text.match(/(?:^|[?&])(?:jbv|movieid|titleId|title_id|v)=(\d{6,})/i) ||
+    text.match(/(?:^|[^\d])(\d{8,})(?:[^\d]|$)/);
+  return match ? match[1] : "";
+}
+
+function netflixPageMeta(tabId, initiator) {
+  const fallback = String(initiator || "");
+  const base = {
+    pageUrl: fallback,
+    titleId: titleIdFromUrl(fallback)
+  };
+  if (
+    tabId === undefined ||
+    tabId === null ||
+    tabId < 0 ||
+    !(typeof chrome !== "undefined" && chrome.tabs && chrome.tabs.get)
+  ) {
+    return Promise.resolve(base);
+  }
+  return chrome.tabs
+    .get(tabId)
+    .then((tab) => {
+      const pageUrl = String((tab && tab.url) || fallback);
+      return { pageUrl, titleId: titleIdFromUrl(pageUrl) || base.titleId };
+    })
+    .catch(() => base);
 }
 
 function captureHeaders(requestHeaders, captureAll) {
@@ -101,12 +151,16 @@ function hasLicenseAuth(headers, url) {
   if (Boolean(headers.authorization) || LICENSE_AUTH_KEYS.some((name) => Boolean(headers[name]))) {
     return true;
   }
+  if (isNetflixLicenseUrl(url)) {
+    return Boolean(headers.cookie || headers["x-netflix-client-ftl-esn"]);
+  }
   if (!isAmazonLicenseUrl(url)) return false;
   if (headers.cookie) return true;
   return Object.keys(headers).some((name) => name.startsWith("x-amz-"));
 }
 
 function licenseRank(url) {
+  if (isNetflixLicenseUrl(url)) return 3;
   try {
     const parsed = new URL(url);
     const desired = (parsed.searchParams.get("desiredResources") || "").toLowerCase();
@@ -219,7 +273,7 @@ function storeLicenseBody(details, text) {
   });
 }
 
-function storeLicenseAuth(entry) {
+function storeLicenseAuth(entry, meta) {
   chrome.storage.local.get("wp2LicenseAuth").then((stored) => {
     const map = (stored && stored.wp2LicenseAuth) || {};
     const keys = [];
@@ -241,12 +295,20 @@ function storeLicenseAuth(entry) {
       const next = { ...entry, headers: mergedHeaders };
       if (customerID) next.customerID = customerID;
       if (playbackUrl) next.playbackUrl = playbackUrl;
+      const pageUrl =
+        (meta && meta.pageUrl) || entry.pageUrl || (previous && previous.pageUrl) || "";
+      const titleId =
+        (meta && meta.titleId) || entry.titleId || (previous && previous.titleId) || "";
+      if (pageUrl) next.pageUrl = pageUrl;
+      if (titleId) next.titleId = titleId;
       if (
         previous &&
         previous.url === next.url &&
         JSON.stringify(previous.headers) === JSON.stringify(next.headers) &&
         previous.customerID === next.customerID &&
-        previous.playbackUrl === next.playbackUrl
+        previous.playbackUrl === next.playbackUrl &&
+        previous.pageUrl === next.pageUrl &&
+        previous.titleId === next.titleId
       ) {
         continue;
       }
@@ -258,6 +320,14 @@ function storeLicenseAuth(entry) {
         }
         if (playbackUrl && previous.playbackUrl !== playbackUrl) {
           previous.playbackUrl = playbackUrl;
+          touched = true;
+        }
+        if (pageUrl && previous.pageUrl !== pageUrl) {
+          previous.pageUrl = pageUrl;
+          touched = true;
+        }
+        if (titleId && previous.titleId !== titleId) {
+          previous.titleId = titleId;
           touched = true;
         }
         if (touched) {
@@ -279,25 +349,37 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBe
     (details) => {
       if (!details || details.tabId === undefined) return;
       const amazon = isAmazonLicenseUrl(details.url);
+      const netflix = isNetflixLicenseUrl(details.url);
       let headers;
       try {
-        headers = captureHeaders(details.requestHeaders, amazon);
+        headers = captureHeaders(details.requestHeaders, amazon || netflix);
       } catch (error) {
         return;
       }
-      const store = (finalHeaders) => {
+      const store = (finalHeaders, meta) => {
         if (!hasLicenseAuth(finalHeaders, details.url)) return;
-        storeLicenseAuth({
-          url: details.url,
-          host: hostOf(details.url),
-          tabId: details.tabId,
-          method: details.method || "",
-          headers: finalHeaders,
-          updatedAt: Date.now()
-        });
+        storeLicenseAuth(
+          {
+            url: details.url,
+            host: hostOf(details.url),
+            tabId: details.tabId,
+            method: details.method || "",
+            headers: finalHeaders,
+            updatedAt: Date.now()
+          },
+          meta
+        );
       };
       if (amazon) {
-        addAmazonCookies(details.url, headers).then(store);
+        addAmazonCookies(details.url, headers).then((finalHeaders) =>
+          store(finalHeaders)
+        );
+        return;
+      }
+      if (netflix) {
+        netflixPageMeta(details.tabId, details.initiator).then((meta) =>
+          store(headers, meta)
+        );
         return;
       }
       store(headers);

@@ -21,10 +21,16 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
+from netflix_drm import (
+    detect_title_id,
+    is_netflix_license_url,
+    is_netflix_url,
+    resolve_netflix_keys,
+)
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.50-dev"
-APP_DISPLAY_VERSION = "2.0.50-dev"
+APP_VERSION = "2.0.51-dev"
+APP_DISPLAY_VERSION = "2.0.51-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -3964,6 +3970,17 @@ def normalize_license_auth(value):
             result[field] = item[:20000]
     if "includeHdcpTestKey" in value:
         result["includeHdcpTestKey"] = bool(value.get("includeHdcpTestKey"))
+    for source, target in (
+        ("pageUrl", "pageUrl"),
+        ("page_url", "pageUrl"),
+        ("titleId", "titleId"),
+        ("title_id", "titleId"),
+        ("drmSystem", "drmSystem"),
+        ("drm_system", "drmSystem"),
+    ):
+        item = str(value.get(source) or "").strip()
+        if item:
+            result[target] = item[:8000]
     return result
 
 
@@ -3971,6 +3988,143 @@ def playready_auth_configured(license_auth):
     if license_auth:
         return True
     return bool(PLAYREADY_LICENSE_HEADERS or PLAYREADY_LICENSE_URL)
+
+
+def _netflix_auth_url(license_auth):
+    if not isinstance(license_auth, dict):
+        return ""
+    return str(license_auth.get("url") or "").strip()
+
+
+def netflix_requested(command, license_auth=None):
+    if is_netflix_license_url(_netflix_auth_url(license_auth)):
+        return True
+    auth = license_auth if isinstance(license_auth, dict) else {}
+    for name in ("pageUrl", "page_url", "titleId", "title_id"):
+        if is_netflix_url(str(auth.get(name) or "")):
+            return True
+    try:
+        tokens = shlex.split(command or "")
+    except (TypeError, ValueError):
+        return False
+    return any(is_netflix_url(token) for token in tokens)
+
+
+def _netflix_command_input_token(args):
+    skip_next = False
+    value_options = {
+        "-H",
+        "--header",
+        "--key",
+        "--select-video",
+        "--select-audio",
+        "--select-subtitle",
+        "--sub-langs",
+        "--mux-import",
+        "--save-name",
+        "--save-dir",
+    }
+    for index, token in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
+        if token in value_options:
+            skip_next = True
+            continue
+        if token.startswith("-"):
+            continue
+        if is_netflix_url(token) or re.fullmatch(r"\d{6,}", token) or "://" in token:
+            return index, token
+    return None, None
+
+
+def _netflix_device_paths(license_auth):
+    auth = license_auth if isinstance(license_auth, dict) else {}
+    requested = str(
+        os.environ.get("NETFLIX_DRM_SYSTEM") or auth.get("drmSystem") or ""
+    ).strip().lower()
+    if requested not in ("widevine", "playready"):
+        requested = ""
+        if "playready" in _netflix_auth_url(license_auth).lower():
+            requested = "playready"
+    if requested == "playready":
+        path = playready_device_path()
+        return [path] if path else []
+    if requested == "widevine":
+        path = widevine_device_path()
+        return [path] if path else []
+    candidates = []
+    for path in (widevine_device_path(), playready_device_path()):
+        if path and path not in candidates:
+            candidates.append(path)
+    return candidates
+
+
+def _netflix_resolution_value(resolution, name, default=None):
+    if isinstance(resolution, dict):
+        return resolution.get(name, default)
+    return getattr(resolution, name, default)
+
+
+def _augment_command_with_netflix(command, license_auth, tokens, args, existing):
+    added = []
+    notes = []
+    title_id = detect_title_id(*args, license_auth)
+    if not title_id:
+        notes.append("Netflix: geen title ID gevonden in command of pagina.")
+        return command, added, notes
+    devices = _netflix_device_paths(license_auth)
+    if not devices:
+        notes.append(
+            "Netflix: geen device gevonden. Zet NETFLIX_DRM_SYSTEM en mount "
+            "een .wvd of .prd in /settings."
+        )
+        return command, added, notes
+    resolution = None
+    for device_path in devices:
+        try:
+            resolution = resolve_netflix_keys(
+                args, license_auth, device_path, str(SETTINGS_DIR)
+            )
+            break
+        except Exception as exc:
+            suffix = Path(device_path).suffix.lstrip(".").upper() or "CDM"
+            notes.append(f"Netflix ({suffix}): {exc}")
+    if resolution is None:
+        return command, added, notes
+    additions = []
+    keys = _netflix_resolution_value(resolution, "keys", None) or []
+    for item in keys:
+        kid = normalize_kid((item or {}).get("kid"))
+        key = str((item or {}).get("key") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", kid) or not re.fullmatch(r"[0-9a-f]{32}", key):
+            continue
+        if kid in existing:
+            continue
+        existing.add(kid)
+        added.append(kid)
+        additions.append(f' --key "{kid}:{key}"')
+    video_url = str(_netflix_resolution_value(resolution, "video_url", "") or "").strip()
+    index, _ = _netflix_command_input_token(args)
+    if video_url and index is not None:
+        args[index] = video_url
+        command = shlex.join([tokens[0]] + args)
+    notes.append(
+        "Netflix: title="
+        + str(_netflix_resolution_value(resolution, "title_id", "") or title_id)
+        + "; drm="
+        + str(_netflix_resolution_value(resolution, "drm", "") or "-")
+        + "; tracks="
+        + str(len(_netflix_resolution_value(resolution, "tracks", None) or []))
+        + "; keys="
+        + str(len(added))
+    )
+    failures = list(_netflix_resolution_value(resolution, "failures", None) or [])
+    if failures:
+        notes.append("Netflix-diagnostiek: " + "; ".join(failures[-6:]))
+    if additions:
+        command = command.rstrip() + "".join(additions)
+    return command, added, notes
 
 
 def _playready_device_security_level():
@@ -4539,6 +4693,11 @@ def augment_command_with_playready_keys(command, license_auth=None):
         notes.append(_playready_diagnostic("no-tokens", license_auth=license_auth))
         return command, added, notes
     args = tokens[1:]
+    existing = decryption_key_kids(args)
+    if netflix_requested(command, license_auth):
+        return _augment_command_with_netflix(
+            command, license_auth, tokens, args, existing
+        )
     if license_auth:
         try:
             h265_args, manifest_note = _prefer_amazon_h265_manifest(
@@ -4553,7 +4712,6 @@ def augment_command_with_playready_keys(command, license_auth=None):
                 tokens = shlex.split(command)
             if manifest_note:
                 notes.append(manifest_note)
-    existing = decryption_key_kids(args)
     if license_auth:
         try:
             subtitle_imports, subtitle_note = _amazon_subtitle_mux_imports(

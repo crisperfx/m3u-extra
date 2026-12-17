@@ -1,0 +1,1108 @@
+import base64
+import gzip
+import json
+import os
+import random
+import re
+import struct
+import time
+import uuid
+import zlib
+from io import BytesIO
+from pathlib import Path
+from urllib.parse import urlparse
+
+import requests
+from Crypto.Cipher import AES, PKCS1_OAEP
+from Crypto.Hash import HMAC, SHA256
+from Crypto.PublicKey import RSA
+from Crypto.Random import get_random_bytes
+from Crypto.Util.Padding import pad, unpad
+
+DEFAULTS = {
+    "endpoints": {
+        "manifest": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest",
+        "license": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+    },
+    "configuration": {
+        "is_hdcp_engaged": False,
+        "supported_hdcp_versions": [],
+    },
+}
+
+
+class NetflixResolution(dict):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.failures = self.setdefault("failures", [])
+        self.tracks = self.setdefault("tracks", [])
+        self.manifest = self.setdefault("manifest", {})
+        self.video_url = self.setdefault("video_url", "")
+        self.drm = self.setdefault("drm", "")
+        self.esn = self.setdefault("esn", "")
+        self.title_id = self.setdefault("title_id", "")
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    def __setattr__(self, name, value):
+        self[name] = value
+
+
+def _safe_b64decode(value):
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    pad_len = (-len(value)) % 4
+    if pad_len:
+        value += b"=" * pad_len
+    try:
+        return base64.urlsafe_b64decode(value)
+    except Exception:
+        return base64.b64decode(value)
+
+
+def _b64encode(value):
+    if isinstance(value, str):
+        value = value.encode("utf-8")
+    return base64.b64encode(value).decode("utf-8")
+
+
+def _load_yaml(path):
+    try:
+        import yaml
+    except Exception:
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = yaml.safe_load(fh) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _deep_get(data, *keys, default=None):
+    cur = data
+    for key in keys:
+        if not isinstance(cur, dict) or key not in cur:
+            return default
+        cur = cur[key]
+    return cur
+
+
+def _merge_defaults(config):
+    merged = json.loads(json.dumps(DEFAULTS))
+    if not isinstance(config, dict):
+        return merged
+    for k, v in config.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k].update(v)
+        else:
+            merged[k] = v
+    return merged
+
+
+def _load_config(settings_dir):
+    path = os.environ.get("NETFLIX_CONFIG")
+    if not path and settings_dir:
+        candidate = Path(settings_dir) / "netflix.yaml"
+        if candidate.exists():
+            path = str(candidate)
+    if not path:
+        return _merge_defaults({})
+    try:
+        if not Path(path).exists():
+            return _merge_defaults({})
+    except Exception:
+        return _merge_defaults({})
+    return _merge_defaults(_load_yaml(path))
+
+
+def is_netflix_url(value):
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = urlparse(value)
+    except Exception:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host == "netflix.com" or host.endswith(".netflix.com"):
+        return True
+    return "netflix.com" in value.lower()
+
+
+def is_netflix_license_url(url):
+    if not isinstance(url, str) or not url:
+        return False
+    lower = url.lower()
+    return "netflix.com" in lower and ("msl" in lower or "licensedmanifest" in lower or "license" in lower)
+
+
+def _extract_id(value):
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        n = str(int(value))
+        return n if len(n) >= 6 else ""
+    text = str(value)
+    patterns = [
+        r"(?:title|watch|viewable)(?:/|%2F|id=)(\d{6,})",
+        r"[?&](?:movieid|titleId|title_id|v)=([0-9]{6,})",
+        r"(?:^|[^0-9])([0-9]{8,})(?:[^0-9]|$)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def detect_title_id(*values):
+    for value in values:
+        if isinstance(value, dict):
+            for key in ("title_id", "titleId", "movieid", "movieId", "viewableId", "url", "pageUrl", "itemId"):
+                if key in value:
+                    found = _extract_id(value.get(key))
+                    if found:
+                        return found
+        found = _extract_id(value)
+        if found:
+            return found
+    return ""
+
+
+def _parse_cookies(license_auth):
+    cookies = {}
+    cookie_sources = []
+    headers = getattr(license_auth, "headers", None) or {}
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            if str(k).lower() == "cookie" and isinstance(v, str) and v.strip():
+                cookie_sources.append(v.strip())
+    env_cookies = os.environ.get("NETFLIX_COOKIES")
+    if env_cookies:
+        cookie_sources.append(env_cookies.strip())
+    for source in cookie_sources:
+        if not source:
+            continue
+        if source.startswith("{"):
+            try:
+                data = json.loads(source)
+                if isinstance(data, dict):
+                    for k, v in data.items():
+                        if isinstance(v, str):
+                            cookies[k] = v
+                    continue
+            except Exception:
+                pass
+        for part in source.split(";"):
+            if "=" not in part:
+                continue
+            name, value = part.split("=", 1)
+            name = name.strip()
+            value = value.strip()
+            if name:
+                cookies[name] = value
+    return cookies
+
+
+def _get_auth_value(license_auth, name):
+    if isinstance(license_auth, dict):
+        return license_auth.get(name)
+    return getattr(license_auth, name, None)
+
+
+def _pick_header(headers, name):
+    if not isinstance(headers, dict):
+        return None
+    for k, v in headers.items():
+        if str(k).lower() == name.lower():
+            return v
+    return None
+
+
+def _random_esn(drm):
+    suffix = "".join(random.choice("0123456789ABCDEF") for _ in range(30))
+    if drm == "playready":
+        return "NFCDIE-03-" + suffix
+    return "NFCDCH-02-" + suffix
+
+
+def _select_drm(device_path, config):
+    env = (os.environ.get("NETFLIX_DRM_SYSTEM") or "").strip().lower()
+    if env in ("widevine", "playready"):
+        return env
+    if isinstance(device_path, (str, Path)) and str(device_path).lower().endswith(".prd"):
+        return "playready"
+    if isinstance(device_path, (str, Path)) and str(device_path).lower().endswith(".wvd"):
+        return "widevine"
+    cfg = str(_deep_get(config, "drm_system", default="") or "").lower()
+    if cfg in ("widevine", "playready"):
+        return cfg
+    return "widevine"
+
+
+def _select_esn(drm, config):
+    env = (os.environ.get("NETFLIX_ESN") or "").strip()
+    if env:
+        return env
+    if drm == "playready":
+        esn = _deep_get(config, "PlayReady_Windows_CDM", "edge", "esn") or config.get("esn")
+    else:
+        esn = _deep_get(config, "Chrome_CDM", "chromeos", "esn") or _deep_get(config, "Chrome_CDM", "chrome", "esn") or config.get("esn")
+    if isinstance(esn, str) and esn.strip():
+        return esn.strip()
+    return _random_esn(drm)
+
+
+def _select_challenge(drm, config):
+    if drm == "playready":
+        for key in ("NETFLIX_PLAYREADY_CHALLENGE", "NETFLIX_CHALLENGE"):
+            val = os.environ.get(key)
+            if val:
+                return val.strip()
+        val = _deep_get(config, "PlayReady_Windows_CDM", "edge", "payload_challenge_pr_windows")
+        if not val:
+            val = _deep_get(config, "PlayReady_Windows_CDM", "edge", "payload_challenge_pr")
+        return val or ""
+    for key in ("NETFLIX_WIDEVINE_CHALLENGE", "NETFLIX_CHALLENGE"):
+        val = os.environ.get(key)
+        if val:
+            return val.strip()
+    browser = os.environ.get("NETFLIX_BROWSER", "chromeos").lower()
+    val = _deep_get(config, "Chrome_CDM", browser, "payload_challenge")
+    if not val:
+        val = _deep_get(config, "Chrome_CDM", "chromeos", "payload_challenge")
+    return val or ""
+
+
+class MSLClient:
+    def __init__(self, session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=None):
+        self.session = session
+        self.endpoint = endpoint
+        self.sender = sender
+        self.rsa_key = rsa_key
+        self.mastertoken = mastertoken
+        self.encryption_key = encryption_key
+        self.sign_key = sign_key
+        self.message_id = message_id if message_id is not None else random.randint(0, 2**31 - 1)
+        self.sequence_number = self._extract_sequence_number(mastertoken)
+
+    def _extract_sequence_number(self, mastertoken):
+        try:
+            tokendata = json.loads(_safe_b64decode(mastertoken.get("tokendata", "")).decode("utf-8"))
+            return int(tokendata.get("sequencenumber", 0))
+        except Exception:
+            return 1
+
+    @staticmethod
+    def _gzip(data):
+        out = BytesIO()
+        with gzip.GzipFile(fileobj=out, mode="w") as fh:
+            fh.write(data)
+        return base64.b64encode(out.getvalue()).decode("utf-8")
+
+    def _sign(self, text):
+        return base64.b64encode(HMAC.new(self.sign_key, text.encode("utf-8"), SHA256).digest()).decode("utf-8")
+
+    def _encrypt(self, plaintext):
+        iv = get_random_bytes(16)
+        ciphertext = AES.new(self.encryption_key, AES.MODE_CBC, iv).encrypt(pad(plaintext.encode("utf-8"), 16))
+        envelope = {
+            "ciphertext": _b64encode(ciphertext),
+            "keyid": f"{self.sender}_{self.sequence_number}",
+            "sha256": "AA==",
+            "iv": _b64encode(iv),
+        }
+        return json.dumps(envelope, separators=(",", ":"))
+
+    def _header(self, is_handshake, keyrequestdata=None):
+        header = {
+            "sender": self.sender,
+            "recipient": "Netflix",
+            "renewable": True,
+            "messageid": self.message_id,
+            "capabilities": {
+                "languages": ["en-US"],
+                "compressionalgos": ["GZIP"],
+                "encoderformats": ["JSON"],
+            },
+            "handshake": bool(is_handshake),
+            "nonreplayable": False,
+            "timestamp": int(time.time()),
+        }
+        if keyrequestdata is not None:
+            header["keyrequestdata"] = [keyrequestdata]
+        return json.dumps(header, separators=(",", ":"))
+
+    @staticmethod
+    def _split_json_objects(text):
+        objs = []
+        depth = 0
+        start = None
+        in_str = False
+        esc = False
+        for i, ch in enumerate(text):
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch == "}":
+                if depth > 0:
+                    depth -= 1
+                    if depth == 0 and start is not None:
+                        objs.append(text[start:i + 1])
+                        start = None
+        return objs
+
+    @staticmethod
+    def _decode_error(errordata):
+        try:
+            data = json.loads(_safe_b64decode(errordata).decode("utf-8"))
+            if isinstance(data, dict):
+                for key in ("errormsg", "usermsg", "message"):
+                    if data.get(key):
+                        return str(data[key])
+            return "Netflix MSL request failed"
+        except Exception:
+            return "Netflix MSL request failed"
+
+    def _decrypt_payloads(self, chunks):
+        raw = ""
+        for chunk in chunks:
+            payload = chunk.get("payload")
+            if not payload:
+                continue
+            try:
+                env = json.loads(_safe_b64decode(payload).decode("utf-8"))
+                iv = _safe_b64decode(env["iv"])
+                ciphertext = _safe_b64decode(env["ciphertext"])
+                plaintext = unpad(AES.new(self.encryption_key, AES.MODE_CBC, iv).decrypt(ciphertext), 16)
+                payload_json = json.loads(plaintext.decode("utf-8"))
+                data = _safe_b64decode(payload_json.get("data", ""))
+                if payload_json.get("compressionalgo", "").upper() == "GZIP":
+                    data = zlib.decompress(data, 16 + zlib.MAX_WBITS)
+                raw += data.decode("utf-8", errors="replace")
+            except Exception:
+                continue
+        if not raw:
+            return {}
+        try:
+            decoded = json.loads(raw)
+        except Exception:
+            return {}
+        if isinstance(decoded, dict) and "error" in decoded:
+            err = decoded.get("error") or {}
+            if isinstance(err, dict):
+                msg = err.get("display") or err.get("detail") or "Netflix MSL request failed"
+            else:
+                msg = str(err)
+            raise RuntimeError(re.sub(r" \(E3-[^)]+\)", "", str(msg)))
+        if isinstance(decoded, dict) and "result" in decoded:
+            return decoded["result"]
+        return decoded
+
+    def _parse_message(self, text):
+        payloads = []
+        for obj in self._split_json_objects(text):
+            try:
+                payloads.append(json.loads(obj))
+            except Exception:
+                continue
+        if not payloads:
+            raise RuntimeError("Netflix MSL response was not parseable")
+        header = payloads[0]
+        if "errordata" in header:
+            raise RuntimeError(self._decode_error(header["errordata"]))
+        payload_data = {}
+        if len(payloads) > 1:
+            payload_data = self._decrypt_payloads(payloads[1:])
+        return header, payload_data
+
+    def send(self, endpoint, params, application_data):
+        self.message_id += 1
+        headerdata = self._encrypt(self._header(is_handshake=False))
+        header = {
+            "headerdata": _b64encode(headerdata.encode("utf-8")),
+            "signature": self._sign(headerdata),
+            "mastertoken": self.mastertoken,
+        }
+        payload_obj = {
+            "messageid": self.message_id,
+            "data": self._gzip(json.dumps(application_data, separators=(",", ":")).encode("utf-8")),
+            "compressionalgo": "GZIP",
+            "sequencenumber": 1,
+            "endofmsg": True,
+        }
+        payload_chunk = self._encrypt(json.dumps(payload_obj, separators=(",", ":")))
+        message = json.dumps(header, separators=(",", ":")) + json.dumps({
+            "payload": _b64encode(payload_chunk.encode("utf-8")),
+            "signature": self._sign(payload_chunk),
+        }, separators=(",", ":"))
+        resp = self.session.post(endpoint, params=params, data=message, timeout=30)
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Netflix MSL request failed ({resp.status_code})")
+        return self._parse_message(resp.text)
+
+
+def _handshake(session, endpoint, sender):
+    rsa_key = RSA.generate(2048)
+    pub = rsa_key.publickey().export_key(format="DER")
+    keyrequest = {
+        "scheme": "ASYMMETRIC_WRAPPED",
+        "keydata": {
+            "publickey": _b64encode(pub),
+            "mechanism": "JWK_RSA",
+            "keypairid": "superKeyPair",
+        },
+    }
+    message_id = random.randint(0, 2**31 - 1)
+    header = {
+        "sender": sender,
+        "recipient": "Netflix",
+        "renewable": True,
+        "messageid": message_id,
+        "capabilities": {
+            "languages": ["en-US"],
+            "compressionalgos": ["GZIP"],
+            "encoderformats": ["JSON"],
+        },
+        "keyrequestdata": [keyrequest],
+        "handshake": True,
+        "nonreplayable": False,
+        "timestamp": int(time.time()),
+    }
+    headerdata = base64.b64encode(json.dumps(header, separators=(",", ":")).encode("utf-8")).decode("utf-8")
+    message = json.dumps({
+        "entityauthdata": {"scheme": "NONE", "authdata": {"identity": sender}},
+        "headerdata": headerdata,
+        "signature": "",
+    }, separators=(",", ":")) + json.dumps({
+        "payload": _b64encode(json.dumps({
+            "messageid": message_id,
+            "data": "",
+            "sequencenumber": 1,
+            "endofmsg": True,
+        }, separators=(",", ":")).encode("utf-8")),
+        "signature": "",
+    }, separators=(",", ":"))
+    resp = session.post(endpoint, data=message, timeout=30)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Netflix MSL handshake failed ({resp.status_code})")
+    payloads = MSLClient._split_json_objects(resp.text)
+    if not payloads:
+        raise RuntimeError("Netflix MSL handshake response was not parseable")
+    header_obj = json.loads(payloads[0])
+    if "errordata" in header_obj:
+        raise RuntimeError(MSLClient._decode_error(header_obj["errordata"]))
+    header_data = json.loads(_safe_b64decode(header_obj["headerdata"]).decode("utf-8"))
+    keydata = (header_data.get("keyresponsedata") or {}).get("keydata") or {}
+    mastertoken = (header_data.get("keyresponsedata") or {}).get("mastertoken")
+    if not mastertoken or "encryptionkey" not in keydata or "hmackey" not in keydata:
+        raise RuntimeError("Netflix MSL handshake did not return keys")
+    cipher = PKCS1_OAEP.new(rsa_key)
+    encryption_key = _safe_b64decode(json.loads(cipher.decrypt(_safe_b64decode(keydata["encryptionkey"])).decode("utf-8"))["k"])
+    sign_key = _safe_b64decode(json.loads(cipher.decrypt(_safe_b64decode(keydata["hmackey"])).decode("utf-8"))["k"])
+    return MSLClient(session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=message_id)
+
+
+def _normalize_kid(hex_or_bytes, drm):
+    if isinstance(hex_or_bytes, str):
+        raw = bytes.fromhex(hex_or_bytes.replace("-", ""))
+    else:
+        raw = bytes(hex_or_bytes)
+    if len(raw) != 16:
+        raw = (raw + b"\x00" * 16)[:16]
+    if drm == "playready":
+        return uuid.UUID(bytes_le=raw).hex
+    return uuid.UUID(hex=raw.hex()).hex
+
+
+def _uuid_from_kid(kid_hex):
+    return uuid.UUID(hex=kid_hex)
+
+
+def _make_wv_pssh(kid_hex):
+    kid = _uuid_from_kid(kid_hex)
+    init = b"\x12\x10" + kid.bytes
+    size = 12 + 16 + 4 + len(init)
+    return base64.b64encode(struct.pack(">I", size) + b"pssh" + struct.pack(">I", 0) + bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed") + struct.pack(">I", len(init)) + init).decode("utf-8")
+
+
+def _make_pr_pssh(kid_hex):
+    kid = _uuid_from_kid(kid_hex)
+    kid_b64 = base64.b64encode(kid.bytes_le).decode("ascii")
+    xml = (
+        '<WRMHEADER version="4.1.0.0"><DATA><PROTECTINFO>'
+        f'<KID VALUE="{kid_b64}" ALGID="AESCTR"/>'
+        "</PROTECTINFO></DATA></WRMHEADER>"
+    ).encode("utf-16-le")
+    record = struct.pack("<HH", 1, len(xml)) + xml
+    wrm = struct.pack("<I", 4 + 2 + len(record)) + struct.pack("<H", 1) + record
+    size = 12 + 16 + 4 + len(wrm)
+    return base64.b64encode(
+        struct.pack(">I", size)
+        + b"pssh"
+        + struct.pack(">I", 0)
+        + uuid.UUID("9a04f079-9840-4286-ab92-e65be0885f95").bytes
+        + struct.pack(">I", len(wrm))
+        + wrm
+    ).decode("ascii")
+
+
+def _flatten(value):
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _flatten(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _flatten(item)
+    elif value:
+        yield str(value)
+
+
+def _manifest_profiles(config):
+    env = os.environ.get("NETFLIX_PROFILES", "").strip()
+    if env:
+        return sorted({item.strip() for item in env.split(",") if item.strip()})
+    values = list(_flatten(_deep_get(config, "profiles", "video", default={})))
+    if not values:
+        values = [
+            "playready-h264bpl30-dash",
+            "playready-h264mpl30-dash",
+            "playready-h264mpl31-dash",
+            "playready-h264mpl40-dash",
+            "playready-h264hpl30-dash",
+            "playready-h264hpl31-dash",
+            "playready-h264hpl40-dash",
+            "hevc-main10-L30-dash-cenc",
+            "hevc-main10-L31-dash-cenc",
+            "hevc-main10-L40-dash-cenc",
+            "hevc-main10-L41-dash-cenc",
+            "hevc-hdr-main10-L30-dash-cenc",
+            "hevc-hdr-main10-L31-dash-cenc",
+            "hevc-hdr-main10-L40-dash-cenc",
+            "hevc-hdr-main10-L41-dash-cenc",
+            "hevc-dv5-main10-L30-dash-cenc",
+            "hevc-dv5-main10-L31-dash-cenc",
+            "hevc-dv5-main10-L40-dash-cenc",
+            "hevc-dv5-main10-L41-dash-cenc",
+        ]
+    values.extend(_flatten(_deep_get(config, "profiles", "audio", default={})))
+    values.extend(_flatten(_deep_get(config, "profiles", "subtitles", default=[])))
+    values.extend(("heaac-2-dash", "webvtt-lssdh-ios8"))
+    return sorted(set(values))
+
+
+def _manifest_application_data(title_id, esn, drm, config, challenge):
+    browser = os.environ.get("NETFLIX_BROWSER", "edge" if drm == "playready" else "chromeos").lower()
+    osname = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osname", default="windows")
+    osversion = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osversion", default="10.0")
+    browsername = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "browsername", default="edge" if drm == "playready" else "chrome")
+    browserversion = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "browserversion", default="151.0.0")
+    params = {
+        "type": "standard",
+        "viewableId": str(title_id),
+        "profiles": _manifest_profiles(config),
+        "flavor": "STANDARD",
+        "drmType": "widevine" if drm == "widevine" else "playready",
+        "drmVersion": 25 if drm == "widevine" else 30,
+        "usePsshBox": True,
+        "isBranching": False,
+        "useHttpsStreams": True,
+        "imageSubtitleHeight": 720,
+        "uiVersion": "shakti-v1e667268",
+        "clientVersion": "6.0026.291.011",
+        "supportsPreReleasePin": True,
+        "supportsWatermark": True,
+        "showAllSubDubTracks": True,
+        "videoOutputInfo": [{
+            "type": "DigitalVideoOutputDescriptor",
+            "outputType": "unknown",
+            "supportedHdcpVersions": _deep_get(config, "configuration", "supported_hdcp_versions", default=[]),
+            "isHdcpEngaged": bool(_deep_get(config, "configuration", "is_hdcp_engaged", default=False)),
+        }],
+        "preferAssistiveAudio": False,
+        "isNonMember": False,
+        "desiredVmaf": "plus_lts",
+        "desiredSegmentVmaf": "plus_lts",
+        "requestSegmentVmaf": True,
+        "manifestVersion": "v3",
+        "titleSpecificData": {str(title_id): {"unletterboxed": True}},
+        "deviceSecurityLevel": "3000",
+        "isUIAutoPlay": False,
+        "supportsUnequalizedDownloadables": True,
+        "supportsPartialHydration": False,
+        "contentPlaygraph": ["v2"],
+        "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
+        "supportsAdBreakHydration": True,
+        "supportsNetflixMediaEvents": True,
+        "playbackContextId": str(uuid.uuid4()),
+        "useBetterTextUrls": True,
+        "osName": osname,
+        "osVersion": osversion,
+        "platform": browserversion,
+        "uiPlatform": "SHAKTI",
+        "browsername": browsername,
+        "browserversion": browserversion,
+    }
+    if challenge:
+        params["challenge"] = challenge
+    return {
+        "version": 2,
+        "url": "/manifest",
+        "id": int(time.time() * 1000),
+        "esn": esn,
+        "languages": ["en-US"],
+        "uiVersion": "shakti-v1e667268",
+        "clientVersion": "6.0026.291.011",
+        "params": params,
+        "appLog": {"isPlayback": True},
+    }
+
+
+def _manifest_query(title_id, drm, config):
+    browser = os.environ.get("NETFLIX_BROWSER", "edge" if drm == "playready" else "chromeos").lower()
+    osname = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osname", default="windows")
+    osversion = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osversion", default="10.0")
+    browsername = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "browsername", default="edge" if drm == "playready" else "chrome")
+    browserversion = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "browserversion", default="151.0.0")
+    return {
+        "reqAttempt": 1,
+        "reqName": "manifest",
+        "reqId": "".join(random.choice("0123456789ABCDEF") for _ in range(32)),
+        "mainContentViewableId": str(title_id),
+        "clienttype": "akira",
+        "uiversion": "v1e667268",
+        "browsername": browsername,
+        "browserversion": browserversion,
+        "osname": osname,
+        "osversion": osversion,
+    }
+
+
+def _iter_streams(manifest):
+    if not isinstance(manifest, dict):
+        return
+    for key in ("video_tracks", "videoTracks", "audio_tracks", "audioTracks", "timedtexttracks", "timedTextTracks"):
+        tracks = manifest.get(key)
+        if not isinstance(tracks, list):
+            continue
+        for track in tracks:
+            if not isinstance(track, dict):
+                continue
+            streams = track.get("streams")
+            if not isinstance(streams, list):
+                continue
+            for stream in streams:
+                if isinstance(stream, dict):
+                    yield track, stream
+
+
+def _extract_tracks(manifest, drm):
+    tracks = []
+    seen = set()
+    license_url = _deep_get(manifest, "links", "license", "href", default="") or _deep_get(manifest, "links", "license", "url", default="")
+    for track, stream in _iter_streams(manifest):
+        urls = stream.get("urls")
+        url = ""
+        if isinstance(urls, list) and urls:
+            first = urls[0]
+            if isinstance(first, dict):
+                url = first.get("url") or ""
+            elif isinstance(first, str):
+                url = first
+        elif isinstance(urls, dict) and urls:
+            first = next(iter(urls.values()))
+            if isinstance(first, dict):
+                url = first.get("url") or ""
+            elif isinstance(first, str):
+                url = first
+        if not url:
+            continue
+        kid_raw = stream.get("drmHeaderId") or track.get("drmHeaderId") or ""
+        if not kid_raw:
+            continue
+        raw_drm = _deep_get(stream, "drmHeader", "bytes", default="") or _deep_get(track, "drmHeader", "bytes", default="")
+        kid = ""
+        pssh = ""
+        if raw_drm:
+            try:
+                decoded = _safe_b64decode(raw_drm)
+                is_wrm = b"\x00W\x00R\x00M\x00H\x00E\x00A\x00D\x00E\x00R\x00" in decoded or b"WRMHEADER" in decoded
+                key_bytes = bytes.fromhex(str(kid_raw).replace("-", ""))
+                if is_wrm:
+                    kid = uuid.UUID(bytes_le=key_bytes).hex
+                else:
+                    kid = uuid.UUID(hex=key_bytes.hex()).hex
+                pssh = raw_drm
+            except Exception:
+                kid = ""
+                pssh = ""
+        if not kid:
+            try:
+                kid = _normalize_kid(kid_raw, drm)
+            except Exception:
+                continue
+        if not pssh:
+            pssh = _make_wv_pssh(kid) if drm == "widevine" else _make_pr_pssh(kid)
+        item = {
+            "kid": kid,
+            "pssh": pssh,
+            "url": url,
+            "license_url": license_url or "",
+            "bitrate": stream.get("bitrate") or 0,
+            "resW": stream.get("res_w") or stream.get("resW") or 0,
+            "resH": stream.get("res_h") or stream.get("resH") or 0,
+            "content_profile": stream.get("content_profile") or track.get("content_profile") or "",
+        }
+        key = (item["kid"], item["pssh"], item["url"])
+        if key in seen:
+            continue
+        seen.add(key)
+        tracks.append(item)
+    return tracks
+
+
+def _kid_variants(kid_hex):
+    kid_hex = kid_hex.lower().replace("-", "")
+    variants = {kid_hex}
+    try:
+        raw = bytes.fromhex(kid_hex)
+        if len(raw) == 16:
+            variants.add(uuid.UUID(bytes=raw).hex)
+            variants.add(uuid.UUID(bytes_le=raw).hex)
+    except Exception:
+        pass
+    return variants
+
+
+def _extract_keys_generic(obj, out):
+    if isinstance(obj, dict):
+        kid = obj.get("kid") or obj.get("key_id") or obj.get("keyId")
+        key = obj.get("key") or obj.get("k") or obj.get("contentKey")
+        if isinstance(kid, str) and isinstance(key, str):
+            kid_n = kid.replace("-", "").strip().lower()
+            key_n = key.replace("-", "").strip()
+            if re.fullmatch(r"[0-9a-fA-F]{32}", kid_n) and re.fullmatch(r"[0-9a-fA-F]{32}", key_n):
+                out.setdefault(kid_n, key_n.lower())
+        for v in obj.values():
+            _extract_keys_generic(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _extract_keys_generic(v, out)
+
+
+def _extract_keys_from_license_payload(payload):
+    out = {}
+    _extract_keys_generic(payload, out)
+    return out
+
+
+def _load_cdm(device_path, drm):
+    if drm == "widevine":
+        from pywidevine.cdm import Cdm as WidevineCdm
+        from pywidevine.device import Device as WidevineDevice
+        device = WidevineDevice.load(device_path)
+        return WidevineCdm.from_device(device)
+    from pyplayready.cdm import Cdm as PlayReadyCdm
+    from pyplayready.device import Device as PlayReadyDevice
+    device = PlayReadyDevice.load(device_path)
+    return PlayReadyCdm.from_device(device)
+
+
+def _service_cert():
+    cert = os.environ.get("WIDEVINE_SERVICE_CERTIFICATE") or os.environ.get("NETFLIX_SERVICE_CERTIFICATE")
+    if not cert:
+        return None
+    cert = cert.strip()
+    if not cert:
+        return None
+    if os.path.exists(cert):
+        try:
+            with open(cert, "rb") as fh:
+                raw = fh.read()
+            if b"-----BEGIN" in raw:
+                return raw
+            try:
+                txt = raw.decode("utf-8").strip()
+                if re.fullmatch(r"[A-Za-z0-9+/=_-]+", txt):
+                    return _safe_b64decode(txt)
+            except Exception:
+                pass
+            return raw
+        except Exception:
+            return None
+    try:
+        return _safe_b64decode(cert)
+    except Exception:
+        return None
+
+
+def _widevine_challenge(cdm, session_id, pssh_b64, cert):
+    try:
+        from pywidevine.pssh import PSSH
+        pssh = PSSH(pssh_b64)
+    except Exception:
+        pssh = pssh_b64
+    if cert:
+        try:
+            cdm.set_service_certificate(session_id, cert)
+        except Exception:
+            pass
+    try:
+        return cdm.get_license_challenge(session_id, pssh)
+    except TypeError:
+        return cdm.get_license_challenge(session_id, pssh, license_type=3)
+
+
+def _parse_widevine_keys(cdm, session_id, license_bytes):
+    cdm.parse_license(session_id, license_bytes)
+    keys = []
+    for key in cdm.get_keys(session_id):
+        kid = getattr(key, "kid", None)
+        key_val = getattr(key, "key", None)
+        if kid is None or key_val is None:
+            continue
+        kid_hex = str(kid).replace("-", "").lower()
+        if isinstance(key_val, (bytes, bytearray)):
+            key_hex = bytes(key_val).hex()
+        else:
+            key_hex = str(key_val).replace("-", "").lower()
+        if re.fullmatch(r"[0-9a-fA-F]{32}", kid_hex) and re.fullmatch(r"[0-9a-fA-F]{32}", key_hex):
+            keys.append({"kid": kid_hex, "key": key_hex})
+    return keys
+
+
+def _playready_challenge(cdm, session_id, pssh_b64):
+    from pyplayready.system.pssh import PSSH as PRPSSH
+    pssh = PRPSSH(pssh_b64)
+    try:
+        challenge = cdm.get_license_challenge(session_id, pssh.wrm_headers[0])
+    except Exception:
+        challenge = cdm.get_license_challenge(session_id, pssh)
+    if isinstance(challenge, str):
+        return challenge.encode("utf-8")
+    return challenge
+
+
+def _parse_playready_keys(cdm, session_id, license_bytes):
+    cdm.parse_license(session_id, license_bytes)
+    keys = []
+    for key in cdm.get_keys(session_id):
+        kid = getattr(key, "key_id", None) or getattr(key, "kid", None)
+        key_val = getattr(key, "key", None)
+        if kid is None or key_val is None:
+            continue
+        kid_hex = str(kid).replace("-", "").lower()
+        if isinstance(key_val, (bytes, bytearray)):
+            key_hex = bytes(key_val).hex()
+        else:
+            key_hex = str(key_val).replace("-", "").lower()
+        if re.fullmatch(r"[0-9a-fA-F]{32}", kid_hex) and re.fullmatch(r"[0-9a-fA-F]{32}", key_hex):
+            keys.append({"kid": kid_hex, "key": key_hex})
+    return keys
+
+
+def _decode_license_response(payload_data):
+    if isinstance(payload_data, list) and payload_data:
+        payload_data = payload_data[0]
+    if isinstance(payload_data, dict):
+        for key in ("licenseResponseBase64", "licenseResponse", "license"):
+            value = payload_data.get(key)
+            if isinstance(value, str) and value:
+                try:
+                    return _safe_b64decode(value)
+                except Exception:
+                    return value.encode("utf-8")
+        keys = _extract_keys_from_license_payload(payload_data)
+        return keys
+    if isinstance(payload_data, str):
+        try:
+            return _safe_b64decode(payload_data)
+        except Exception:
+            return payload_data.encode("utf-8")
+    if isinstance(payload_data, bytes):
+        return payload_data
+    return payload_data
+
+
+def _fetch_manifest(client, title_id, esn, drm, config, challenge):
+    endpoint = _deep_get(config, "endpoints", "manifest", default=DEFAULTS["endpoints"]["manifest"])
+    app_data = _manifest_application_data(title_id, esn, drm, config, challenge)
+    _, payload = client.send(endpoint, _manifest_query(title_id, drm, config), app_data)
+    if not isinstance(payload, dict):
+        raise RuntimeError("Netflix manifest response was invalid")
+    return payload
+
+
+def _request_license(client, config, track, drm, challenge_bytes):
+    endpoint = track.get("license_url") or _deep_get(config, "endpoints", "license", default=DEFAULTS["endpoints"]["license"])
+    session_id = base64.b64encode(get_random_bytes(16)).decode("utf-8")
+    app_data = {
+        "version": 2,
+        "url": track.get("license_url") or endpoint,
+        "id": int(time.time() * 10000),
+        "esn": client.sender,
+        "languages": ["en-US"],
+        "uiVersion": "shakti-v9dddfde5",
+        "clientVersion": "6.0026.291.011",
+        "params": [{
+            "sessionId": session_id,
+            "clientTime": int(time.time()),
+            "challengeBase64": base64.b64encode(challenge_bytes).decode("utf-8"),
+            "xid": str(int((int(time.time()) + 0.1612) * 1000)),
+        }],
+        "echo": "sessionId",
+    }
+    _, payload = client.send(endpoint, {"reqAttempt": 1, "reqName": "license"}, app_data)
+    return _decode_license_response(payload)
+
+
+def _match_keys(expected_kid, keys):
+    expected = _kid_variants(expected_kid)
+    matched = []
+    seen = set()
+    for item in keys or []:
+        kid = str(item.get("kid", "")).replace("-", "").lower()
+        key = str(item.get("key", "")).replace("-", "").lower()
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", kid) or not re.fullmatch(r"[0-9a-fA-F]{32}", key):
+            continue
+        if kid in expected or any(v in expected for v in _kid_variants(kid)):
+            norm = uuid.UUID(hex=kid).hex
+            pair = (norm, key)
+            if pair not in seen:
+                seen.add(pair)
+                matched.append({"kid": norm, "key": key})
+    return matched
+
+
+def _build_session(cookies, headers):
+    session = requests.Session()
+    session.cookies.update(cookies)
+    default_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
+        "Accept": "*/*",
+        "Content-Type": "text/plain",
+        "Origin": "https://www.netflix.com",
+        "Referer": "https://www.netflix.com/",
+    }
+    for name in ("user-agent", "origin", "referer"):
+        value = _pick_header(headers, name)
+        if value:
+            default_headers["User-Agent" if name == "user-agent" else name.capitalize()] = value
+    session.headers.update(default_headers)
+    return session
+
+
+def _select_challenge_bytes(challenge_str):
+    if not challenge_str:
+        return b""
+    try:
+        return _safe_b64decode(challenge_str)
+    except Exception:
+        return str(challenge_str).encode("utf-8")
+
+
+def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
+    failures = []
+    config = _load_config(settings_dir)
+    cookies = _parse_cookies(license_auth)
+    if not cookies.get("NetflixId") or not cookies.get("SecureNetflixId"):
+        raise RuntimeError("Netflix cookies are missing required tokens")
+    command_values = []
+    if isinstance(command, (list, tuple)):
+        command_values.extend(list(command))
+    elif isinstance(command, str):
+        command_values.append(command)
+    page_url = _get_auth_value(license_auth, "page_url") or _get_auth_value(license_auth, "pageUrl")
+    title_hint = _get_auth_value(license_auth, "title_id") or _get_auth_value(license_auth, "titleId")
+    title_id = detect_title_id(*command_values, page_url, title_hint)
+    if not title_id:
+        raise RuntimeError("Netflix title id was not found")
+    if not device_path:
+        raise RuntimeError("Netflix device path is required")
+    drm = _select_drm(device_path, config)
+    esn = _select_esn(drm, config)
+    session = _build_session(cookies, getattr(license_auth, "headers", None) or {})
+    endpoint = _deep_get(config, "endpoints", "manifest", default=DEFAULTS["endpoints"]["manifest"])
+    try:
+        client = _handshake(session, endpoint, esn)
+    except Exception as exc:
+        raise RuntimeError(f"Netflix MSL handshake failed: {str(exc)}")
+    challenge = _select_challenge(drm, config)
+    try:
+        manifest = _fetch_manifest(client, title_id, esn, drm, config, challenge)
+    except Exception as exc:
+        raise RuntimeError(f"Netflix manifest request failed: {str(exc)}")
+    tracks = _extract_tracks(manifest, drm)
+    if not tracks:
+        raise RuntimeError("Netflix manifest did not contain DRM tracks")
+    try:
+        cdm = _load_cdm(device_path, drm)
+    except Exception as exc:
+        raise RuntimeError(str(exc))
+    resolved = []
+    seen = set()
+    for track in tracks:
+        try:
+            session_id = cdm.open()
+            try:
+                if drm == "widevine":
+                    cert = _service_cert()
+                    challenge_bytes = _widevine_challenge(cdm, session_id, track["pssh"], cert)
+                    license_data = _request_license(client, config, track, drm, challenge_bytes)
+                    keys = _parse_widevine_keys(cdm, session_id, license_data) if isinstance(license_data, (bytes, bytearray)) else _extract_keys_from_license_payload(license_data)
+                else:
+                    challenge_bytes = _playready_challenge(cdm, session_id, track["pssh"])
+                    license_data = _request_license(client, config, track, drm, challenge_bytes)
+                    keys = _parse_playready_keys(cdm, session_id, license_data) if isinstance(license_data, (bytes, bytearray)) else _extract_keys_from_license_payload(license_data)
+            finally:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+        except Exception:
+            failures.append("License request failed")
+            continue
+        matched = _match_keys(track["kid"], keys)
+        for item in matched:
+            pair = (item["kid"], item["key"])
+            if pair in seen:
+                continue
+            seen.add(pair)
+            resolved.append(item)
+    if not resolved:
+        raise RuntimeError("No Netflix keys were resolved")
+    ordered = sorted(tracks, key=lambda t: (int(t.get("resH") or 0), int(t.get("resW") or 0), int(t.get("bitrate") or 0)), reverse=True)
+    video_url = ""
+    resolved_kids = {item["kid"] for item in resolved}
+    for track in ordered:
+        if uuid.UUID(hex=track["kid"]).hex in resolved_kids:
+            video_url = track.get("url") or ""
+            if video_url:
+                break
+    if not video_url:
+        video_url = ordered[0].get("url") or ""
+    return NetflixResolution(
+        failures=failures,
+        tracks=tracks,
+        manifest=manifest,
+        video_url=video_url,
+        drm=drm,
+        esn=esn,
+        title_id=str(title_id),
+        keys=resolved,
+    )
