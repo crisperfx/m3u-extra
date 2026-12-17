@@ -23,6 +23,8 @@ DEFAULTS = {
     "endpoints": {
         "manifest": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest",
         "license": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+        "phone_handshake": "https://android.prod.ftl.netflix.com/nq/androidui/pbo_tokens/~1.0.0/router",
+        "phone_playback": "https://android15.prod.ftl.netflix.com/nq/androidui/samurai/~9.0.0/api",
     },
     "configuration": {
         "is_hdcp_engaged": False,
@@ -279,7 +281,7 @@ def _select_challenge(drm, config):
 
 
 class MSLClient:
-    def __init__(self, session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=None):
+    def __init__(self, session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=None, user_auth=None):
         self.session = session
         self.endpoint = endpoint
         self.sender = sender
@@ -289,6 +291,7 @@ class MSLClient:
         self.sign_key = sign_key
         self.message_id = message_id if message_id is not None else random.randint(0, 2**31 - 1)
         self.sequence_number = self._extract_sequence_number(mastertoken)
+        self.user_auth = user_auth
 
     def _extract_sequence_number(self, mastertoken):
         try:
@@ -335,6 +338,14 @@ class MSLClient:
         }
         if keyrequestdata is not None:
             header["keyrequestdata"] = [keyrequestdata]
+        if self.user_auth and not is_handshake:
+            header["userauthdata"] = {
+                "scheme": "NETFLIXID",
+                "authdata": {
+                    "netflixid": self.user_auth.get("NetflixId") or self.user_auth.get("netflixid") or "",
+                    "securenetflixid": self.user_auth.get("SecureNetflixId") or self.user_auth.get("securenetflixid") or "",
+                },
+            }
         return json.dumps(header, separators=(",", ":"))
 
     @staticmethod
@@ -431,7 +442,7 @@ class MSLClient:
             payload_data = self._decrypt_payloads(payloads[1:])
         return header, payload_data
 
-    def send(self, endpoint, params, application_data):
+    def send(self, endpoint, params, application_data, headers=None, compress=True):
         self.message_id += 1
         headerdata = self._encrypt(self._header(is_handshake=False))
         header = {
@@ -441,17 +452,18 @@ class MSLClient:
         }
         payload_obj = {
             "messageid": self.message_id,
-            "data": self._gzip(json.dumps(application_data, separators=(",", ":")).encode("utf-8")),
-            "compressionalgo": "GZIP",
+            "data": self._gzip(json.dumps(application_data, separators=(",", ":")).encode("utf-8")) if compress else _b64encode(json.dumps(application_data, separators=(",", ":")).encode("utf-8")),
             "sequencenumber": 1,
             "endofmsg": True,
         }
+        if compress:
+            payload_obj["compressionalgo"] = "GZIP"
         payload_chunk = self._encrypt(json.dumps(payload_obj, separators=(",", ":")))
         message = json.dumps(header, separators=(",", ":")) + json.dumps({
             "payload": _b64encode(payload_chunk.encode("utf-8")),
             "signature": self._sign(payload_chunk),
         }, separators=(",", ":"))
-        resp = self.session.post(endpoint, params=params, data=message, timeout=30)
+        resp = self.session.post(endpoint, params=params, data=message, headers=headers, timeout=30)
         if resp.status_code >= 400:
             raise RuntimeError(f"Netflix MSL request failed ({resp.status_code})")
         return self._parse_message(resp.text)
@@ -711,7 +723,7 @@ def _iter_streams(manifest):
                     yield track, stream
 
 
-def _extract_tracks(manifest, drm):
+def _extract_tracks(manifest, drm, require_kid=True):
     tracks = []
     seen = set()
     license_url = _deep_get(manifest, "links", "license", "href", default="") or _deep_get(manifest, "links", "license", "url", default="")
@@ -733,31 +745,39 @@ def _extract_tracks(manifest, drm):
         if not url:
             continue
         kid_raw = stream.get("drmHeaderId") or track.get("drmHeaderId") or ""
-        if not kid_raw:
-            continue
         raw_drm = _deep_get(stream, "drmHeader", "bytes", default="") or _deep_get(track, "drmHeader", "bytes", default="")
+        if not raw_drm and not kid_raw:
+            continue
         kid = ""
         pssh = ""
-        if raw_drm:
+        if kid_raw:
             try:
-                decoded = _safe_b64decode(raw_drm)
-                is_wrm = b"\x00W\x00R\x00M\x00H\x00E\x00A\x00D\x00E\x00R\x00" in decoded or b"WRMHEADER" in decoded
                 key_bytes = bytes.fromhex(str(kid_raw).replace("-", ""))
-                if is_wrm:
-                    kid = uuid.UUID(bytes_le=key_bytes).hex
+                if raw_drm:
+                    decoded = _safe_b64decode(raw_drm)
+                    is_wrm = b"\x00W\x00R\x00M\x00H\x00E\x00A\x00D\x00E\x00R\x00" in decoded or b"WRMHEADER" in decoded
+                    if is_wrm:
+                        kid = uuid.UUID(bytes_le=key_bytes).hex
+                    else:
+                        kid = uuid.UUID(hex=key_bytes.hex()).hex
+                    pssh = raw_drm
                 else:
-                    kid = uuid.UUID(hex=key_bytes.hex()).hex
-                pssh = raw_drm
+                    kid = _normalize_kid(kid_raw, drm)
             except Exception:
                 kid = ""
                 pssh = ""
-        if not kid:
+        elif raw_drm:
             try:
-                kid = _normalize_kid(kid_raw, drm)
+                _safe_b64decode(raw_drm)
+                pssh = raw_drm
             except Exception:
-                continue
-        if not pssh:
+                pssh = ""
+        if not pssh and kid:
             pssh = _make_wv_pssh(kid) if drm == "widevine" else _make_pr_pssh(kid)
+        if require_kid and not kid:
+            continue
+        if not pssh:
+            continue
         item = {
             "kid": kid,
             "pssh": pssh,
@@ -989,6 +1009,457 @@ def _match_keys(expected_kid, keys):
     return matched
 
 
+PHONE_USER_AGENT = (
+    "com.netflix.mediaclient/63988 (Linux; U; Android 15; en_US; "
+    "SM-F711N; Build/AP3A.240905.015.A2; Cronet/143.0.7445.0)"
+)
+
+
+def _phone_headers(request_name, esn, viewable_id=None):
+    headers = {
+        "User-Agent": PHONE_USER_AGENT,
+        "Accept": "*/*",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Content-Encoding": "msl_v1",
+        "x-netflix.zuul.brotli.allowed": "true",
+        "x-netflix.appver": "9.64.0",
+        "x-netflix.clienttype": "samurai",
+        "x-netflix.request.client.context": '{"appState":"foreground","appView":"playback"}',
+        "x-netflix.esnprefix": "NFANDROID1-PRV-P-",
+        "x-netflix.request.uuid": str(uuid.uuid4()),
+        "x-netflix.androidapi": "35",
+        "x-netflix.deviceformfactor": "PHONE",
+        "x-netflix.esn": esn,
+        "x-netflix.client.ftl.esn": esn,
+        "x-netflix.devicememorylevel": "HIGH",
+        "x-netflix.request.attempt": "1",
+        "x-netflix.request.id": uuid.uuid4().hex,
+        "x-netflix.context.os-version": "35",
+        "x-netflix.context.app-version": "9.64.0",
+        "x-Netflix.context.locales": "en-US",
+        "x-netflix.context.ui-flavor": "android",
+        "x-netflix.context.form-factor": "phone",
+        "x-netflix.request.client.languages": "en-US",
+        "x-netflix.request.client.supportskidstop10": "true",
+        "x-netflix.request.client.supportsgames": "true",
+        "Content-Type": "application/json",
+        "x-netflix.client.request.name": request_name,
+        "x-netflix.request.routing": '{"path":"/nq/android/playback/~1.0.0/router"}',
+    }
+    if viewable_id is not None:
+        headers["x-netflix.playback.main-content-viewable-id"] = str(viewable_id)
+    return headers
+
+
+def _phone_manifest_query():
+    return {
+        "method": "get",
+        "responseFormat": "json",
+        "progressive": "false",
+        "ffbc": "phone",
+        "appVersion": "9.64.0",
+        "netflixClientPlatform": "androidNative",
+        "landingOrigin": "https://www.netflix.com",
+        "installType": "regular",
+        "languages": "en-US",
+        "dlEnabled": "true",
+        "pathFormat": "hierarchical",
+        "res": "high",
+        "imgpref": "webp",
+        "isPlayBillingEnabled": "true",
+        "supportsGames": "true",
+        "isAutomation": "false",
+        "TAG": "PLAY_MANIFEST",
+    }
+
+
+def _phone_profiles(config):
+    return sorted(set(_manifest_profiles(config)))
+
+
+def _phone_manifest_payload(title_id, esn, config):
+    manifest_params = {
+        "profiles": _phone_profiles(config),
+        "cellularCap": "auto",
+        "manifestVersion": "v4",
+        "method": "licensedManifest",
+        "flavor": "STANDARD",
+        "useBetterTextUrls": True,
+        "useHttpsStreams": True,
+        "drmType": "widevine",
+        "drmVersion": 25,
+        "supportsWatermark": True,
+        "supportsPreReleasePin": True,
+        "requestEligibleABTests": True,
+        "supportsUnequalizedDownloadables": True,
+        "liveAdsCapability": "dynamic",
+        "netType": "wifi",
+        "osName": "android",
+        "osVersion": "35",
+        "application": "samurai",
+        "clientVersion": "9.64.0",
+        "uiVersion": "9.64.0",
+        "uiPlatform": "android",
+        "player": "streaming",
+        "hardware": "lahaina",
+        "uiContext": {
+            "uiFlavor": "android",
+            "clientAppVersion": "9.64.0",
+            "deviceTier": "AndroidDeviceTier",
+            "adCanvasUICapabilities": ["SlotBasedUI"],
+        },
+        "contentPlaygraph": ["v2"],
+        "supportsAuxiliaryManifestDeduplication": True,
+        "viewableId": str(title_id),
+        "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
+        "showAllSubDubTracks": True,
+        "prefersVerticalVideo": False,
+        "supportsVideoTrackSwitching": False,
+        "supportsNetflixMediaEvents": True,
+    }
+    return {
+        "version": 2,
+        "url": "/licensedManifest",
+        "method": "licensedManifest",
+        "id": int(time.time() * 1000),
+        "languages": ["en-US"],
+        "uiVersion": "9.64.0",
+        "clientVersion": "9.64.0",
+        "params": manifest_params,
+    }
+
+
+def _phone_license_payload(license_path, challenge_bytes, esn):
+    session_id = str(time.time()).replace(".", "")[:-2]
+    client_time = int(time.time())
+    license_xid = str(int((time.time() + 0.1612) * 1000))
+    return {
+        "version": 2,
+        "url": license_path,
+        "id": int(time.time() * 10000),
+        "esn": esn,
+        "languages": ["en-US"],
+        "params": [{
+            "sessionId": session_id,
+            "clientTime": client_time,
+            "challengeBase64": base64.b64encode(challenge_bytes).decode("utf-8"),
+            "xid": license_xid,
+        }],
+        "echo": "drmsessionId",
+        "clientVersion": "9.64.0",
+        "uiVersion": "9.64.0",
+    }
+
+
+def _phone_device(device_path):
+    from pywidevine.device import Device as WidevineDevice
+    return WidevineDevice.load(device_path)
+
+
+def _phone_esn(device):
+    env = (os.environ.get("NETFLIX_ESN") or "").strip()
+    if env.startswith("NFANDROID"):
+        return env
+    try:
+        from netflix_esn import generate_esn
+    except Exception as exc:
+        raise RuntimeError(f"Netflix phone ESN module is unavailable: {exc}")
+    try:
+        return generate_esn(device.client_id.SerializeToString())
+    except Exception as exc:
+        raise RuntimeError(f"Netflix phone ESN generation failed: {exc}")
+
+
+def _phone_permission_name(value):
+    text = str(value)
+    if "_" in text or text.islower():
+        return text.lower()
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", text).lower()
+
+
+def _phone_find_key(keys, key_id, permissions):
+    for key in keys:
+        kid = getattr(key, "kid", None)
+        kid_bytes = getattr(kid, "bytes", b"")
+        if kid_bytes != key_id:
+            continue
+        if getattr(key, "type", "") != "OPERATOR_SESSION":
+            continue
+        available = {_phone_permission_name(item) for item in getattr(key, "permissions", []) or []}
+        needed = {_phone_permission_name(item) for item in permissions}
+        if not needed <= available:
+            continue
+        return bytes(getattr(key, "key", b""))
+    return b""
+
+
+def _phone_handshake(session, endpoint, esn, device, user_auth, config):
+    from pywidevine.cdm import Cdm
+    from pywidevine.pssh import PSSH
+    cdm = Cdm.from_device(device)
+    cdm_session = cdm.open()
+    try:
+        challenge = cdm.get_license_challenge(
+            cdm_session,
+            PSSH(b"\x0a\x7a\x00\x6c\x38\x2b"),
+            privacy_mode=False,
+        )
+        message_id = random.randint(0, 2**52)
+        header = {
+            "sender": esn,
+            "handshake": True,
+            "nonreplayable": False,
+            "capabilities": {
+                "compressionalgos": ["GZIP"],
+                "languages": ["en-US"],
+                "encoderformats": ["JSON"],
+            },
+            "recipient": "Netflix",
+            "renewable": True,
+            "messageid": message_id,
+            "keyrequestdata": [{
+                "scheme": "WIDEVINE",
+                "keydata": {"keyrequest": _b64encode(challenge)},
+            }],
+            "timestamp": int(time.time()),
+        }
+        headerdata = _b64encode(json.dumps(header, separators=(",", ":")).encode("utf-8"))
+        message = json.dumps({
+            "entityauthdata": {
+                "scheme": "NONE",
+                "authdata": {"identity": esn},
+            },
+            "headerdata": headerdata,
+            "signature": "",
+        }, separators=(",", ":")) + json.dumps({
+            "payload": _b64encode(json.dumps({
+                "messageid": message_id,
+                "data": "",
+                "sequencenumber": 1,
+                "endofmsg": True,
+            }, separators=(",", ":")).encode("utf-8")),
+            "signature": "",
+        }, separators=(",", ":"))
+        resp = session.post(endpoint, data=message, headers=_phone_headers("getProxyEsn", esn), timeout=30)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Netflix MSL handshake HTTP {resp.status_code}")
+        objects = MSLClient._split_json_objects(resp.text)
+        if not objects:
+            raise RuntimeError("Netflix MSL handshake response was not parseable")
+        header_obj = json.loads(objects[0])
+        if header_obj.get("errordata"):
+            raise RuntimeError(MSLClient._decode_error(header_obj["errordata"]))
+        header_data = json.loads(_safe_b64decode(header_obj["headerdata"]).decode("utf-8"))
+        key_response = header_data.get("keyresponsedata") or {}
+        if key_response.get("scheme") != "WIDEVINE":
+            raise RuntimeError("Netflix MSL handshake did not return WIDEVINE keys")
+        mastertoken = key_response.get("mastertoken")
+        keydata = key_response.get("keydata") or {}
+        if not mastertoken or not keydata.get("cdmkeyresponse"):
+            raise RuntimeError("Netflix MSL handshake response is incomplete")
+        cdm.parse_license(cdm_session, _safe_b64decode(keydata["cdmkeyresponse"]))
+        keys = cdm.get_keys(cdm_session)
+        encryption_key = _phone_find_key(
+            keys,
+            _safe_b64decode(keydata.get("encryptionkeyid", "")),
+            ["AllowEncrypt", "AllowDecrypt"],
+        )
+        sign_key = _phone_find_key(
+            keys,
+            _safe_b64decode(keydata.get("hmackeyid", "")),
+            ["AllowSign", "AllowSignatureVerify"],
+        )
+        if not encryption_key or not sign_key:
+            raise RuntimeError("Netflix MSL handshake did not return operator keys")
+    finally:
+        try:
+            cdm.close(cdm_session)
+        except Exception:
+            pass
+    playback_endpoint = _deep_get(
+        config,
+        "endpoints",
+        "phone_playback",
+        default=DEFAULTS["endpoints"]["phone_playback"],
+    )
+    client = MSLClient(
+        session,
+        playback_endpoint,
+        esn,
+        None,
+        mastertoken,
+        encryption_key,
+        sign_key,
+        message_id=message_id,
+        user_auth=user_auth,
+    )
+    return client
+
+
+def _phone_normalize_manifest(payload):
+    if isinstance(payload, dict) and isinstance(payload.get("result"), (dict, list)):
+        payload = payload["result"]
+    if isinstance(payload, list):
+        payload = next((
+            item for item in payload
+            if isinstance(item, dict) and (item.get("links") or item.get("videoTracks") or item.get("video_tracks"))
+        ), None)
+    if isinstance(payload, dict) and payload.get("errormsg"):
+        raise RuntimeError(str(payload["errormsg"]))
+    if not isinstance(payload, dict):
+        raise RuntimeError("Netflix phone manifest response was invalid")
+    return payload
+
+
+def _phone_manifest(client, title_id, esn, config):
+    endpoint = _deep_get(
+        config,
+        "endpoints",
+        "phone_playback",
+        default=DEFAULTS["endpoints"]["phone_playback"],
+    )
+    payload = _phone_manifest_payload(title_id, esn, config)
+    _, result = client.send(
+        endpoint,
+        _phone_manifest_query(),
+        payload,
+        headers=_phone_headers("licensedManifest", esn, title_id),
+        compress=False,
+    )
+    return _phone_normalize_manifest(result)
+
+
+def _phone_request_license(client, config, track, challenge_bytes, title_id, esn):
+    endpoint = _deep_get(
+        config,
+        "endpoints",
+        "phone_playback",
+        default=DEFAULTS["endpoints"]["phone_playback"],
+    )
+    license_path = track.get("license_url") or endpoint
+    payload = _phone_license_payload(license_path, challenge_bytes, esn)
+    headers = _phone_headers("licensedManifest", esn, title_id)
+    headers.update({
+        "x-netflix.context.android.installer-source": "com.android.vending",
+        "x-netflix.request.client.timezoneid": "America/New_York",
+    })
+    _, result = client.send(
+        endpoint,
+        _phone_manifest_query(),
+        payload,
+        headers=headers,
+        compress=False,
+    )
+    if isinstance(result, dict) and result.get("errormsg"):
+        raise RuntimeError(str(result["errormsg"]))
+    if isinstance(result, list) and result:
+        first = result[0]
+        if isinstance(first, dict) and first.get("errormsg"):
+            raise RuntimeError(str(first["errormsg"]))
+    return _decode_license_response(result)
+
+
+def _build_phone_session(cookies, headers):
+    session = requests.Session()
+    session.cookies.update(cookies)
+    session.headers.update({
+        "User-Agent": PHONE_USER_AGENT,
+        "Accept": "*/*",
+        "Content-Type": "application/json",
+    })
+    return session
+
+
+def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
+    device = _phone_device(device_path)
+    esn = _phone_esn(device)
+    session = _build_phone_session(cookies, headers or {})
+    endpoint = _deep_get(
+        config,
+        "endpoints",
+        "phone_handshake",
+        default=DEFAULTS["endpoints"]["phone_handshake"],
+    )
+    client = _phone_handshake(session, endpoint, esn, device, cookies, config)
+    manifest = _phone_manifest(client, title_id, esn, config)
+    tracks = _extract_tracks(manifest, "widevine", require_kid=False)
+    if not tracks:
+        raise RuntimeError("Netflix phone manifest did not contain DRM tracks")
+    from pywidevine.cdm import Cdm
+    cdm = Cdm.from_device(device)
+    resolved = []
+    seen = set()
+    failures = []
+    for track in tracks:
+        try:
+            session_id = cdm.open()
+            try:
+                cert = _service_cert()
+                challenge_bytes = _widevine_challenge(cdm, session_id, track["pssh"], cert)
+                license_data = _phone_request_license(
+                    client,
+                    config,
+                    track,
+                    challenge_bytes,
+                    title_id,
+                    esn,
+                )
+                keys = (
+                    _parse_widevine_keys(cdm, session_id, license_data)
+                    if isinstance(license_data, (bytes, bytearray))
+                    else _extract_keys_from_license_payload(license_data)
+                )
+            finally:
+                try:
+                    cdm.close(session_id)
+                except Exception:
+                    pass
+        except Exception:
+            failures.append("License request failed")
+            continue
+        matched = _match_keys(track["kid"], keys)
+        if not track.get("kid"):
+            matched = []
+            for item in keys or []:
+                kid = str(item.get("kid", "")).replace("-", "").lower()
+                key = str(item.get("key", "")).replace("-", "").lower()
+                if re.fullmatch(r"[0-9a-fA-F]{32}", kid) and re.fullmatch(r"[0-9a-fA-F]{32}", key):
+                    matched.append({"kid": uuid.UUID(hex=kid).hex, "key": key})
+        for item in matched:
+            pair = (item["kid"], item["key"])
+            if pair in seen:
+                continue
+            seen.add(pair)
+            resolved.append(item)
+    if not resolved:
+        raise RuntimeError("No Netflix phone keys were resolved")
+    ordered = sorted(
+        tracks,
+        key=lambda t: (int(t.get("resH") or 0), int(t.get("resW") or 0), int(t.get("bitrate") or 0)),
+        reverse=True,
+    )
+    resolved_kids = {item["kid"] for item in resolved}
+    video_url = ""
+    for track in ordered:
+        track_kid = track.get("kid") or ""
+        if not track_kid or not resolved_kids or uuid.UUID(hex=track_kid).hex in resolved_kids:
+            video_url = track.get("url") or ""
+            if video_url:
+                break
+    if not video_url:
+        video_url = ordered[0].get("url") or ""
+    return NetflixResolution(
+        failures=failures,
+        tracks=tracks,
+        manifest=manifest,
+        video_url=video_url,
+        drm="widevine",
+        esn=esn,
+        title_id=str(title_id),
+        keys=resolved,
+    )
+
+
 def _build_session(cookies, headers):
     session = requests.Session()
     session.cookies.update(cookies)
@@ -1035,6 +1506,18 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     if not device_path:
         raise RuntimeError("Netflix device path is required")
     drm = _select_drm(device_path, config)
+    flow = (os.environ.get("NETFLIX_FLOW") or "phone").strip().lower()
+    if drm == "widevine" and flow != "browser":
+        try:
+            return _resolve_phone_keys(
+                title_id,
+                device_path,
+                cookies,
+                config,
+                getattr(license_auth, "headers", None) or {},
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Netflix phone MSL failed: {str(exc)}")
     esn = _select_esn(drm, config)
     session = _build_session(cookies, getattr(license_auth, "headers", None) or {})
     endpoint = _deep_get(config, "endpoints", "manifest", default=DEFAULTS["endpoints"]["manifest"])

@@ -5118,6 +5118,7 @@ class NetflixResolverTests(unittest.TestCase):
 
         dockerfile = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
         self.assertIn("COPY netflix_drm.py ./", dockerfile)
+        self.assertIn("COPY netflix_esn.py ./", dockerfile)
 
     def test_bundle_does_not_register_netflix_eme_scripts(self):
         from pathlib import Path
@@ -5152,6 +5153,119 @@ class NetflixResolverTests(unittest.TestCase):
         playready = PlayReadyPSSH(netflix_drm._make_pr_pssh(self.KID))
         self.assertEqual(widevine.init_data, bytes.fromhex("1210") + uuid.UUID(hex=self.KID).bytes)
         self.assertEqual(len(playready.wrm_headers), 1)
+
+    def test_phone_esn_generation_uses_device_certificate(self):
+        import hashlib
+        import hmac
+        import netflix_esn
+
+        def varint(value):
+            out = bytearray()
+            while value > 0x7F:
+                out.append((value & 0x7F) | 0x80)
+                value >>= 7
+            out.append(value)
+            return bytes(out)
+
+        def field(number, wire, value):
+            tag = varint((number << 3) | wire)
+            if wire == 0:
+                return tag + varint(value)
+            return tag + varint(len(value)) + value
+
+        serial = b"\x01\x23\x45\x67"
+        certificate = field(2, 2, serial) + field(5, 0, 123)
+        token = field(1, 2, certificate)
+        company = field(1, 2, b"company_name") + field(2, 2, b"Acme Electronics")
+        blob = field(2, 2, token) + field(3, 2, company)
+        esn = netflix_esn.generate_esn(blob)
+        spoid = hashlib.sha256(serial.hex().upper().encode() + b"com.netflix.samurai").digest()
+        suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
+        self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
+
+    def test_phone_headers_and_manifest_payload(self):
+        import netflix_drm
+
+        esn = "NFANDROID1-PRV-P-TEST"
+        headers = netflix_drm._phone_headers("licensedManifest", esn, self.TITLE)
+        self.assertEqual(headers["x-netflix.esn"], esn)
+        self.assertEqual(headers["x-netflix.client.ftl.esn"], esn)
+        self.assertEqual(headers["x-netflix.playback.main-content-viewable-id"], self.TITLE)
+        self.assertEqual(headers["Content-Encoding"], "msl_v1")
+        payload = netflix_drm._phone_manifest_payload(self.TITLE, esn, {})
+        self.assertEqual(payload["url"], "/licensedManifest")
+        self.assertEqual(payload["params"]["manifestVersion"], "v4")
+        self.assertEqual(payload["params"]["viewableId"], self.TITLE)
+        self.assertEqual(payload["params"]["drmType"], "widevine")
+        self.assertIn("hevc-main10-L30-dash-cenc", payload["params"]["profiles"])
+        self.assertIn("playready-h264bpl30-dash", payload["params"]["profiles"])
+
+    def test_phone_tracks_allow_missing_drm_header_id(self):
+        import base64
+        import netflix_drm
+
+        pssh = base64.b64encode(b"\x08\x01\x12\x02ab").decode()
+        manifest = {
+            "videoTracks": [{
+                "streams": [{
+                    "urls": [{"url": "https://cdn.example.com/video.mpd"}],
+                    "drmHeader": {"bytes": pssh},
+                    "resH": 1080,
+                    "bitrate": 5000000,
+                }],
+            }],
+        }
+        tracks = netflix_drm._extract_tracks(manifest, "widevine", require_kid=False)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["kid"], "")
+        self.assertEqual(tracks[0]["pssh"], pssh)
+        self.assertEqual(tracks[0]["resH"], 1080)
+        self.assertEqual(netflix_drm._extract_tracks(manifest, "widevine"), [])
+
+    def test_msl_client_adds_netflix_auth_only_to_normal_requests(self):
+        import base64
+        import json
+        import netflix_drm
+
+        token = base64.b64encode(b'{"sequencenumber":1}').decode()
+        client = netflix_drm.MSLClient(
+            None,
+            "https://example.invalid",
+            "NFANDROID1-PRV-P-TEST",
+            None,
+            {"tokendata": token},
+            b"k" * 16,
+            b"s" * 32,
+            user_auth={"NetflixId": "a", "SecureNetflixId": "b"},
+        )
+        normal = json.loads(client._header(False))
+        handshake = json.loads(client._header(True))
+        self.assertEqual(normal["userauthdata"]["scheme"], "NETFLIXID")
+        self.assertEqual(normal["userauthdata"]["authdata"]["netflixid"], "a")
+        self.assertEqual(normal["userauthdata"]["authdata"]["securenetflixid"], "b")
+        self.assertNotIn("userauthdata", handshake)
+
+    def test_resolve_netflix_uses_phone_flow_by_default(self):
+        import netflix_drm
+
+        class Auth:
+            headers = {"cookie": "NetflixId=a; SecureNetflixId=b"}
+
+        with mock.patch.object(
+            netflix_drm, "_load_config", return_value={}
+        ), mock.patch.dict(os.environ, {"NETFLIX_FLOW": "phone"}), mock.patch.object(
+            netflix_drm, "_resolve_phone_keys", return_value={"ok": True}
+        ) as phone:
+            result = netflix_drm.resolve_netflix_keys(
+                "https://www.netflix.com/watch/81234567",
+                Auth(),
+                "device.wvd",
+                None,
+            )
+        self.assertEqual(result, {"ok": True})
+        phone.assert_called_once()
+        self.assertEqual(phone.call_args.args[0], self.TITLE)
+        self.assertEqual(phone.call_args.args[1], "device.wvd")
 
     def test_netflix_requested_detects_page_and_license_auth(self):
         self.assertTrue(
