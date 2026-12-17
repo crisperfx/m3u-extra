@@ -224,6 +224,41 @@ function addAmazonCookies(url, headers) {
     .catch(() => headers);
 }
 
+function netflixCookiesForUrl(url) {
+  if (
+    !isNetflixPageUrl(url) ||
+    !(typeof chrome !== "undefined" && chrome.cookies && chrome.cookies.getAll)
+  ) {
+    return Promise.resolve("");
+  }
+  return chrome.cookies
+    .getAll({ url })
+    .then((cookies) => {
+      const cookieText = (cookies || [])
+        .map((cookie) => cookie.name + "=" + cookie.value)
+        .join("; ");
+      const cookie = netflixAuthCookie(cookieText);
+      if (cookie) return cookie;
+      return chrome.cookies.getAll({}).then((all) =>
+        netflixAuthCookie(
+          (all || [])
+            .filter((item) => /(^|\.)netflix\.com$/i.test(String(item.domain || "")))
+            .map((item) => item.name + "=" + item.value)
+            .join("; ")
+        )
+      );
+    })
+    .catch(() => "");
+}
+
+function addNetflixCookies(url, headers) {
+  if (!isNetflixPageUrl(url)) return Promise.resolve(headers);
+  return netflixCookiesForUrl(url).then((cookie) => {
+    if (cookie) headers.cookie = cookie;
+    return headers;
+  });
+}
+
 function pruneEntries(map) {
   const entries = Object.entries(map);
   if (entries.length <= MAX_ENTRIES) return map;
@@ -411,13 +446,8 @@ if (
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (!tab || !tab.url || !isNetflixPageUrl(tab.url)) return;
     if (changeInfo.status !== "complete" && !changeInfo.url) return;
-    chrome.cookies
-      .getAll({ url: tab.url })
-      .then((cookies) => {
-        const cookieText = (cookies || [])
-          .map((cookie) => cookie.name + "=" + cookie.value)
-          .join("; ");
-        const cookie = netflixAuthCookie(cookieText);
+    netflixCookiesForUrl(tab.url)
+      .then((cookie) => {
         if (!cookie) return;
         storeLicenseAuth(
           {
@@ -468,8 +498,10 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onBe
         return;
       }
       if (netflix) {
-        netflixPageMeta(details.tabId, details.initiator).then((meta) =>
-          store(headers, meta)
+        addNetflixCookies(details.url, headers).then((finalHeaders) =>
+          netflixPageMeta(details.tabId, details.initiator).then((meta) =>
+            store(finalHeaders, meta)
+          )
         );
         return;
       }
