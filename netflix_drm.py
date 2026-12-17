@@ -1522,7 +1522,12 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
     client = _phone_handshake(session, endpoint, esn, device, user_auth, config)
     if otp_enabled:
         from netflix_otp import NetflixOTPLogin
-        otp_cookies = NetflixOTPLogin(session=session, msl=client).login()
+        previous_verify = session.verify
+        session.verify = False
+        try:
+            otp_cookies = NetflixOTPLogin(session=session, msl=client).login()
+        finally:
+            session.verify = previous_verify
         session.cookies.update(otp_cookies)
         client.user_auth = otp_cookies
     manifest = _phone_manifest(client, title_id, esn, config)
