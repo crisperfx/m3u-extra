@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.63-dev"
-APP_DISPLAY_VERSION = "2.0.63-dev"
+APP_VERSION = "2.0.64-dev"
+APP_DISPLAY_VERSION = "2.0.64-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4066,6 +4066,17 @@ def _netflix_resolution_value(resolution, name, default=None):
     return getattr(resolution, name, default)
 
 
+def _merge_cookie_text(existing, incoming):
+    merged = {}
+    for source in (existing, incoming):
+        for part in str(source or "").split(";"):
+            index = part.find("=")
+            if index <= 0:
+                continue
+            merged[part[:index].strip()] = part[index + 1:].strip()
+    return "; ".join(f"{name}={value}" for name, value in merged.items())
+
+
 def _augment_command_with_netflix(command, license_auth, tokens, args, existing):
     added = []
     notes = []
@@ -4074,9 +4085,17 @@ def _augment_command_with_netflix(command, license_auth, tokens, args, existing)
         auth = dict(license_auth) if isinstance(license_auth, dict) else {}
         merged_headers = dict(auth.get("headers") or {})
         for name, value in command_headers.items():
-            for existing_name in list(merged_headers):
-                if existing_name.lower() == name.lower():
-                    del merged_headers[existing_name]
+            existing_name = next(
+                (key for key in merged_headers if str(key).lower() == name.lower()),
+                None,
+            )
+            if existing_name is not None and name.lower() == "cookie":
+                merged_headers[existing_name] = _merge_cookie_text(
+                    merged_headers[existing_name], value
+                )
+                continue
+            if existing_name is not None:
+                del merged_headers[existing_name]
             merged_headers[name] = value
         auth["headers"] = merged_headers
         license_auth = auth

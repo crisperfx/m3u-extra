@@ -5201,6 +5201,15 @@ class NetflixResolverTests(unittest.TestCase):
         )
         self.assertEqual(found, b"k" * 16)
 
+    def test_merge_cookie_text_preserves_extra_cookies(self):
+        self.assertEqual(
+            app_module._merge_cookie_text(
+                "NetflixId=old; nfvdid=abc; gsid=def",
+                "NetflixId=new; SecureNetflixId=secure",
+            ),
+            "NetflixId=new; nfvdid=abc; gsid=def; SecureNetflixId=secure",
+        )
+
     def test_phone_user_auth_prefers_credentials(self):
         import netflix_drm
 

@@ -85,7 +85,14 @@ function isNetflixPageUrl(url) {
 }
 
 function netflixAuthCookie(cookieText) {
-  const wanted = new Set(["NetflixId", "SecureNetflixId"]);
+  const wanted = new Set([
+    "NetflixId",
+    "SecureNetflixId",
+    "nfvdid",
+    "gsid",
+    "profilesNewSession",
+    "flwssn"
+  ]);
   const kept = new Map();
   for (const part of String(cookieText || "").split(";")) {
     const index = part.indexOf("=");
@@ -95,7 +102,7 @@ function netflixAuthCookie(cookieText) {
     kept.set(name, part.slice(index + 1).trim());
   }
   if (!kept.get("NetflixId") || !kept.get("SecureNetflixId")) return "";
-  return "NetflixId=" + kept.get("NetflixId") + "; SecureNetflixId=" + kept.get("SecureNetflixId");
+  return Array.from(kept, ([name, value]) => name + "=" + value).join("; ");
 }
 
 function titleIdFromUrl(url) {

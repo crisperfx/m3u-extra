@@ -202,7 +202,14 @@
     } catch (error) {
       return "";
     }
-    const wanted = new Set(["NetflixId", "SecureNetflixId"]);
+    const wanted = new Set([
+      "NetflixId",
+      "SecureNetflixId",
+      "nfvdid",
+      "gsid",
+      "profilesNewSession",
+      "flwssn"
+    ]);
     const found = new Map(
       (cookies || [])
         .filter((item) => wanted.has(item.name))
@@ -220,12 +227,7 @@
       }
     }
     if (!found.get("NetflixId") || !found.get("SecureNetflixId")) return "";
-    return (
-      "NetflixId=" +
-      found.get("NetflixId") +
-      "; SecureNetflixId=" +
-      found.get("SecureNetflixId")
-    );
+    return Array.from(found, ([name, value]) => name + "=" + value).join("; ");
   }
 
   async function activeNetflixAuth() {
