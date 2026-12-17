@@ -5239,6 +5239,38 @@ class NetflixResolverTests(unittest.TestCase):
             {"email": "user@example.com", "password": "pw"},
         )
 
+    def test_resolve_netflix_defaults_to_browser_without_credentials(self):
+        import netflix_drm
+
+        class Auth:
+            headers = {"cookie": "NetflixId=a; SecureNetflixId=b"}
+
+        with mock.patch.object(
+            netflix_drm, "_load_config", return_value={}
+        ), mock.patch.dict(
+            os.environ,
+            {
+                "NETFLIX_FLOW": "auto",
+                "NETFLIX_EMAIL": "",
+                "NETFLIX_PASSWORD": "",
+                "NETFLIX_BROWSER": "chrome",
+            },
+        ), mock.patch.object(
+            netflix_drm, "_resolve_phone_keys"
+        ) as phone, mock.patch.object(
+            netflix_drm, "_handshake", side_effect=RuntimeError("stop")
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                netflix_drm.resolve_netflix_keys(
+                    "https://www.netflix.com/watch/81234567",
+                    Auth(),
+                    "device.wvd",
+                    None,
+                )
+        phone.assert_not_called()
+        self.assertIn("Netflix MSL handshake failed", str(raised.exception))
+        self.assertTrue(netflix_drm._random_esn("widevine").startswith("NFCDIE-03-"))
+
     def test_phone_esn_prefers_captured_browser_identity(self):
         import netflix_drm
 

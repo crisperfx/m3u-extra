@@ -228,7 +228,8 @@ def _pick_header(headers, name):
 
 def _random_esn(drm):
     suffix = "".join(random.choice("0123456789ABCDEF") for _ in range(30))
-    if drm == "playready":
+    browser = (os.environ.get("NETFLIX_BROWSER") or "chrome").strip().lower()
+    if drm == "widevine" and browser != "chromeos":
         return "NFCDIE-03-" + suffix
     return "NFCDCH-02-" + suffix
 
@@ -254,7 +255,7 @@ def _select_esn(drm, config):
     if drm == "playready":
         esn = _deep_get(config, "PlayReady_Windows_CDM", "edge", "esn") or config.get("esn")
     else:
-        esn = _deep_get(config, "Chrome_CDM", "chromeos", "esn") or _deep_get(config, "Chrome_CDM", "chrome", "esn") or config.get("esn")
+        esn = _deep_get(config, "Chrome_CDM", "chrome", "esn") or _deep_get(config, "Chrome_CDM", "chromeos", "esn") or config.get("esn")
     if isinstance(esn, str) and esn.strip():
         return esn.strip()
     return _random_esn(drm)
@@ -274,7 +275,7 @@ def _select_challenge(drm, config):
         val = os.environ.get(key)
         if val:
             return val.strip()
-    browser = os.environ.get("NETFLIX_BROWSER", "chromeos").lower()
+    browser = os.environ.get("NETFLIX_BROWSER", "chrome").lower()
     val = _deep_get(config, "Chrome_CDM", browser, "payload_challenge")
     if not val:
         val = _deep_get(config, "Chrome_CDM", "chromeos", "payload_challenge")
@@ -629,7 +630,7 @@ def _manifest_profiles(config):
 
 
 def _manifest_application_data(title_id, esn, drm, config, challenge):
-    browser = os.environ.get("NETFLIX_BROWSER", "edge" if drm == "playready" else "chromeos").lower()
+    browser = os.environ.get("NETFLIX_BROWSER", "edge" if drm == "playready" else "chrome").lower()
     osname = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osname", default="windows")
     osversion = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osversion", default="10.0")
     browsername = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "browsername", default="edge" if drm == "playready" else "chrome")
@@ -696,7 +697,7 @@ def _manifest_application_data(title_id, esn, drm, config, challenge):
 
 
 def _manifest_query(title_id, drm, config):
-    browser = os.environ.get("NETFLIX_BROWSER", "edge" if drm == "playready" else "chromeos").lower()
+    browser = os.environ.get("NETFLIX_BROWSER", "edge" if drm == "playready" else "chrome").lower()
     osname = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osname", default="windows")
     osversion = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "osversion", default="10.0")
     browsername = _deep_get(config, "PlayReady_Windows_CDM" if drm == "playready" else "Chrome_CDM", "edge" if drm == "playready" else browser, "browsername", default="edge" if drm == "playready" else "chrome")
@@ -1563,7 +1564,9 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     if not device_path:
         raise RuntimeError("Netflix device path is required")
     drm = _select_drm(device_path, config)
-    flow = (os.environ.get("NETFLIX_FLOW") or "phone").strip().lower()
+    flow = (os.environ.get("NETFLIX_FLOW") or "auto").strip().lower()
+    if flow == "auto":
+        flow = "phone" if _phone_user_auth(cookies, config).get("password") else "browser"
     if drm == "widevine" and flow != "browser":
         try:
             return _resolve_phone_keys(
