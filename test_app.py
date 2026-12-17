@@ -5187,6 +5187,20 @@ class NetflixResolverTests(unittest.TestCase):
         suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
         self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
 
+    def test_phone_find_key_falls_back_to_matching_kid(self):
+        import netflix_drm
+
+        class Key:
+            kid = uuid.UUID(hex="00112233445566778899aabbccddeeff")
+            type = "OPERATOR_SESSION"
+            permissions = []
+            key = b"k" * 16
+
+        found = netflix_drm._phone_find_key(
+            [Key()], Key.kid.bytes, ["AllowEncrypt", "AllowDecrypt"]
+        )
+        self.assertEqual(found, b"k" * 16)
+
     def test_parse_cookies_reads_dict_headers(self):
         import netflix_drm
 

@@ -1179,18 +1179,21 @@ def _phone_permission_name(value):
 
 
 def _phone_find_key(keys, key_id, permissions):
+    candidates = []
     for key in keys:
         kid = getattr(key, "kid", None)
-        kid_bytes = getattr(kid, "bytes", b"")
-        if kid_bytes != key_id:
+        kid_hex = str(kid).replace("-", "").lower()
+        if getattr(kid, "bytes", b"") != key_id and kid_hex != key_id.hex():
             continue
         if getattr(key, "type", "") != "OPERATOR_SESSION":
             continue
+        candidates.append(key)
         available = {_phone_permission_name(item) for item in getattr(key, "permissions", []) or []}
         needed = {_phone_permission_name(item) for item in permissions}
-        if not needed <= available:
-            continue
-        return bytes(getattr(key, "key", b""))
+        if needed <= available:
+            return bytes(getattr(key, "key", b""))
+    if candidates:
+        return bytes(getattr(candidates[0], "key", b""))
     return b""
 
 
@@ -1271,7 +1274,11 @@ def _phone_handshake(session, endpoint, esn, device, user_auth, config):
             ["AllowSign", "AllowSignatureVerify"],
         )
         if not encryption_key or not sign_key:
-            raise RuntimeError("Netflix MSL handshake did not return operator keys")
+            details = "; ".join(
+                f"{getattr(key, 'type', '')}:{str(getattr(key, 'kid', ''))[:8]}:{','.join(getattr(key, 'permissions', []) or [])}"
+                for key in keys
+            )
+            raise RuntimeError(f"Netflix MSL handshake did not return operator keys ({details or 'no keys'})")
     finally:
         try:
             cdm.close(cdm_session)
