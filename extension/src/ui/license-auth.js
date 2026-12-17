@@ -333,6 +333,13 @@
     return auth;
   }
 
+  function netflixUrlFromCommand(command) {
+    const match = String(command || "").match(
+      /https?:\/\/[^\s"'\\]*netflix\.com[^\s"'\\]*/i
+    );
+    return match ? match[0].replace(/[),]+$/, "") : "";
+  }
+
   window.fetch = async function (input, init) {
     try {
       const url =
@@ -346,7 +353,24 @@
       ) {
         const payload = JSON.parse(init.body);
         if (payload && !payload.license_auth) {
-          const auth = await latestLicenseAuth();
+          let auth = await latestLicenseAuth();
+          const netflixUrl = netflixUrlFromCommand(payload.command);
+          if (netflixUrl) {
+            const cookie = await netflixCookiePair(netflixUrl);
+            if (cookie) {
+              auth = Object.assign({}, auth || {}, {
+                url: (auth && auth.url) || netflixUrl,
+                headers: Object.assign({}, (auth && auth.headers) || {}, {
+                  cookie
+                }),
+                pageUrl: netflixUrl,
+                titleId: titleIdFromUrl(netflixUrl) || (auth && auth.titleId) || "",
+                drmSystem: (auth && auth.drmSystem) || "widevine",
+                service: "netflix",
+                capturedAt: Date.now()
+              });
+            }
+          }
           if (auth) {
             payload.license_auth = auth;
             init = Object.assign({}, init, { body: JSON.stringify(payload) });
