@@ -5119,6 +5119,20 @@ class NetflixResolverTests(unittest.TestCase):
         dockerfile = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
         self.assertIn("COPY netflix_drm.py ./", dockerfile)
 
+    def test_bundle_registers_netflix_content_scripts(self):
+        from pathlib import Path
+
+        bundle = (
+            Path(__file__).parent
+            / "extension"
+            / "src"
+            / "library"
+            / "background"
+            / "bundle.min.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn('id:"WVP2_NETFLIX_MAIN"', bundle)
+        self.assertIn('id:"WVP2_NETFLIX_ISOLATED"', bundle)
+
     def test_detect_title_id_and_pssh_builders(self):
         import netflix_drm
 
