@@ -214,13 +214,17 @@
       return null;
     }
     const wanted = new Set(["NetflixId", "SecureNetflixId"]);
-    const cookie = (cookies || [])
-      .filter((item) => wanted.has(item.name))
-      .map((item) => item.name + "=" + item.value)
-      .join("; ");
-    if (!cookie.includes("NetflixId=") || !cookie.includes("SecureNetflixId=")) {
-      return null;
-    }
+    const found = new Map(
+      (cookies || [])
+        .filter((item) => wanted.has(item.name))
+        .map((item) => [item.name, item.value])
+    );
+    if (!found.get("NetflixId") || !found.get("SecureNetflixId")) return null;
+    const cookie =
+      "NetflixId=" +
+      found.get("NetflixId") +
+      "; SecureNetflixId=" +
+      found.get("SecureNetflixId");
     return {
       url: tab.url,
       headers: { cookie },

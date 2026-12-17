@@ -1492,7 +1492,8 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     config = _load_config(settings_dir)
     cookies = _parse_cookies(license_auth)
     if not cookies.get("NetflixId") or not cookies.get("SecureNetflixId"):
-        raise RuntimeError("Netflix cookies are missing required tokens")
+        found = ", ".join(sorted(cookies)) or "none"
+        raise RuntimeError(f"Netflix cookies are missing required tokens (found: {found})")
     command_values = []
     if isinstance(command, (list, tuple)):
         command_values.extend(list(command))
