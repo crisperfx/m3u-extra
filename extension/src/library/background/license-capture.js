@@ -319,7 +319,7 @@ function storeNetflixDisplayEntry(entry, meta, previous) {
       title,
       meta: { title },
       headers: { cookie },
-      manifests: [{ url: pageUrl, type: "page" }],
+      manifests: [{ url: pageUrl, type: "page", headers: { cookie } }],
       keys: [],
       pssh_data: "",
       timestamp: Date.now()
