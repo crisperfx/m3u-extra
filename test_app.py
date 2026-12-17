@@ -5201,6 +5201,40 @@ class NetflixResolverTests(unittest.TestCase):
         )
         self.assertEqual(found, b"k" * 16)
 
+    def test_phone_find_key_uses_permissions_when_kid_differs(self):
+        import netflix_drm
+
+        class Key:
+            def __init__(self, kid, permissions, value):
+                self.kid = uuid.UUID(hex=kid)
+                self.type = "OPERATOR_SESSION"
+                self.permissions = permissions
+                self.key = value
+
+        encrypt = Key(
+            "00000000111122223333444455556666",
+            ["allow_encrypt", "allow_decrypt"],
+            b"e" * 16,
+        )
+        sign = Key(
+            "00000000aaaabbbbccccddddeeeeffff",
+            ["allow_sign", "allow_signature_verify"],
+            b"s" * 16,
+        )
+        unknown = bytes.fromhex("ffeeddccbbaa99887766554433221100")
+        self.assertEqual(
+            netflix_drm._phone_find_key(
+                [sign, encrypt], unknown, ["AllowEncrypt", "AllowDecrypt"]
+            ),
+            b"e" * 16,
+        )
+        self.assertEqual(
+            netflix_drm._phone_find_key(
+                [encrypt, sign], unknown, ["AllowSign", "AllowSignatureVerify"]
+            ),
+            b"s" * 16,
+        )
+
     def test_parse_cookies_reads_dict_headers(self):
         import netflix_drm
 

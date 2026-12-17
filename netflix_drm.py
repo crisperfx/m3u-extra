@@ -1179,21 +1179,30 @@ def _phone_permission_name(value):
 
 
 def _phone_find_key(keys, key_id, permissions):
-    candidates = []
+    needed = {_phone_permission_name(item) for item in permissions}
+    permission_match = None
+    kid_match = None
+    operator_match = None
     for key in keys:
-        kid = getattr(key, "kid", None)
-        kid_hex = str(kid).replace("-", "").lower()
-        if getattr(kid, "bytes", b"") != key_id and kid_hex != key_id.hex():
-            continue
         if getattr(key, "type", "") != "OPERATOR_SESSION":
             continue
-        candidates.append(key)
+        if operator_match is None:
+            operator_match = key
+        kid = getattr(key, "kid", None)
+        kid_hex = str(kid).replace("-", "").lower()
+        matches_kid = getattr(kid, "bytes", b"") == key_id or kid_hex == key_id.hex()
+        if matches_kid and kid_match is None:
+            kid_match = key
         available = {_phone_permission_name(item) for item in getattr(key, "permissions", []) or []}
-        needed = {_phone_permission_name(item) for item in permissions}
-        if needed <= available:
+        if not needed <= available:
+            continue
+        if matches_kid:
             return bytes(getattr(key, "key", b""))
-    if candidates:
-        return bytes(getattr(candidates[0], "key", b""))
+        if permission_match is None:
+            permission_match = key
+    for key in (permission_match, kid_match, operator_match):
+        if key is not None:
+            return bytes(getattr(key, "key", b""))
     return b""
 
 
