@@ -352,8 +352,8 @@
         typeof init.body === "string"
       ) {
         const payload = JSON.parse(init.body);
-        if (payload && !payload.license_auth) {
-          let auth = await latestLicenseAuth();
+        if (payload) {
+          let auth = payload.license_auth || (await latestLicenseAuth());
           const netflixUrl = netflixUrlFromCommand(payload.command);
           if (netflixUrl) {
             const cookie = await netflixCookiePair(netflixUrl);
