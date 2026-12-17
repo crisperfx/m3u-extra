@@ -5130,9 +5130,13 @@ class NetflixResolverTests(unittest.TestCase):
         capture = (root / "library" / "background" / "license-capture.js").read_text(
             encoding="utf-8"
         )
+        auth = (root / "ui" / "license-auth.js").read_text(encoding="utf-8")
         self.assertNotIn('id:"WVP2_NETFLIX_MAIN"', bundle)
         self.assertNotIn('id:"WVP2_NETFLIX_ISOLATED"', bundle)
         self.assertIn("*://*.netflix.com/*playapi*", capture)
+        self.assertIn("chrome.tabs.onUpdated", capture)
+        self.assertIn("wp2NetflixEntry", capture)
+        self.assertIn("isNetflixPageUrl", auth)
 
     def test_detect_title_id_and_pssh_builders(self):
         import netflix_drm

@@ -76,6 +76,27 @@ function isNetflixLicenseUrl(url) {
   }
 }
 
+function isNetflixPageUrl(url) {
+  try {
+    return NETFLIX_HOST_RE.test(new URL(url).hostname);
+  } catch (error) {
+    return false;
+  }
+}
+
+function netflixAuthCookie(cookieText) {
+  const wanted = new Set(["NetflixId", "SecureNetflixId"]);
+  const kept = [];
+  for (const part of String(cookieText || "").split(";")) {
+    const index = part.indexOf("=");
+    if (index <= 0) continue;
+    const name = part.slice(0, index).trim();
+    if (!wanted.has(name)) continue;
+    kept.push(name + "=" + part.slice(index + 1).trim());
+  }
+  return kept.join("; ");
+}
+
 function titleIdFromUrl(url) {
   const text = String(url || "");
   const match =
@@ -273,12 +294,47 @@ function storeLicenseBody(details, text) {
   });
 }
 
+function storeNetflixDisplayEntry(entry, meta, previous) {
+  if (!isNetflixPageUrl(entry.url) && !isNetflixLicenseUrl(entry.url)) return;
+  const headers = {
+    ...((previous && previous.headers) || {}),
+    ...(entry.headers || {})
+  };
+  const cookie = netflixAuthCookie(headers.cookie);
+  if (!cookie) return;
+  const pageUrl =
+    (meta && meta.pageUrl) ||
+    entry.pageUrl ||
+    (previous && previous.pageUrl) ||
+    entry.url;
+  const titleId =
+    (meta && meta.titleId) ||
+    entry.titleId ||
+    (previous && previous.titleId) ||
+    titleIdFromUrl(pageUrl);
+  const title = titleId ? "Netflix " + titleId : "Netflix";
+  chrome.storage.local.set({
+    wp2NetflixEntry: {
+      url: pageUrl,
+      title,
+      meta: { title },
+      headers: { cookie },
+      manifests: [{ url: pageUrl, type: "page" }],
+      keys: [],
+      pssh_data: "",
+      timestamp: Date.now()
+    }
+  });
+}
+
 function storeLicenseAuth(entry, meta) {
   chrome.storage.local.get("wp2LicenseAuth").then((stored) => {
     const map = (stored && stored.wp2LicenseAuth) || {};
     const keys = [];
     if (entry.tabId >= 0) keys.push("tab:" + entry.tabId);
     keys.push("latest");
+    const primary = map[keys[0]] || map.latest;
+    storeNetflixDisplayEntry(entry, meta, primary);
     let changed = false;
     const rank = licenseRank(entry.url);
     for (const key of keys) {
@@ -403,6 +459,40 @@ if (
     { urls: LICENSE_URL_PATTERNS },
     ["requestBody"]
   );
+}
+
+if (
+  typeof chrome !== "undefined" &&
+  chrome.tabs &&
+  chrome.tabs.onUpdated &&
+  chrome.cookies &&
+  chrome.cookies.getAll
+) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!tab || !tab.url || !isNetflixPageUrl(tab.url)) return;
+    if (changeInfo.status !== "complete" && !changeInfo.url) return;
+    chrome.cookies
+      .getAll({ url: tab.url })
+      .then((cookies) => {
+        const cookieText = (cookies || [])
+          .map((cookie) => cookie.name + "=" + cookie.value)
+          .join("; ");
+        const cookie = netflixAuthCookie(cookieText);
+        if (!cookie) return;
+        storeLicenseAuth(
+          {
+            url: tab.url,
+            host: hostOf(tab.url),
+            tabId,
+            method: "GET",
+            headers: { cookie },
+            updatedAt: Date.now()
+          },
+          { pageUrl: tab.url, titleId: titleIdFromUrl(tab.url) }
+        );
+      })
+      .catch(() => {});
+  });
 }
 
 function ttmlLanguage(text) {

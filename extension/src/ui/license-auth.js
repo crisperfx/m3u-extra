@@ -20,15 +20,9 @@
     }
   }
 
-  function isNetflixLicenseUrl(url) {
+  function isNetflixPageUrl(url) {
     try {
-      const parsed = new URL(url);
-      return (
-        NETFLIX_HOST.test(parsed.hostname) &&
-        /msl|playapi|licensedmanifest|pathEvaluator/i.test(
-          parsed.pathname + parsed.search
-        )
-      );
+      return NETFLIX_HOST.test(new URL(url).hostname);
     } catch (error) {
       return false;
     }
@@ -48,7 +42,7 @@
     if (Boolean(headers.authorization) || AUTH_KEYS.some((name) => Boolean(headers[name]))) {
       return true;
     }
-    if (isNetflixLicenseUrl(url)) {
+    if (isNetflixPageUrl(url)) {
       return Boolean(headers.cookie || headers["x-netflix-client-ftl-esn"]);
     }
     if (!isAmazonLicenseUrl(url)) return false;
@@ -233,7 +227,7 @@
       titleId: entry.titleId || "",
       drmSystem: entry.drmSystem || ""
     };
-    if (isNetflixLicenseUrl(entry.url)) {
+    if (isNetflixPageUrl(entry.url)) {
       auth.service = "netflix";
       if (!auth.titleId || !auth.pageUrl) {
         const meta = await pageNetflixMeta();
