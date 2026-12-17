@@ -192,13 +192,44 @@
     return null;
   }
 
-  async function activeNetflixAuth() {
-    if (
-      !(window.chrome && chrome.tabs && chrome.tabs.query) ||
-      !(chrome.cookies && chrome.cookies.getAll)
-    ) {
-      return null;
+  async function netflixCookiePair(url) {
+    if (!(chrome.cookies && chrome.cookies.getAll) || !isNetflixPageUrl(url)) {
+      return "";
     }
+    let cookies;
+    try {
+      cookies = await chrome.cookies.getAll({ url });
+    } catch (error) {
+      return "";
+    }
+    const wanted = new Set(["NetflixId", "SecureNetflixId"]);
+    const found = new Map(
+      (cookies || [])
+        .filter((item) => wanted.has(item.name))
+        .map((item) => [item.name, item.value])
+    );
+    if (!found.get("NetflixId") || !found.get("SecureNetflixId")) {
+      try {
+        const all = await chrome.cookies.getAll({});
+        for (const item of all || []) {
+          if (!wanted.has(item.name)) continue;
+          if (!/(^|\.)netflix\.com$/i.test(String(item.domain || ""))) continue;
+          found.set(item.name, item.value);
+        }
+      } catch (error) {
+      }
+    }
+    if (!found.get("NetflixId") || !found.get("SecureNetflixId")) return "";
+    return (
+      "NetflixId=" +
+      found.get("NetflixId") +
+      "; SecureNetflixId=" +
+      found.get("SecureNetflixId")
+    );
+  }
+
+  async function activeNetflixAuth() {
+    if (!(window.chrome && chrome.tabs && chrome.tabs.query)) return null;
     let tab;
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -207,24 +238,8 @@
       return null;
     }
     if (!tab || !tab.url || !isNetflixPageUrl(tab.url)) return null;
-    let cookies;
-    try {
-      cookies = await chrome.cookies.getAll({ url: tab.url });
-    } catch (error) {
-      return null;
-    }
-    const wanted = new Set(["NetflixId", "SecureNetflixId"]);
-    const found = new Map(
-      (cookies || [])
-        .filter((item) => wanted.has(item.name))
-        .map((item) => [item.name, item.value])
-    );
-    if (!found.get("NetflixId") || !found.get("SecureNetflixId")) return null;
-    const cookie =
-      "NetflixId=" +
-      found.get("NetflixId") +
-      "; SecureNetflixId=" +
-      found.get("SecureNetflixId");
+    const cookie = await netflixCookiePair(tab.url);
+    if (!cookie) return null;
     return {
       url: tab.url,
       headers: { cookie },
@@ -250,7 +265,24 @@
     const tabId = await activeTabId();
     let entry = tabId !== null ? map["tab:" + tabId] : null;
     if (!entry) entry = map.latest;
-    if (!entry || !entry.headers || !hasAuth(entry.headers, entry.url)) return null;
+    if (!entry) return null;
+    const cookieUrl = entry.url || entry.pageUrl || "";
+    if (isNetflixPageUrl(cookieUrl) || isNetflixPageUrl(entry.pageUrl)) {
+      const currentCookie = String((entry.headers && entry.headers.cookie) || "");
+      const complete =
+        /(?:^|;\s*)NetflixId=/.test(currentCookie) &&
+        /(?:^|;\s*)SecureNetflixId=/.test(currentCookie);
+      if (!complete) {
+        const cookie = await netflixCookiePair(cookieUrl || entry.pageUrl);
+        if (cookie) {
+          entry = {
+            ...entry,
+            headers: { ...(entry.headers || {}), cookie }
+          };
+        }
+      }
+    }
+    if (!entry.headers || !hasAuth(entry.headers, entry.url)) return null;
     let bodyEntry = null;
     try {
       const bodyStored = await chrome.storage.local.get("wp2LicenseBody");
