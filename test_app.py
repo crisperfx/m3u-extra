@@ -5201,6 +5201,19 @@ class NetflixResolverTests(unittest.TestCase):
         )
         self.assertEqual(found, b"k" * 16)
 
+    def test_select_esn_prefers_captured_header(self):
+        import netflix_drm
+
+        with mock.patch.dict(os.environ, {"NETFLIX_ESN": ""}):
+            self.assertEqual(
+                netflix_drm._select_esn(
+                    "widevine",
+                    {},
+                    {"x-netflix-client-ftl-esn": "NFCDIE-03-CAPTURED"},
+                ),
+                "NFCDIE-03-CAPTURED",
+            )
+
     def test_merge_cookie_text_preserves_extra_cookies(self):
         self.assertEqual(
             app_module._merge_cookie_text(

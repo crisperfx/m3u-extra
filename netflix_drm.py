@@ -248,10 +248,14 @@ def _select_drm(device_path, config):
     return "widevine"
 
 
-def _select_esn(drm, config):
+def _select_esn(drm, config, headers=None):
     env = (os.environ.get("NETFLIX_ESN") or "").strip()
     if env:
         return env
+    for name in ("x-netflix-client-ftl-esn", "x-netflix.esn"):
+        value = _pick_header(headers, name)
+        if isinstance(value, str) and value.strip().startswith("NF"):
+            return value.strip()
     if drm == "playready":
         esn = _deep_get(config, "PlayReady_Windows_CDM", "edge", "esn") or config.get("esn")
     else:
@@ -1578,8 +1582,9 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
             )
         except Exception as exc:
             raise RuntimeError(f"Netflix phone MSL failed: {str(exc)}")
-    esn = _select_esn(drm, config)
-    session = _build_session(cookies, getattr(license_auth, "headers", None) or {})
+    auth_headers = _get_auth_value(license_auth, "headers") or {}
+    esn = _select_esn(drm, config, auth_headers)
+    session = _build_session(cookies, auth_headers)
     endpoint = _deep_get(config, "endpoints", "manifest", default=DEFAULTS["endpoints"]["manifest"])
     try:
         client = _handshake(session, endpoint, esn)
