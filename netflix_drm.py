@@ -1563,17 +1563,18 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
                     cdm.close(session_id)
                 except Exception:
                     pass
-        except Exception:
-            failures.append("License request failed")
+        except Exception as exc:
+            failures.append(str(exc) or exc.__class__.__name__)
             continue
         matched = _match_keys(track["kid"], keys)
-        if not track.get("kid"):
-            matched = []
+        if not matched:
             for item in keys or []:
                 kid = str(item.get("kid", "")).replace("-", "").lower()
                 key = str(item.get("key", "")).replace("-", "").lower()
                 if re.fullmatch(r"[0-9a-fA-F]{32}", kid) and re.fullmatch(r"[0-9a-fA-F]{32}", key):
                     matched.append({"kid": uuid.UUID(hex=kid).hex, "key": key})
+        if not matched:
+            failures.append(f"no key for kid={track.get('kid') or '-'}")
         for item in matched:
             pair = (item["kid"], item["key"])
             if pair in seen:
@@ -1581,7 +1582,8 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
             seen.add(pair)
             resolved.append(item)
     if not resolved:
-        raise RuntimeError("No Netflix phone keys were resolved")
+        detail = "; ".join(failures[-6:])
+        raise RuntimeError("No Netflix phone keys were resolved" + (f": {detail}" if detail else ""))
     ordered = sorted(
         tracks,
         key=lambda t: (int(t.get("resH") or 0), int(t.get("resW") or 0), int(t.get("bitrate") or 0)),
