@@ -1024,6 +1024,14 @@ def _parse_playready_keys(cdm, session_id, license_bytes):
 
 
 def _find_license_blob(value):
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("{") or text.startswith("["):
+            try:
+                return _find_license_blob(json.loads(text))
+            except Exception:
+                return None
+        return None
     if isinstance(value, dict):
         for key in ("licenseResponseBase64", "licenseResponse", "license"):
             item = value.get(key)
@@ -1659,6 +1667,10 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None, se
         except Exception as exc:
             failures.append(str(exc) or exc.__class__.__name__)
             continue
+        if not keys:
+            kind = type(license_data).__name__
+            size = len(license_data) if hasattr(license_data, "__len__") else "-"
+            failures.append(f"empty license for kid={track.get('kid') or '-'} ({kind} {size})")
         matched = _match_keys(track["kid"], keys)
         if not matched:
             for item in keys or []:
@@ -1666,7 +1678,7 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None, se
                 key = str(item.get("key", "")).replace("-", "").lower()
                 if re.fullmatch(r"[0-9a-fA-F]{32}", kid) and re.fullmatch(r"[0-9a-fA-F]{32}", key):
                     matched.append({"kid": uuid.UUID(hex=kid).hex, "key": key})
-        if not matched:
+        if not matched and keys:
             failures.append(f"no key for kid={track.get('kid') or '-'}")
         for item in matched:
             pair = (item["kid"], item["key"])

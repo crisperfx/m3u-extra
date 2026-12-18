@@ -5222,6 +5222,8 @@ class NetflixResolverTests(unittest.TestCase):
 
         payload = {"result": [{"nested": {"licenseResponseBase64": "a2V5"}}]}
         self.assertEqual(netflix_drm._decode_license_response(payload), b"key")
+        nested = {"result": ['{"licenseResponseBase64":"a2V5"}']}
+        self.assertEqual(netflix_drm._decode_license_response(nested), b"key")
 
     def test_phone_find_key_falls_back_to_matching_kid(self):
         import netflix_drm
