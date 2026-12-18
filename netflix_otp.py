@@ -586,6 +586,10 @@ class NetflixOTPLogin:
         logger.info("Go to: %s", code_info["activation_url"])
         logger.info("Enter code: %s", code_info["code_display"])
         logger.info("=" * 60)
+        print(
+            f"[Netflix OTP] Go to: {code_info['activation_url']} | Enter code: {code_info['code_display']}",
+            flush=True,
+        )
         logger.info("Polling for activation every 5 seconds")
 
         created_at = time.time()
@@ -621,6 +625,10 @@ class NetflixOTPLogin:
                 logger.info("Go to: %s", updated.get("activation_url") or code_info["activation_url"])
                 logger.info("Enter code: %s", updated.get("code_display") or updated_code)
                 logger.info("=" * 60)
+                print(
+                    f"[Netflix OTP] Go to: {updated.get('activation_url') or code_info['activation_url']} | Enter code: {updated.get('code_display') or updated_code}",
+                    flush=True,
+                )
 
         if not continue_action:
             raise RuntimeError("Netflix OTP activation code expired")
