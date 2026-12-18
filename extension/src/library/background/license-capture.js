@@ -356,13 +356,16 @@ function storeNetflixDisplayEntry(entry, meta, previous) {
     (previous && previous.titleId) ||
     titleIdFromUrl(pageUrl);
   const title = titleId ? "Netflix " + titleId : "Netflix";
+  const manifestHeaders = { cookie };
+  const esn = headers["x-netflix-client-ftl-esn"] || headers["x-netflix.esn"];
+  if (esn) manifestHeaders["x-netflix-client-ftl-esn"] = esn;
   chrome.storage.local.set({
     wp2NetflixEntry: {
       url: pageUrl,
       title,
       meta: { title },
-      headers: { cookie },
-      manifests: [{ url: pageUrl, type: "page", headers: { cookie } }],
+      headers: manifestHeaders,
+      manifests: [{ url: pageUrl, type: "page", headers: manifestHeaders }],
       keys: [],
       pssh_data: "",
       timestamp: Date.now()
@@ -443,6 +446,76 @@ function storeLicenseAuth(entry, meta) {
   });
 }
 
+function readNetflixEsnInPage() {
+  const pattern = /NF(?:CDIE-\d{2}|CDCH-\d{2}|ANDROID\d+-[A-Z0-9-]+)-[A-Z0-9-]{10,}/;
+  const seen = new Set();
+  let found = "";
+  const scan = (value, depth) => {
+    if (found || value == null || depth > 6) return;
+    if (typeof value === "string") {
+      const match = value.match(pattern);
+      if (match) found = match[0];
+      return;
+    }
+    if (typeof value !== "object") return;
+    if (seen.has(value) || seen.size > 4000) return;
+    seen.add(value);
+    let keys = [];
+    try {
+      keys = Object.keys(value).slice(0, 200);
+    } catch (error) {
+      return;
+    }
+    for (const key of keys) {
+      try {
+        scan(value[key], depth + 1);
+      } catch (error) {
+      }
+      if (found) return;
+    }
+  };
+  try {
+    scan(window.netflix, 0);
+  } catch (error) {
+  }
+  for (const storageName of ["localStorage", "sessionStorage"]) {
+    try {
+      const storage = window[storageName];
+      for (let index = 0; index < storage.length && !found; index += 1) {
+        scan(storage.getItem(storage.key(index)), 0);
+      }
+    } catch (error) {
+    }
+  }
+  return found;
+}
+
+function captureNetflixEsn(tabId, tabUrl, cookie) {
+  if (!cookie || !(chrome.scripting && chrome.scripting.executeScript)) return;
+  chrome.scripting
+    .executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: readNetflixEsnInPage
+    })
+    .then((results) => {
+      const esn = results && results[0] && results[0].result;
+      if (!esn) return;
+      storeLicenseAuth(
+        {
+          url: tabUrl,
+          host: hostOf(tabUrl),
+          tabId,
+          method: "GET",
+          headers: { cookie, "x-netflix-client-ftl-esn": esn },
+          updatedAt: Date.now()
+        },
+        { pageUrl: tabUrl, titleId: titleIdFromUrl(tabUrl) }
+      );
+    })
+    .catch(() => {});
+}
+
 if (
   typeof chrome !== "undefined" &&
   chrome.tabs &&
@@ -467,6 +540,7 @@ if (
           },
           { pageUrl: tab.url, titleId: titleIdFromUrl(tab.url) }
         );
+        captureNetflixEsn(tabId, tab.url, cookie);
       })
       .catch(() => {});
   });
