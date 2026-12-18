@@ -5188,6 +5188,15 @@ class NetflixResolverTests(unittest.TestCase):
         suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
         self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
 
+    def test_license_error_extracts_display_and_code(self):
+        import netflix_drm
+
+        payload = [{
+            "error": {"display": "Nope", "detail": "Bad (E3-123)", "code": "E3"},
+            "errorParams": {"code": "X"},
+        }]
+        self.assertEqual(netflix_drm._license_error(payload), "Nope [E3]")
+
     def test_service_certificate_prefers_netflix_value(self):
         import netflix_drm
 

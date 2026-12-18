@@ -1550,6 +1550,33 @@ def _phone_manifest(client, title_id, esn, config):
     return _phone_normalize_manifest(result)
 
 
+def _license_error(payload):
+    items = payload if isinstance(payload, list) else [payload]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        error = item.get("error")
+        if not error:
+            continue
+        code = ""
+        if isinstance(error, dict):
+            message = (
+                error.get("display")
+                or error.get("detail")
+                or error.get("message")
+                or error.get("code")
+            )
+            code = str(error.get("code") or "")
+        else:
+            message = str(error)
+        params = item.get("errorParams")
+        if not code and isinstance(params, dict):
+            code = str(params.get("code") or params.get("errorCode") or "")
+        text = re.sub(r" \(E3-[^)]+\)", "", str(message or ""))
+        return text + (f" [{code}]" if code else "")
+    return ""
+
+
 def _phone_request_license(client, config, track, challenge_bytes, title_id, esn):
     endpoint = _deep_get(
         config,
@@ -1571,6 +1598,9 @@ def _phone_request_license(client, config, track, challenge_bytes, title_id, esn
         headers=headers,
         compress=False,
     )
+    error = _license_error(result)
+    if error:
+        raise RuntimeError(error)
     if isinstance(result, dict) and result.get("errormsg"):
         raise RuntimeError(str(result["errormsg"]))
     if isinstance(result, list) and result:
