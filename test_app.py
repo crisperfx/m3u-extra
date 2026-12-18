@@ -5215,7 +5215,9 @@ class NetflixResolverTests(unittest.TestCase):
                     "SecureNetflixId": f"v%3D3%26dt%3D{expired}",
                 },
             )
-            self.assertEqual(netflix_drm._otp_cache_load(path, "esn-1"), {})
+            self.assertEqual(
+                netflix_drm._otp_cache_load(path, "esn-1").get("NetflixId"), "a"
+            )
 
     def test_decode_license_response_finds_nested_blob(self):
         import netflix_drm

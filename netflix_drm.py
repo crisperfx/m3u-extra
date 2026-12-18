@@ -455,6 +455,8 @@ class MSLClient:
             except Exception:
                 continue
         if not raw:
+            if chunks:
+                raise RuntimeError("Netflix MSL payload decryption failed")
             return {}
         try:
             decoded = json.loads(raw)
@@ -1317,16 +1319,6 @@ def _netflix_cookie_pair(cookies):
     return bool(cookies.get("NetflixId")) and bool(cookies.get("SecureNetflixId"))
 
 
-def _netflix_cookie_expired(cookies):
-    value = str((cookies or {}).get("SecureNetflixId") or "")
-    match = re.search(r"(?:%26|&)dt(?:%3D|=)(\d{10,})", value)
-    if not match:
-        return False
-    stamp = int(match.group(1))
-    expires = stamp / 1000 if stamp > 10**12 else stamp
-    return expires <= time.time() + 60
-
-
 def _otp_cache_load(path, esn):
     if not path or not Path(path).exists():
         return {}
@@ -1337,7 +1329,7 @@ def _otp_cache_load(path, esn):
     if not isinstance(data, dict) or str(data.get("esn") or "") != str(esn):
         return {}
     cookies = data.get("cookies")
-    if not _netflix_cookie_pair(cookies) or _netflix_cookie_expired(cookies):
+    if not _netflix_cookie_pair(cookies):
         return {}
     return cookies
 
@@ -1583,7 +1575,10 @@ def _phone_request_license(client, config, track, challenge_bytes, title_id, esn
         first = result[0]
         if isinstance(first, dict) and first.get("errormsg"):
             raise RuntimeError(str(first["errormsg"]))
-    return _decode_license_response(result)
+    decoded = _decode_license_response(result)
+    if not decoded:
+        raise RuntimeError("Netflix license response was empty")
+    return decoded
 
 
 def _build_phone_session(cookies, headers):
