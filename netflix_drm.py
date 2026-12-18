@@ -855,7 +855,16 @@ def _extract_tracks(manifest, drm, require_kid=True):
             except Exception:
                 kid = ""
                 pssh = ""
-        elif raw_drm:
+        if raw_drm and drm == "widevine":
+            pssh = raw_drm
+            try:
+                from pywidevine.pssh import PSSH
+                key_ids = PSSH(raw_drm).key_ids
+                if key_ids:
+                    kid = key_ids[0].hex
+            except Exception:
+                pass
+        elif raw_drm and not pssh:
             try:
                 _safe_b64decode(raw_drm)
                 pssh = raw_drm

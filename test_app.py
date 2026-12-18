@@ -5439,11 +5439,26 @@ class NetflixResolverTests(unittest.TestCase):
         self.assertIn("hevc-main10-L30-dash-cenc", payload["params"]["profiles"])
         self.assertIn("playready-h264bpl30-dash", payload["params"]["profiles"])
 
+    def test_phone_track_kid_comes_from_widevine_pssh(self):
+        import netflix_drm
+
+        manifest = {
+            "videoTracks": [{
+                "streams": [{
+                    "urls": [{"url": "https://cdn.example.com/video.mpd"}],
+                    "drmHeaderId": "00000000000000000000000000000000",
+                    "drmHeader": {"bytes": netflix_drm._make_wv_pssh(self.KID)},
+                }],
+            }],
+        }
+        tracks = netflix_drm._extract_tracks(manifest, "widevine", require_kid=False)
+        self.assertEqual(tracks[0]["kid"], self.KID)
+
     def test_phone_tracks_allow_missing_drm_header_id(self):
         import base64
         import netflix_drm
 
-        pssh = base64.b64encode(b"\x08\x01\x12\x02ab").decode()
+        pssh = base64.b64encode(b"\x08\x01").decode()
         manifest = {
             "videoTracks": [{
                 "streams": [{
