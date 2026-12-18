@@ -1562,7 +1562,7 @@ def _phone_request_license(client, config, track, challenge_bytes, title_id, esn
         "x-netflix.context.android.installer-source": "com.android.vending",
         "x-netflix.request.client.timezoneid": "America/New_York",
     })
-    _, result = client.send(
+    header, result = client.send(
         endpoint,
         _phone_manifest_query(),
         payload,
@@ -1577,7 +1577,12 @@ def _phone_request_license(client, config, track, challenge_bytes, title_id, esn
             raise RuntimeError(str(first["errormsg"]))
     decoded = _decode_license_response(result)
     if not decoded:
-        raise RuntimeError("Netflix license response was empty")
+        header_keys = ",".join(sorted(header)) if isinstance(header, dict) else type(header).__name__
+        result_kind = type(result).__name__
+        result_keys = ",".join(sorted(result)) if isinstance(result, dict) else ""
+        raise RuntimeError(
+            f"Netflix license response was empty (header: {header_keys or '-'}; result: {result_kind}{':' + result_keys if result_keys else ''})"
+        )
     return decoded
 
 
