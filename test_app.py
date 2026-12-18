@@ -5188,6 +5188,18 @@ class NetflixResolverTests(unittest.TestCase):
         suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
         self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
 
+    def test_service_certificate_prefers_netflix_value(self):
+        import netflix_drm
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "NETFLIX_SERVICE_CERTIFICATE": "a2V5",
+                "WIDEVINE_SERVICE_CERTIFICATE": "b3RoZXI=",
+            },
+        ):
+            self.assertEqual(netflix_drm._service_cert(), b"key")
+
     def test_otp_cache_roundtrip_and_expiry(self):
         import pathlib
         import time

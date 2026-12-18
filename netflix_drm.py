@@ -933,7 +933,7 @@ def _load_cdm(device_path, drm):
 
 
 def _service_cert():
-    cert = os.environ.get("WIDEVINE_SERVICE_CERTIFICATE") or os.environ.get("NETFLIX_SERVICE_CERTIFICATE")
+    cert = os.environ.get("NETFLIX_SERVICE_CERTIFICATE") or os.environ.get("WIDEVINE_SERVICE_CERTIFICATE")
     if not cert:
         return None
     cert = cert.strip()
