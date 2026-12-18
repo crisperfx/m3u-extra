@@ -1297,6 +1297,77 @@ def _otp_enabled():
     return (os.environ.get("NETFLIX_OTP") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _otp_cache_path(settings_dir):
+    if not settings_dir:
+        return None
+    return Path(settings_dir) / "netflix_otp_cache.json"
+
+
+def _netflix_cookie_pair(cookies):
+    if not isinstance(cookies, dict):
+        return False
+    return bool(cookies.get("NetflixId")) and bool(cookies.get("SecureNetflixId"))
+
+
+def _netflix_cookie_expired(cookies):
+    value = str((cookies or {}).get("SecureNetflixId") or "")
+    match = re.search(r"(?:%26|&)dt(?:%3D|=)(\d{10,})", value)
+    if not match:
+        return False
+    stamp = int(match.group(1))
+    expires = stamp / 1000 if stamp > 10**12 else stamp
+    return expires <= time.time() + 60
+
+
+def _otp_cache_load(path, esn):
+    if not path or not Path(path).exists():
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict) or str(data.get("esn") or "") != str(esn):
+        return {}
+    cookies = data.get("cookies")
+    if not _netflix_cookie_pair(cookies) or _netflix_cookie_expired(cookies):
+        return {}
+    return cookies
+
+
+def _otp_cache_save(path, esn, cookies):
+    if not path or not _netflix_cookie_pair(cookies):
+        return
+    names = (
+        "NetflixId",
+        "SecureNetflixId",
+        "nfvdid",
+        "gsid",
+        "profilesNewSession",
+        "flwssn",
+    )
+    payload = {
+        "esn": str(esn),
+        "savedAt": int(time.time()),
+        "cookies": {name: cookies[name] for name in names if cookies.get(name)},
+    }
+    target = Path(path)
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        try:
+            os.chmod(temporary, 0o600)
+        except Exception:
+            pass
+        os.replace(temporary, target)
+    except Exception:
+        try:
+            if temporary.exists():
+                temporary.unlink()
+        except Exception:
+            pass
+
+
 def _phone_user_auth(cookies, config):
     email = (os.environ.get("NETFLIX_EMAIL") or "").strip() or str(
         _deep_get(config, "credentials", "email", default=config.get("email") if isinstance(config, dict) else "") or ""
@@ -1518,11 +1589,13 @@ def _build_phone_session(cookies, headers):
     return session
 
 
-def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
+def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None, settings_dir=None):
     device = _phone_device(device_path)
     otp_enabled = _otp_enabled()
+    cache_path = _otp_cache_path(settings_dir) if otp_enabled else None
     user_auth = None if otp_enabled else _phone_user_auth(cookies, config)
     esn = _phone_esn(device, None if otp_enabled or user_auth.get("password") else headers)
+    cached_cookies = _otp_cache_load(cache_path, esn) if otp_enabled else {}
     session_cookies = dict(cookies)
     if otp_enabled:
         session_cookies.pop("NetflixId", None)
@@ -1536,15 +1609,20 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None):
     )
     client = _phone_handshake(session, endpoint, esn, device, user_auth, config)
     if otp_enabled:
-        from netflix_otp import NetflixOTPLogin
-        previous_verify = session.verify
-        session.verify = False
-        try:
-            otp_cookies = NetflixOTPLogin(session=session, msl=client).login()
-        finally:
-            session.verify = previous_verify
-        session.cookies.update(otp_cookies)
-        client.user_auth = otp_cookies
+        if cached_cookies:
+            session.cookies.update(cached_cookies)
+            client.user_auth = cached_cookies
+        else:
+            from netflix_otp import NetflixOTPLogin
+            previous_verify = session.verify
+            session.verify = False
+            try:
+                otp_cookies = NetflixOTPLogin(session=session, msl=client).login()
+            finally:
+                session.verify = previous_verify
+            session.cookies.update(otp_cookies)
+            client.user_auth = otp_cookies
+            _otp_cache_save(cache_path, esn, otp_cookies)
     manifest = _phone_manifest(client, title_id, esn, config)
     tracks = _extract_tracks(manifest, "widevine", require_kid=False)
     if not tracks:
@@ -1687,6 +1765,7 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
                 cookies,
                 config,
                 _get_auth_value(license_auth, "headers") or {},
+                settings_dir=settings_dir,
             )
         except Exception as exc:
             raise RuntimeError(f"Netflix phone MSL failed: {str(exc)}")

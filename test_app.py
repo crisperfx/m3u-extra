@@ -5188,6 +5188,35 @@ class NetflixResolverTests(unittest.TestCase):
         suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
         self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
 
+    def test_otp_cache_roundtrip_and_expiry(self):
+        import pathlib
+        import time
+        import netflix_drm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "netflix_otp_cache.json"
+            future = int((time.time() + 3600) * 1000)
+            cookies = {
+                "NetflixId": "a",
+                "SecureNetflixId": f"v%3D3%26dt%3D{future}",
+                "nfvdid": "device",
+            }
+            netflix_drm._otp_cache_save(path, "esn-1", cookies)
+            loaded = netflix_drm._otp_cache_load(path, "esn-1")
+            self.assertEqual(loaded.get("NetflixId"), "a")
+            self.assertEqual(loaded.get("nfvdid"), "device")
+            self.assertEqual(netflix_drm._otp_cache_load(path, "esn-2"), {})
+            expired = int((time.time() - 3600) * 1000)
+            netflix_drm._otp_cache_save(
+                path,
+                "esn-1",
+                {
+                    "NetflixId": "a",
+                    "SecureNetflixId": f"v%3D3%26dt%3D{expired}",
+                },
+            )
+            self.assertEqual(netflix_drm._otp_cache_load(path, "esn-1"), {})
+
     def test_decode_license_response_finds_nested_blob(self):
         import netflix_drm
 
