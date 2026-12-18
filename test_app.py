@@ -5149,6 +5149,12 @@ class NetflixResolverTests(unittest.TestCase):
             netflix_drm.detect_title_id("https://www.netflix.com/watch/81234567?jbv=81234567"),
             self.TITLE,
         )
+        self.assertEqual(
+            netflix_drm.detect_title_id(
+                "https://www.netflix.com/watch/81989718?trackId=1&tctx=Video%3A81983578%2C"
+            ),
+            "81983578",
+        )
         self.assertTrue(
             netflix_drm.is_netflix_license_url(
                 "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1"

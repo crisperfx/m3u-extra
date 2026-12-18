@@ -150,6 +150,7 @@ def _extract_id(value):
         return n if len(n) >= 6 else ""
     text = str(value)
     patterns = [
+        r"(?:^|[^0-9a-zA-Z])Video(?:%3A|:)(\d{6,})",
         r"(?:title|watch|viewable)(?:/|%2F|id=)(\d{6,})",
         r"[?&](?:movieid|titleId|title_id|v)=([0-9]{6,})",
         r"(?:^|[^0-9])([0-9]{8,})(?:[^0-9]|$)",
