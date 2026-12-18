@@ -1023,19 +1023,34 @@ def _parse_playready_keys(cdm, session_id, license_bytes):
     return keys
 
 
-def _decode_license_response(payload_data):
-    if isinstance(payload_data, list) and payload_data:
-        payload_data = payload_data[0]
-    if isinstance(payload_data, dict):
+def _find_license_blob(value):
+    if isinstance(value, dict):
         for key in ("licenseResponseBase64", "licenseResponse", "license"):
-            value = payload_data.get(key)
-            if isinstance(value, str) and value:
-                try:
-                    return _safe_b64decode(value)
-                except Exception:
-                    return value.encode("utf-8")
-        keys = _extract_keys_from_license_payload(payload_data)
-        return keys
+            item = value.get(key)
+            if not isinstance(item, str) or not item:
+                continue
+            if key == "license" and len(item) < 100:
+                continue
+            try:
+                return _safe_b64decode(item)
+            except Exception:
+                return item.encode("utf-8")
+        for item in value.values():
+            found = _find_license_blob(item)
+            if found is not None:
+                return found
+    elif isinstance(value, list):
+        for item in value:
+            found = _find_license_blob(item)
+            if found is not None:
+                return found
+    return None
+
+
+def _decode_license_response(payload_data):
+    blob = _find_license_blob(payload_data)
+    if blob is not None:
+        return blob
     if isinstance(payload_data, str):
         try:
             return _safe_b64decode(payload_data)
@@ -1043,7 +1058,7 @@ def _decode_license_response(payload_data):
             return payload_data.encode("utf-8")
     if isinstance(payload_data, bytes):
         return payload_data
-    return payload_data
+    return _extract_keys_from_license_payload(payload_data)
 
 
 def _fetch_manifest(client, title_id, esn, drm, config, challenge):

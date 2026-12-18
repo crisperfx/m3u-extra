@@ -5188,6 +5188,12 @@ class NetflixResolverTests(unittest.TestCase):
         suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
         self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
 
+    def test_decode_license_response_finds_nested_blob(self):
+        import netflix_drm
+
+        payload = {"result": [{"nested": {"licenseResponseBase64": "a2V5"}}]}
+        self.assertEqual(netflix_drm._decode_license_response(payload), b"key")
+
     def test_phone_find_key_falls_back_to_matching_kid(self):
         import netflix_drm
 
