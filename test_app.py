@@ -5199,6 +5199,16 @@ class NetflixResolverTests(unittest.TestCase):
             },
         ):
             self.assertEqual(netflix_drm._service_cert(), b"key")
+        with mock.patch.dict(
+            os.environ,
+            {
+                "NETFLIX_SERVICE_CERTIFICATE": "",
+                "WIDEVINE_SERVICE_CERTIFICATE": "",
+            },
+        ):
+            self.assertEqual(
+                netflix_drm._service_cert({"certificate": "a2V5"}), b"key"
+            )
 
     def test_otp_cache_roundtrip_and_expiry(self):
         import pathlib

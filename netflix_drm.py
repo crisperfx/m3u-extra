@@ -932,8 +932,10 @@ def _load_cdm(device_path, drm):
     return PlayReadyCdm.from_device(device)
 
 
-def _service_cert():
+def _service_cert(config=None):
     cert = os.environ.get("NETFLIX_SERVICE_CERTIFICATE") or os.environ.get("WIDEVINE_SERVICE_CERTIFICATE")
+    if not cert and isinstance(config, dict):
+        cert = _deep_get(config, "certificate") or _deep_get(config, "widevine", "certificate")
     if not cert:
         return None
     cert = cert.strip()
@@ -1580,6 +1582,14 @@ def _phone_request_license(client, config, track, challenge_bytes, title_id, esn
         header_keys = ",".join(sorted(header)) if isinstance(header, dict) else type(header).__name__
         result_kind = type(result).__name__
         result_keys = ",".join(sorted(result)) if isinstance(result, dict) else ""
+        if isinstance(result, list):
+            first_keys = (
+                ",".join(sorted(result[0]))
+                if result and isinstance(result[0], dict)
+                else ""
+            )
+            result_kind = f"list[{len(result)}]"
+            result_keys = first_keys
         raise RuntimeError(
             f"Netflix license response was empty (header: {header_keys or '-'}; result: {result_kind}{':' + result_keys if result_keys else ''})"
         )
@@ -1644,7 +1654,7 @@ def _resolve_phone_keys(title_id, device_path, cookies, config, headers=None, se
         try:
             session_id = cdm.open()
             try:
-                cert = _service_cert()
+                cert = _service_cert(config)
                 challenge_bytes = _widevine_challenge(cdm, session_id, track["pssh"], cert)
                 license_data = _phone_request_license(
                     client,
@@ -1815,7 +1825,7 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
             session_id = cdm.open()
             try:
                 if drm == "widevine":
-                    cert = _service_cert()
+                    cert = _service_cert(config)
                     challenge_bytes = _widevine_challenge(cdm, session_id, track["pssh"], cert)
                     license_data = _request_license(client, config, track, drm, challenge_bytes)
                     keys = _parse_widevine_keys(cdm, session_id, license_data) if isinstance(license_data, (bytes, bytearray)) else _extract_keys_from_license_payload(license_data)
