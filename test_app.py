@@ -4429,6 +4429,7 @@ class StaticAssetTests(unittest.TestCase):
         compose = root.joinpath("docker-compose.yml").read_text(encoding="utf-8")
         script = root.joinpath("start-app.sh").read_text(encoding="utf-8")
         self.assertIn("ARG TTYD_VERSION=1.7.7", dockerfile)
+        self.assertIn("ca-certificates curl git unzip xz-utils", dockerfile)
         self.assertIn("ttyd.${ttydarch}", dockerfile)
         self.assertIn("/opt/unshackle", dockerfile)
         self.assertIn("unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz", dockerfile)

@@ -75,7 +75,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 RUN case "${TARGETARCH:-amd64}" in amd64) ffarch=linux64 ;; arm64) ffarch=linuxarm64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac \
   && apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils mkvtoolnix libstdc++6 \
+  && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils mkvtoolnix libstdc++6 \
   && curl -fsSL "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/${FFMPEG_RELEASE}/${FFMPEG_BUILD}-${ffarch}-${FFMPEG_VARIANT}.tar.xz" -o /tmp/ffmpeg.tar.xz \
   && mkdir -p /tmp/ffmpeg \
   && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=2 \
