@@ -4382,6 +4382,63 @@ class StaticAssetTests(unittest.TestCase):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         self.assertIn(f">{app_module.APP_DISPLAY_VERSION}<", html)
 
+    def test_index_has_terminal_tab(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn('data-tab="terminal"', html)
+        self.assertIn('id="panel-terminal"', html)
+        self.assertIn('id="terminal-frame"', html)
+        self.assertIn("terminal: document.getElementById('panel-terminal')", js)
+        self.assertIn("name === 'youtube' || name === 'terminal'", js)
+        self.assertIn("'tab.terminal'", i18n)
+        self.assertIn("'terminal.disabled'", i18n)
+
+    def test_terminal_config_requires_web_credentials(self):
+        with mock.patch.multiple(
+            app_module,
+            WEB_USER="",
+            WEB_PASSWORD="",
+            TERMINAL_PORT="7681",
+            TERMINAL_PUBLIC_URL="",
+        ):
+            response = app_module.app.test_client().get("/api/terminal/config")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()["enabled"])
+
+        token = base64.b64encode(b"debug:secret").decode("ascii")
+        with mock.patch.multiple(
+            app_module,
+            WEB_USER="debug",
+            WEB_PASSWORD="secret",
+            TERMINAL_PORT="7681",
+            TERMINAL_PUBLIC_URL="",
+        ):
+            response = app_module.app.test_client().get(
+                "/api/terminal/config",
+                headers={"Authorization": f"Basic {token}"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(), {"enabled": True, "port": "7681", "url": ""}
+        )
+
+    def test_docker_has_unshackle_terminal_stack(self):
+        root = Path(app_module.__file__).resolve().parent
+        dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
+        compose = root.joinpath("docker-compose.yml").read_text(encoding="utf-8")
+        script = root.joinpath("start-app.sh").read_text(encoding="utf-8")
+        self.assertIn("ARG TTYD_VERSION=1.7.7", dockerfile)
+        self.assertIn("ttyd.${ttydarch}", dockerfile)
+        self.assertIn("/opt/unshackle", dockerfile)
+        self.assertIn("unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz", dockerfile)
+        self.assertIn("EXPOSE 8000 7681", dockerfile)
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/start-app.sh"]', dockerfile)
+        self.assertIn('"${TERMINAL_PORT:-7681}:${TERMINAL_PORT:-7681}"', compose)
+        self.assertIn('"${UNSHACKLE_DIR:-./unshackle}:/unshackle"', compose)
+        self.assertIn("WEB_USER}:${WEB_PASSWORD}", script)
+        self.assertIn("cd /unshackle", script)
+
     def test_mobile_bottom_nav_css_present(self):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         self.assertIn("position: fixed", css)

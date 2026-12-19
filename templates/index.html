@@ -31,6 +31,7 @@
     <div class="tabs" role="tablist" aria-label="Download engine">
       <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">Streamhub</button>
       <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">VideoHub</button>
+      <button type="button" class="tab" id="tab-terminal" data-tab="terminal" role="tab" aria-selected="false" data-i18n="tab.terminal">Terminal</button>
     </div>
 
     <section class="panel command-panel tab-panel" id="panel-ndl" role="tabpanel" aria-labelledby="tab-ndl">
@@ -118,6 +119,21 @@
       <details class="hint">
         <summary data-i18n="youtube.hintTitle">Hoe werkt dit?</summary>
         <p data-i18n="youtube.hintBody">Plak een VideoHub-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag terecht en gebruiken een aparte VideoHub-wachtrij.</p>
+      </details>
+    </section>
+
+    <section class="panel command-panel tab-panel" id="panel-terminal" role="tabpanel" aria-labelledby="tab-terminal" hidden>
+      <div class="panel-head">
+        <div>
+          <span class="eyebrow" data-i18n="panel.debugHint">Diagnose</span>
+          <h2 data-i18n="panel.terminal">Unshackle-terminal</h2>
+        </div>
+      </div>
+      <p id="terminal-hint" class="error" hidden></p>
+      <iframe id="terminal-frame" class="terminal-frame" title="Unshackle terminal" allow="clipboard-read; clipboard-write" hidden></iframe>
+      <details class="hint">
+        <summary data-i18n="terminal.hintTitle">Hoe werkt dit?</summary>
+        <p data-i18n="terminal.hintBody">De terminal start in /unshackle. Gebruik bijvoorbeeld `python -m unshackle --help` om de NF-service rechtstreeks te testen.</p>
       </details>
     </section>
 

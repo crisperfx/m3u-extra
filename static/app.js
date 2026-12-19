@@ -25,8 +25,11 @@ const refreshFilesBtn = document.getElementById('refreshFiles');
 const tabButtons = Array.from(document.querySelectorAll('.tab'));
 const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
-  youtube: document.getElementById('panel-youtube')
+  youtube: document.getElementById('panel-youtube'),
+  terminal: document.getElementById('panel-terminal')
 };
+const terminalFrame = document.getElementById('terminal-frame');
+const terminalHint = document.getElementById('terminal-hint');
 
 const youtubeUrlEl = document.getElementById('youtube-url');
 const youtubeTitleEl = document.getElementById('youtube-title');
@@ -48,6 +51,7 @@ let activeJobId = null;
 let lastJobs = [];
 let lastFiles = [];
 let activeTab = 'ndl';
+let terminalLoaded = false;
 let editingJobId = null;
 const queueDrafts = {};
 const collapsedJobs = new Set();
@@ -973,8 +977,27 @@ function showYoutubeError(message) {
   if (youtubeErrorEl) youtubeErrorEl.textContent = message || '';
 }
 
+async function ensureTerminal() {
+  if (terminalLoaded || !terminalFrame || !terminalHint) return;
+  try {
+    const config = await api('/api/terminal/config');
+    if (!config.enabled) {
+      terminalHint.textContent = T('terminal.disabled');
+      terminalHint.hidden = false;
+      return;
+    }
+    const url = config.url || `http://${window.location.hostname}:${config.port || 7681}/`;
+    terminalFrame.src = url;
+    terminalFrame.hidden = false;
+    terminalLoaded = true;
+  } catch (e) {
+    terminalHint.textContent = e.message;
+    terminalHint.hidden = false;
+  }
+}
+
 function switchTab(name) {
-  const target = name === 'youtube' ? 'youtube' : 'ndl';
+  const target = name === 'youtube' || name === 'terminal' ? name : 'ndl';
   activeTab = target;
   tabButtons.forEach(button => {
     const active = button.dataset.tab === target;
@@ -985,6 +1008,7 @@ function switchTab(name) {
     if (panel) panel.hidden = key !== target;
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
+  if (target === 'terminal') ensureTerminal();
   busyPage = 0;
   finishedPage = 0;
   renderJobs(lastJobs);

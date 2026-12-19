@@ -58,6 +58,8 @@ ARG FFMPEG_RELEASE=autobuild-2026-12-18-12-47
 ARG FFMPEG_BUILD=ffmpeg-n9.1-55-g7b14643730
 ARG FFMPEG_VARIANT=gpl-9.1
 ARG DENO_VERSION=2.9.8
+ARG TTYD_VERSION=1.7.7
+ARG UNSHACKLE_REF=dev
 
 LABEL org.opencontainers.image.source="https://github.com/crisperfx/m3u-extra" \
       org.opencontainers.image.description="Webinterface voor N_m3u8DL-RE en YouTube-downloads"
@@ -93,6 +95,17 @@ RUN case "${TARGETARCH:-amd64}" in amd64) denoarch=x86_64 ;; arm64) denoarch=aar
   && rm -f /tmp/deno.zip \
   && deno --version
 
+RUN case "${TARGETARCH:-amd64}" in amd64) ttydarch=x86_64 ;; arm64) ttydarch=aarch64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac \
+  && curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${ttydarch}" -o /usr/local/bin/ttyd \
+  && chmod 0755 /usr/local/bin/ttyd \
+  && ttyd --version
+
+RUN python -m venv /opt/unshackle \
+  && /opt/unshackle/bin/pip install --no-cache-dir "https://github.com/unshackle-dl/unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz" \
+  && test -x /opt/unshackle/bin/unshackle
+
+ENV PATH="/opt/unshackle/bin:${PATH}"
+
 COPY --from=ndl-build /out/N_m3u8DL-RE /usr/local/bin/N_m3u8DL-RE
 
 RUN chmod 0755 /usr/local/bin/N_m3u8DL-RE
@@ -108,11 +121,13 @@ COPY app.py ./
 COPY netflix_drm.py ./
 COPY netflix_esn.py ./
 COPY netflix_otp.py ./
+COPY start-app.sh /usr/local/bin/start-app.sh
 COPY templates/ ./templates/
 COPY static/ ./static/
 
-RUN mkdir -p /downloads /settings
+RUN mkdir -p /downloads /settings /unshackle \
+ && chmod 0755 /usr/local/bin/start-app.sh
 
-EXPOSE 8000
+EXPOSE 8000 7681
 
-CMD ["waitress-serve", "--host=0.0.0.0", "--port=8000", "--threads=16", "app:app"]
+ENTRYPOINT ["/usr/local/bin/start-app.sh"]

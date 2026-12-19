@@ -76,6 +76,14 @@ body {
 .eyebrow { display: block; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--accent-2); margin-bottom: 2px; }
 .head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 [hidden] { display: none !important; }
+.terminal-frame {
+  width: 100%;
+  height: 70vh;
+  min-height: 520px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #05070d;
+}
 .narrow { max-width: 620px; }
 .top-link { padding: 6px 12px; font-size: 11px; }
 

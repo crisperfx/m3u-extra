@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.83-dev"
-APP_DISPLAY_VERSION = "2.0.83-dev"
+APP_VERSION = "2.0.84-dev"
+APP_DISPLAY_VERSION = "2.0.84-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -54,6 +54,8 @@ PORT = int(os.environ.get("PORT", "8000"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "3"))
 WEB_USER = os.environ.get("WEB_USER")
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD")
+TERMINAL_PORT = os.environ.get("TERMINAL_PORT", "7681").strip()
+TERMINAL_PUBLIC_URL = os.environ.get("TERMINAL_PUBLIC_URL", "").strip()
 EXT_TOKEN = os.environ.get("EXT_TOKEN", "")
 
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -6311,6 +6313,17 @@ def get_settings():
 @app.post("/api/settings")
 def update_settings():
     return jsonify(save_settings(request.get_json(silent=True) or {}))
+
+
+@app.get("/api/terminal/config")
+def terminal_config():
+    return jsonify(
+        {
+            "enabled": bool(WEB_USER and WEB_PASSWORD and TERMINAL_PORT),
+            "port": TERMINAL_PORT,
+            "url": TERMINAL_PUBLIC_URL,
+        }
+    )
 
 
 @app.get("/api/health")
