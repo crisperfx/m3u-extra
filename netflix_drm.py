@@ -1625,9 +1625,11 @@ def _phone_manifest_endpoint(config):
 def _phone_manifest(client, title_id, esn, config):
     endpoint = _phone_manifest_endpoint(config)
     payload = _phone_manifest_payload(title_id, esn, config)
+    mode = (os.environ.get("NETFLIX_PHONE_MODE") or "cadmium").strip().lower()
+    params = {} if mode != "android" else _phone_manifest_query()
     _, result = client.send(
         endpoint,
-        _phone_manifest_query(),
+        params,
         payload,
         headers=_phone_headers("licensedManifest", esn, title_id),
         compress=False,
