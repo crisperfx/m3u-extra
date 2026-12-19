@@ -4624,7 +4624,8 @@ class StaticAssetTests(unittest.TestCase):
     def test_docker_uses_ffmpeg9_for_dovi(self):
         root = Path(app_module.__file__).resolve().parent
         dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG FFMPEG_BUILD=ffmpeg-n9.1-7-gb19b76de55", dockerfile)
+        self.assertIn("ARG FFMPEG_RELEASE=autobuild-2026-12-18-12-47", dockerfile)
+        self.assertIn("ARG FFMPEG_BUILD=ffmpeg-n9.1-55-g7b14643730", dockerfile)
         self.assertIn(
             "${FFMPEG_BUILD}-${ffarch}-${FFMPEG_VARIANT}.tar.xz", dockerfile
         )

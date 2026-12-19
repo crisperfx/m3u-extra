@@ -54,8 +54,8 @@ RUN curl -fsSL "https://codeload.github.com/axiomatic-systems/Bento4/tar.gz/refs
 FROM python:3.12-slim
 
 ARG TARGETARCH
-ARG FFMPEG_RELEASE=autobuild-2026-12-02-15-56
-ARG FFMPEG_BUILD=ffmpeg-n9.1-7-gb19b76de55
+ARG FFMPEG_RELEASE=autobuild-2026-12-18-12-47
+ARG FFMPEG_BUILD=ffmpeg-n9.1-55-g7b14643730
 ARG FFMPEG_VARIANT=gpl-9.1
 ARG DENO_VERSION=2.9.8
 
