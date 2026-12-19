@@ -1212,54 +1212,121 @@ def _phone_profiles(config):
 
 
 def _phone_manifest_payload(title_id, esn, config):
-    manifest_params = {
-        "profiles": _phone_profiles(config),
-        "cellularCap": "auto",
-        "manifestVersion": "v4",
-        "method": "licensedManifest",
-        "flavor": "STANDARD",
-        "useBetterTextUrls": True,
-        "useHttpsStreams": True,
-        "drmType": "widevine",
-        "drmVersion": 25,
-        "supportsWatermark": True,
-        "supportsPreReleasePin": True,
-        "requestEligibleABTests": True,
-        "supportsUnequalizedDownloadables": True,
-        "liveAdsCapability": "dynamic",
-        "netType": "wifi",
-        "osName": "android",
-        "osVersion": "35",
-        "application": "samurai",
-        "clientVersion": "9.64.0",
-        "uiVersion": "9.64.0",
-        "uiPlatform": "android",
-        "player": "streaming",
-        "hardware": "lahaina",
-        "uiContext": {
-            "uiFlavor": "android",
-            "clientAppVersion": "9.64.0",
-            "deviceTier": "AndroidDeviceTier",
-            "adCanvasUICapabilities": ["SlotBasedUI"],
-        },
-        "contentPlaygraph": ["v2"],
-        "supportsAuxiliaryManifestDeduplication": True,
-        "viewableId": str(title_id),
-        "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
-        "showAllSubDubTracks": True,
-        "prefersVerticalVideo": False,
-        "supportsVideoTrackSwitching": False,
-        "supportsNetflixMediaEvents": True,
-    }
+    mode = (os.environ.get("NETFLIX_PHONE_MODE") or "cadmium").strip().lower()
+    profiles = _phone_profiles(config)
+    if mode == "android":
+        manifest_params = {
+            "profiles": profiles,
+            "cellularCap": "auto",
+            "manifestVersion": "v4",
+            "method": "licensedManifest",
+            "flavor": "STANDARD",
+            "useBetterTextUrls": True,
+            "useHttpsStreams": True,
+            "drmType": "widevine",
+            "drmVersion": 25,
+            "supportsWatermark": True,
+            "supportsPreReleasePin": True,
+            "requestEligibleABTests": True,
+            "supportsUnequalizedDownloadables": True,
+            "liveAdsCapability": "dynamic",
+            "netType": "wifi",
+            "osName": "android",
+            "osVersion": "35",
+            "application": "samurai",
+            "clientVersion": "9.64.0",
+            "uiVersion": "9.64.0",
+            "uiPlatform": "android",
+            "player": "streaming",
+            "hardware": "lahaina",
+            "uiContext": {
+                "uiFlavor": "android",
+                "clientAppVersion": "9.64.0",
+                "deviceTier": "AndroidDeviceTier",
+                "adCanvasUICapabilities": ["SlotBasedUI"],
+            },
+            "contentPlaygraph": ["v2"],
+            "supportsAuxiliaryManifestDeduplication": True,
+            "viewableId": str(title_id),
+            "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
+            "showAllSubDubTracks": True,
+            "prefersVerticalVideo": False,
+            "supportsVideoTrackSwitching": False,
+            "supportsNetflixMediaEvents": True,
+        }
+        return {
+            "version": 2,
+            "url": "/licensedManifest",
+            "method": "licensedManifest",
+            "id": int(time.time() * 1000),
+            "languages": ["en-US"],
+            "uiVersion": "9.64.0",
+            "clientVersion": "9.64.0",
+            "params": manifest_params,
+        }
+
+    base_profiles = [
+        "heaac-2hq-dash",
+        "heaac-2-dash",
+        "heaac-5.1-dash",
+        "ddplus-2.0-dash",
+        "ddplus-5.1-dash",
+        "ddplus-5.1hq-dash",
+        "ddplus-atmos-dash",
+        "dd-5.1-dash",
+        "webvtt-lssdh-ios8",
+        "webvtt-lssdh-ios8-hdr",
+        "dfxp-ls-sdh",
+        "simplesdh",
+        "BIF240",
+        "BIF320",
+    ]
+    video_profiles = [
+        "playready-h264mpl30-dash",
+        "playready-h264mpl31-dash",
+        "playready-h264mpl40-dash",
+        "playready-h264hpl30-dash",
+        "playready-h264hpl31-dash",
+        "playready-h264hpl40-dash",
+    ]
+    merged = []
+    for item in base_profiles + video_profiles + list(profiles or []):
+        if item and item not in merged:
+            merged.append(item)
     return {
         "version": 2,
-        "url": "/licensedManifest",
-        "method": "licensedManifest",
-        "id": int(time.time() * 1000),
+        "url": "/manifest",
+        "id": int(time.time() * 1000000),
         "languages": ["en-US"],
-        "uiVersion": "9.64.0",
-        "clientVersion": "9.64.0",
-        "params": manifest_params,
+        "params": {
+            "type": "standard",
+            "manifestVersion": "v2",
+            "viewableId": str(title_id),
+            "profiles": merged,
+            "flavor": "STANDARD",
+            "drmType": "widevine",
+            "drmVersion": 25,
+            "usePsshBox": True,
+            "isBranching": False,
+            "useHttpsStreams": True,
+            "imageSubtitleHeight": 1080,
+            "supportsPreReleasePin": True,
+            "showAllSubDubTracks": True,
+            "videoOutputInfo": [{
+                "type": "DigitalVideoOutputDescriptor",
+                "outputType": "unknown",
+                "supportedHdcpVersions": ["2.2"],
+                "isHdcpEngaged": True,
+            }],
+            "titleSpecificData": {str(title_id): {"unletterboxed": True}},
+            "isUIAutoPlay": True,
+            "isNonMember": False,
+            "desiredVmaf": "plus_lts",
+            "desiredSegmentVmaf": "plus_lts",
+            "requestSegmentVmaf": False,
+            "contentPlaygraph": ["v2"],
+            "useBetterTextUrls": True,
+        },
     }
 
 
@@ -1542,13 +1609,21 @@ def _phone_normalize_manifest(payload):
     return payload
 
 
+def _phone_manifest_endpoint(config):
+    override = os.environ.get("NETFLIX_PHONE_MANIFEST_ENDPOINT")
+    if override:
+        return override
+    configured = _deep_get(config, "endpoints", "phone_manifest", default=None)
+    if configured:
+        return configured
+    mode = (os.environ.get("NETFLIX_PHONE_MODE") or "cadmium").strip().lower()
+    if mode == "android":
+        return _deep_get(config, "endpoints", "phone_playback", default=DEFAULTS["endpoints"]["phone_playback"])
+    return _deep_get(config, "endpoints", "license", default=DEFAULTS["endpoints"]["license"])
+
+
 def _phone_manifest(client, title_id, esn, config):
-    endpoint = _deep_get(
-        config,
-        "endpoints",
-        "phone_playback",
-        default=DEFAULTS["endpoints"]["phone_playback"],
-    )
+    endpoint = _phone_manifest_endpoint(config)
     payload = _phone_manifest_payload(title_id, esn, config)
     _, result = client.send(
         endpoint,
@@ -1588,13 +1663,10 @@ def _license_error(payload):
 
 
 def _phone_request_license(client, config, track, challenge_bytes, title_id, esn):
-    endpoint = _deep_get(
-        config,
-        "endpoints",
-        "phone_playback",
-        default=DEFAULTS["endpoints"]["phone_playback"],
-    )
+    endpoint = _phone_manifest_endpoint(config)
     license_path = track.get("license_url") or endpoint
+    if str(license_path).startswith("/"):
+        license_path = endpoint.rsplit("/nq/", 1)[0] + license_path if "/nq/" in endpoint else "https://www.netflix.com" + license_path
     payload = _phone_license_payload(license_path, challenge_bytes, esn)
     headers = _phone_headers("licensedManifest", esn, title_id)
     headers.update({

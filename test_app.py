@@ -5437,13 +5437,22 @@ class NetflixResolverTests(unittest.TestCase):
         self.assertEqual(headers["x-netflix.client.ftl.esn"], esn)
         self.assertEqual(headers["x-netflix.playback.main-content-viewable-id"], self.TITLE)
         self.assertEqual(headers["Content-Encoding"], "msl_v1")
-        payload = netflix_drm._phone_manifest_payload(self.TITLE, esn, {})
+        with mock.patch.dict(os.environ, {"NETFLIX_PHONE_MODE": "android"}, clear=False):
+            payload = netflix_drm._phone_manifest_payload(self.TITLE, esn, {})
         self.assertEqual(payload["url"], "/licensedManifest")
         self.assertEqual(payload["params"]["manifestVersion"], "v4")
         self.assertEqual(payload["params"]["viewableId"], self.TITLE)
         self.assertEqual(payload["params"]["drmType"], "widevine")
         self.assertIn("hevc-main10-L30-dash-cenc", payload["params"]["profiles"])
         self.assertIn("playready-h264bpl30-dash", payload["params"]["profiles"])
+
+        with mock.patch.dict(os.environ, {"NETFLIX_PHONE_MODE": "cadmium"}, clear=False):
+            cadmium = netflix_drm._phone_manifest_payload(self.TITLE, esn, {})
+        self.assertEqual(cadmium["url"], "/manifest")
+        self.assertEqual(cadmium["params"]["manifestVersion"], "v2")
+        self.assertEqual(cadmium["params"]["viewableId"], self.TITLE)
+        self.assertTrue(cadmium["params"]["showAllSubDubTracks"])
+        self.assertIn("ddplus-5.1hq-dash", cadmium["params"]["profiles"])
 
     def test_phone_track_kid_comes_from_widevine_pssh(self):
         import netflix_drm

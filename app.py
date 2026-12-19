@@ -29,7 +29,7 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.80-dev"
+APP_VERSION = "2.0.81-dev"
 APP_DISPLAY_VERSION = "2.0.80-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
