@@ -21,7 +21,7 @@ from Crypto.Util.Padding import pad, unpad
 
 DEFAULTS = {
     "endpoints": {
-        "manifest": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest",
+        "manifest": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
         "license": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
         "phone_handshake": "https://android.prod.ftl.netflix.com/nq/androidui/pbo_tokens/~1.0.0/router",
         "phone_playback": "https://android15.prod.ftl.netflix.com/nq/androidui/samurai/~9.0.0/api",
@@ -285,6 +285,14 @@ def _select_challenge(drm, config):
     if not val:
         val = _deep_get(config, "Chrome_CDM", "chromeos", "payload_challenge")
     return val or ""
+
+
+def _browser_manifest_mode():
+    return (
+        os.environ.get("NETFLIX_BROWSER_MODE")
+        or os.environ.get("NETFLIX_MANIFEST_MODE")
+        or "unshackle"
+    ).strip().lower()
 
 
 def _tv_msl_headers(request_name, referer=None):
@@ -795,6 +803,92 @@ def _manifest_query(title_id, drm, config):
     }
 
 
+def _unshackle_manifest_query():
+    return {
+        "reqAttempt": 1,
+        "reqPriority": 10,
+        "reqName": "manifest",
+    }
+
+
+def _unshackle_manifest_application_data(title_id, esn, drm, config, challenge):
+    profiles = _manifest_profiles(config)
+    hdcp_versions = _deep_get(
+        config, "configuration", "supported_hdcp_versions", default=["2.2"]
+    )
+    if not isinstance(hdcp_versions, list) or not hdcp_versions:
+        hdcp_versions = ["2.2"]
+    hdcp_engaged = _deep_get(config, "configuration", "is_hdcp_engaged", default=True)
+    drm_version = _deep_get(
+        config,
+        "configuration",
+        "drm_version",
+        default=25 if drm == "widevine" else 30,
+    )
+    challenge_value = challenge or ""
+    params = {
+        "clientVersion": "6.0051.090.911",
+        "challenge": challenge_value,
+        "challanges": {"default": challenge_value},
+        "contentPlaygraph": ["v2"],
+        "deviceSecurityLevel": "3000",
+        "drmVersion": drm_version,
+        "desiredVmaf": "plus_lts",
+        "desiredSegmentVmaf": "plus_lts",
+        "flavor": "STANDARD",
+        "drmType": "widevine" if drm == "widevine" else "playready",
+        "imageSubtitleHeight": 1080,
+        "isBranching": False,
+        "isNonMember": False,
+        "isUIAutoPlay": False,
+        "licenseType": "standard",
+        "liveAdsCapability": "replace",
+        "liveMetadataFormat": "INDEXED_SEGMENT_TEMPLATE",
+        "manifestVersion": "v2",
+        "osName": "windows",
+        "osVersion": "10.0",
+        "platform": "138.0.0.0",
+        "profilesGroups": [{"name": "default", "profiles": profiles}],
+        "profiles": profiles,
+        "preferAssistiveAudio": False,
+        "requestSegmentVmaf": False,
+        "requiredAudioTrackId": None,
+        "requiredTextTrackId": None,
+        "supportsAdBreakHydration": False,
+        "supportsNetflixMediaEvents": True,
+        "supportsPartialHydration": True,
+        "supportsPreReleasePin": True,
+        "supportsUnequalizedDownloadables": True,
+        "supportsWatermark": True,
+        "titleSpecificData": {str(title_id): {"unletterboxed": False}},
+        "type": "standard",
+        "uiPlatform": "SHAKTI",
+        "uiVersion": "shakti-v49577320",
+        "useBetterTextUrls": True,
+        "useHttpsStreams": True,
+        "usePsshBox": True,
+        "videoOutputInfo": [{
+            "type": "DigitalVideoOutputDescriptor",
+            "outputType": "unknown",
+            "supportedHdcpVersions": hdcp_versions,
+            "isHdcpEngaged": bool(hdcp_engaged),
+        }],
+        "viewableId": str(title_id),
+        "xid": str(int((time.time() + 0.1612) * 1000)),
+        "showAllSubDubTracks": True,
+    }
+    return {
+        "version": 2,
+        "url": "manifest",
+        "id": int(time.time()),
+        "esn": esn,
+        "languages": ["en-US"],
+        "clientVersion": "6.0026.291.011",
+        "uiVersion": "shakti-v49577320",
+        "params": params,
+    }
+
+
 def _iter_streams(manifest):
     if not isinstance(manifest, dict):
         return
@@ -1085,8 +1179,13 @@ def _decode_license_response(payload_data):
 
 def _fetch_manifest(client, title_id, esn, drm, config, challenge):
     endpoint = _deep_get(config, "endpoints", "manifest", default=DEFAULTS["endpoints"]["manifest"])
-    app_data = _manifest_application_data(title_id, esn, drm, config, challenge)
-    _, payload = client.send(endpoint, _manifest_query(title_id, drm, config), app_data)
+    if _browser_manifest_mode() == "unshackle":
+        query = _unshackle_manifest_query()
+        app_data = _unshackle_manifest_application_data(title_id, esn, drm, config, challenge)
+    else:
+        query = _manifest_query(title_id, drm, config)
+        app_data = _manifest_application_data(title_id, esn, drm, config, challenge)
+    _, payload = client.send(endpoint, query, app_data)
     if not isinstance(payload, dict):
         raise RuntimeError("Netflix manifest response was invalid")
     return payload
@@ -1111,6 +1210,8 @@ def _request_license(client, config, track, drm, challenge_bytes):
         }],
         "echo": "sessionId",
     }
+    if _browser_manifest_mode() == "unshackle":
+        app_data.pop("uiVersion", None)
     _, payload = client.send(endpoint, {"reqAttempt": 1, "reqName": "license"}, app_data)
     return _decode_license_response(payload)
 

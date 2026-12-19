@@ -5455,6 +5455,71 @@ class NetflixResolverTests(unittest.TestCase):
         self.assertTrue(cadmium["params"]["showAllSubDubTracks"])
         self.assertIn("ddplus-5.1hq-dash", cadmium["params"]["profiles"])
 
+    def test_browser_manifest_defaults_to_unshackle_profile(self):
+        import netflix_drm
+
+        with mock.patch.dict(
+            os.environ,
+            {"NETFLIX_BROWSER_MODE": "", "NETFLIX_MANIFEST_MODE": ""},
+            clear=False,
+        ):
+            self.assertEqual(netflix_drm._browser_manifest_mode(), "unshackle")
+        with mock.patch.dict(os.environ, {"NETFLIX_BROWSER_MODE": "legacy"}, clear=False):
+            self.assertEqual(netflix_drm._browser_manifest_mode(), "legacy")
+
+        data = netflix_drm._unshackle_manifest_application_data(
+            self.TITLE, "NFCDIE-03-ABC", "widevine", {}, "challenge-value"
+        )
+        self.assertEqual(data["url"], "manifest")
+        self.assertEqual(data["esn"], "NFCDIE-03-ABC")
+        self.assertEqual(data["params"]["manifestVersion"], "v2")
+        self.assertEqual(data["params"]["challenge"], "challenge-value")
+        self.assertEqual(data["params"]["challanges"]["default"], "challenge-value")
+        self.assertEqual(data["params"]["profilesGroups"][0]["name"], "default")
+        self.assertFalse(data["params"]["titleSpecificData"][self.TITLE]["unletterboxed"])
+        self.assertEqual(
+            netflix_drm._unshackle_manifest_query(),
+            {"reqAttempt": 1, "reqPriority": 10, "reqName": "manifest"},
+        )
+
+    def test_browser_manifest_endpoint_matches_unshackle(self):
+        import netflix_drm
+
+        config = netflix_drm._merge_defaults({})
+        self.assertEqual(
+            config["endpoints"]["manifest"],
+            "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+        )
+
+    def test_fetch_manifest_uses_unshackle_query_by_default(self):
+        import netflix_drm
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def send(self, endpoint, params, application_data):
+                self.calls.append((endpoint, params, application_data))
+                return {}, {"ok": True}
+
+        client = FakeClient()
+        with mock.patch.dict(
+            os.environ,
+            {"NETFLIX_BROWSER_MODE": "", "NETFLIX_MANIFEST_MODE": ""},
+            clear=False,
+        ):
+            result = netflix_drm._fetch_manifest(
+                client, self.TITLE, "NFCDIE-03-ABC", "widevine", {}, ""
+            )
+        self.assertEqual(result, {"ok": True})
+        endpoint, params, application_data = client.calls[0]
+        self.assertEqual(
+            endpoint,
+            "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+        )
+        self.assertEqual(params, {"reqAttempt": 1, "reqPriority": 10, "reqName": "manifest"})
+        self.assertEqual(application_data["url"], "manifest")
+
     def test_phone_track_kid_comes_from_widevine_pssh(self):
         import netflix_drm
 
