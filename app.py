@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.95-dev"
-APP_DISPLAY_VERSION = "2.0.95-dev"
+APP_VERSION = "2.0.96-dev"
+APP_DISPLAY_VERSION = "2.0.96-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6401,6 +6401,36 @@ def clean_unshackle_option(value):
     return text
 
 
+def clean_display_title(value):
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    return text[:200]
+
+
+def display_title_from_meta(meta):
+    if not isinstance(meta, dict):
+        return ""
+    show = clean_display_title(meta.get("show_title") or meta.get("series") or "")
+    episode_title = clean_display_title(meta.get("episode_title") or "")
+    page_title = clean_display_title(meta.get("title") or "")
+    if page_title:
+        page_title = re.split(r"\s*[|•]\s*(?:Netflix|VideoHub)\s*$", page_title, flags=re.IGNORECASE)[0]
+    if not show and page_title:
+        show = page_title.split(":", 1)[0].strip()
+        if not episode_title and ":" in page_title:
+            episode_title = page_title.split(":", 1)[1].strip()
+    season = str(meta.get("season") or "").strip()
+    episode = str(meta.get("episode") or "").strip()
+    wanted = clean_display_title(meta.get("wanted") or "")
+    label = ""
+    if season and episode:
+        label = f"S{season.zfill(2)}E{episode.zfill(2)}"
+    elif wanted:
+        label = wanted
+    parts = [part for part in (show, label, episode_title) if part]
+    return clean_display_title(" ".join(parts))
+
+
 def unshackle_tokens(command):
     try:
         tokens = shlex.split(str(command or ""))
@@ -6436,9 +6466,11 @@ def parse_unshackle_command(command):
         (("-w", "--wanted"), "wanted"),
         (("-al", "--a-lang"), "audio_langs"),
         (("-sl", "--s-lang"), "subtitle_langs"),
+        (("--display-name", "--display-title"), "display_title"),
     )
     set_flags = {"--remote": "remote", "--local-proxy": "local_proxy"}
     ignored_value_flags = {"--output", "--save-dir"}
+    ignored_set_flags = {"--skip-subtitle-errors"}
     values = {}
     positionals = []
     index = 0
@@ -6467,6 +6499,9 @@ def parse_unshackle_command(command):
             values[set_flags[token]] = True
             index += 1
             continue
+        if token in ignored_set_flags:
+            index += 1
+            continue
         if token in ignored_value_flags:
             if index + 1 >= len(tokens):
                 raise ValueError(f"Waarde ontbreekt voor {token}")
@@ -6493,6 +6528,7 @@ def parse_unshackle_command(command):
         "audio_langs": values.get("audio_langs"),
         "subtitle_langs": values.get("subtitle_langs"),
         "quality": values.get("quality"),
+        "display_title": values.get("display_title"),
     }
 
 
@@ -6529,6 +6565,7 @@ def build_unshackle_argv(
         argv.extend(["-sl", subtitle_langs])
     if quality:
         argv.extend(["-q", quality])
+    argv.append("--skip-subtitle-errors")
     if remote:
         argv.append("--remote")
     if local_proxy:
@@ -6549,10 +6586,13 @@ class UnshackleJob(Job):
         audio_langs=None,
         subtitle_langs=None,
         quality=None,
+        display_title=None,
     ):
-        display_title = f"{service} {title}"
-        if wanted:
-            display_title += f" {wanted}"
+        display_title = clean_display_title(display_title)
+        if not display_title:
+            display_title = f"{service} {title}"
+            if wanted:
+                display_title += f" {wanted}"
         super().__init__(shlex.join(argv), argv, title_override=display_title)
         self.kind = "ndl"
         self.engine = "unshackle"
@@ -6565,6 +6605,7 @@ class UnshackleJob(Job):
             "audio_langs": audio_langs,
             "subtitle_langs": subtitle_langs,
             "quality": quality,
+            "display_title": display_title,
         }
         self.title = display_title
         self.title_override = display_title
@@ -6732,6 +6773,7 @@ def enqueue_unshackle_job(
     audio_langs=None,
     subtitle_langs=None,
     quality=None,
+    display_title=None,
 ):
     argv = build_unshackle_argv(
         service,
@@ -6764,6 +6806,7 @@ def enqueue_unshackle_job(
             audio_langs=audio_langs,
             subtitle_langs=subtitle_langs,
             quality=quality,
+            display_title=display_title,
         )
         if not queue:
             job.status = "running"
@@ -7100,6 +7143,7 @@ def create_unshackle_job():
             audio_langs=data.get("audio_langs") or data.get("al"),
             subtitle_langs=data.get("subtitle_langs") or data.get("sl"),
             quality=data.get("quality") or data.get("q"),
+            display_title=data.get("display_title") or data.get("name"),
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -7164,6 +7208,8 @@ def extension_submit():
                 audio_langs=unshackle.get("audio_langs") or unshackle.get("al"),
                 subtitle_langs=unshackle.get("subtitle_langs") or unshackle.get("sl"),
                 quality=unshackle.get("quality") or unshackle.get("q"),
+                display_title=unshackle.get("display_title")
+                or display_title_from_meta(data.get("meta")),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
@@ -7681,6 +7727,7 @@ def retry_job(job_id):
                 audio_langs=unshackle.get("audio_langs"),
                 subtitle_langs=unshackle.get("subtitle_langs"),
                 quality=unshackle.get("quality"),
+                display_title=unshackle.get("display_title"),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400

@@ -5804,6 +5804,7 @@ class UnshackleJobTests(unittest.TestCase):
             [
                 "/usr/local/bin/unshackle",
                 "dl",
+                "--skip-subtitle-errors",
                 "--remote",
                 "--local-proxy",
                 "--output",
@@ -5866,7 +5867,7 @@ class UnshackleJobTests(unittest.TestCase):
 
     def test_parse_unshackle_command_from_streamhub(self):
         options = app_module.parse_unshackle_command(
-            "unshackle dl -q 720p -al nl -sl en,nl,fr --remote --local-proxy -w S02E05 NF 80218003"
+            'unshackle dl -q 720p -al nl -sl en,nl,fr --skip-subtitle-errors --remote --local-proxy -w S02E05 --display-name "Percy Jackson S01E01 The Lightning Thief" NF 80218003'
         )
         self.assertEqual(
             options,
@@ -5879,12 +5880,26 @@ class UnshackleJobTests(unittest.TestCase):
                 "audio_langs": "nl",
                 "subtitle_langs": "en,nl,fr",
                 "quality": "720p",
+                "display_title": "Percy Jackson S01E01 The Lightning Thief",
             },
         )
 
     def test_parse_unshackle_command_rejects_unknown_option(self):
         with self.assertRaises(ValueError):
             app_module.parse_unshackle_command("unshackle dl --dangerous NF 80218003")
+
+    def test_display_title_from_netflix_meta(self):
+        title = app_module.display_title_from_meta(
+            {
+                "title": "Percy Jackson and the Olympians: The Lightning Thief | Netflix",
+                "show_title": "Percy Jackson and the Olympians",
+                "episode_title": "The Lightning Thief",
+                "season": "01",
+                "episode": "01",
+            }
+        )
+        self.assertEqual(title, "Percy Jackson and the Olympians S01E01 The Lightning Thief")
+        self.assertEqual(app_module.display_title_from_meta(None), "")
 
     def test_streamhub_jobs_endpoint_routes_unshackle_command(self):
         with (
@@ -5914,6 +5929,7 @@ class UnshackleJobTests(unittest.TestCase):
             audio_langs="nl",
             subtitle_langs="en,nl,fr",
             quality="720p",
+            display_title=None,
         )
 
     def test_unshackle_job_exposes_active_stream(self):
@@ -5955,6 +5971,7 @@ class UnshackleJobTests(unittest.TestCase):
                 "en,nl,fr",
                 "-q",
                 "720p",
+                "--skip-subtitle-errors",
                 "--remote",
                 "--local-proxy",
                 "--output",
@@ -6006,6 +6023,7 @@ class UnshackleJobTests(unittest.TestCase):
             audio_langs="en,nl",
             subtitle_langs="en,nl,fr",
             quality="720p",
+            display_title="",
         )
 
     def test_netflix_extension_submits_page_details(self):
@@ -6020,12 +6038,56 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', netflix)
         self.assertIn('subtitle_langs: langCodes(cfg.select_subtitle).join(",")', netflix)
         self.assertIn("quality: qualityFromSelection(cfg.select_video)", netflix)
+        self.assertIn("display_title: meta.displayTitle || \"\"", netflix)
+        self.assertIn("getVideoMetadataByVideoId", netflix)
+        self.assertIn('[data-uia="video-title"]', netflix)
+        self.assertIn('[data-uia="episode-pane-item-now-playing"]', netflix)
+        self.assertIn('[data-uia="selector-episode-header"]', netflix)
         self.assertIn('"nl-be": "nl"', netflix)
         self.assertIn('LANG_ALIASES[base] || base', netflix)
         self.assertIn('id="netflix-unshackle"', popup)
         self.assertIn('<script src="netflix.js"></script>', popup)
         self.assertIn('"netflix.action":', i18n)
-        self.assertEqual(manifest["version"], "2.0.41")
+        self.assertEqual(manifest["version"], "2.0.42")
+
+    def test_extension_submit_uses_meta_display_title(self):
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "abc"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "NF",
+                        "title": "83164625",
+                        "wanted": "S01E01",
+                    },
+                    "meta": {
+                        "title": "Percy Jackson and the Olympians: The Lightning Thief | Netflix",
+                        "show_title": "Percy Jackson and the Olympians",
+                        "episode_title": "The Lightning Thief",
+                        "season": "01",
+                        "episode": "01",
+                    },
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        enqueue.assert_called_once_with(
+            "NF",
+            "83164625",
+            remote=None,
+            local_proxy=None,
+            queue=None,
+            wanted="S01E01",
+            audio_langs=None,
+            subtitle_langs=None,
+            quality=None,
+            display_title="Percy Jackson and the Olympians S01E01 The Lightning Thief",
+        )
 
 
 if __name__ == "__main__":

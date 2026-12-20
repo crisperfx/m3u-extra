@@ -119,52 +119,181 @@
     return String(value).padStart(2, "0");
   }
 
-  function episodeFromText(text) {
+  function cleanText(value) {
+    return String(value || "").replace(/\s+/g, " ").trim();
+  }
+
+  function findEpisodeNumbers(text) {
     const value = String(text || "");
     const patterns = [
       /\bS\s*(\d{1,3})\s*[:\-]?\s*E\s*(\d{1,4})\b/i,
-      /\bSeason\s*(\d{1,3})[\s\S]{0,80}?\bEpisode\s*(\d{1,4})\b/i,
-      /\bSeizoen\s*(\d{1,3})[\s\S]{0,80}?\bAflevering\s*(\d{1,4})\b/i,
-      /\bSaison\s*(\d{1,3})[\s\S]{0,80}?\bÉpisode\s*(\d{1,4})\b/i
+      /\bSeason\s*(\d{1,3})[\s\S]{0,300}?\bEpisode\s*(\d{1,4})\b/i,
+      /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\bAflevering\s*(\d{1,4})\b/i,
+      /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\bÉpisode\s*(\d{1,4})\b/i,
+      /\bStaffel\s*(\d{1,3})[\s\S]{0,300}?\bFolge\s*(\d{1,4})\b/i,
+      /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i,
+      /\b(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*(\d{1,4})\b/i
     ];
     for (const pattern of patterns) {
       const match = value.match(pattern);
+      if (match && match[2] != null) {
+        return { season: pad(parseInt(match[1], 10)), episode: pad(parseInt(match[2], 10)) };
+      }
       if (match) {
-        const season = pad(parseInt(match[1], 10));
-        const episode = pad(parseInt(match[2], 10));
-        return { season, episode, episodeLabel: "S" + season + "E" + episode };
+        return { season: "", episode: pad(parseInt(match[1], 10)) };
       }
     }
-    return { season: "", episode: "", episodeLabel: "" };
+    return { season: "", episode: "" };
+  }
+
+  function makeDisplayTitle(show, season, episode, episodeTitle) {
+    const label = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    return cleanText([cleanText(show), label, cleanText(episodeTitle)].filter(Boolean).join(" "));
+  }
+
+  function episodeFromText(text) {
+    const value = cleanText(text).replace(/\s*[|•]\s*Netflix.*$/i, "");
+    const numbers = findEpisodeNumbers(value);
+    const season = numbers.season || (numbers.episode ? "01" : "");
+    const episode = numbers.episode;
+    const parts = value.split(/\s*:\s*/);
+    const show = parts[0] || "";
+    const episodeTitle = parts.length > 1 ? parts.slice(1).join(": ") : "";
+    const episodeLabel = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    return {
+      season: season ? pad(season) : "",
+      episode: episode ? pad(episode) : "",
+      episodeLabel,
+      showTitle: cleanText(show),
+      episodeTitle: cleanText(episodeTitle),
+      displayTitle: makeDisplayTitle(show, season, episode, episodeTitle)
+    };
   }
 
   function readNetflixEpisodeInPage() {
     const pad = (value) => String(value).padStart(2, "0");
+    const clean = (value) => String(value || "").replace(/\s+/g, " ").trim();
     const find = (text) => {
       const value = String(text || "");
       const patterns = [
         /\bS\s*(\d{1,3})\s*[:\-]?\s*E\s*(\d{1,4})\b/i,
-        /\bSeason\s*(\d{1,3})[\s\S]{0,80}?\bEpisode\s*(\d{1,4})\b/i,
-        /\bSeizoen\s*(\d{1,3})[\s\S]{0,80}?\bAflevering\s*(\d{1,4})\b/i,
-        /\bSaison\s*(\d{1,3})[\s\S]{0,80}?\bÉpisode\s*(\d{1,4})\b/i
+        /\bSeason\s*(\d{1,3})[\s\S]{0,300}?\bEpisode\s*(\d{1,4})\b/i,
+        /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\bAflevering\s*(\d{1,4})\b/i,
+        /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\bÉpisode\s*(\d{1,4})\b/i,
+        /\bStaffel\s*(\d{1,3})[\s\S]{0,300}?\bFolge\s*(\d{1,4})\b/i,
+        /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i,
+        /\b(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*(\d{1,4})\b/i
       ];
       for (const pattern of patterns) {
         const match = value.match(pattern);
+        if (match && match[2] != null) {
+          return { season: pad(parseInt(match[1], 10)), episode: pad(parseInt(match[2], 10)) };
+        }
         if (match) {
-          const season = pad(parseInt(match[1], 10));
-          const episode = pad(parseInt(match[2], 10));
-          return { season, episode, episodeLabel: "S" + season + "E" + episode };
+          return { season: "", episode: pad(parseInt(match[1], 10)) };
         }
       }
-      return { season: "", episode: "", episodeLabel: "" };
+      return { season: "", episode: "" };
     };
+    const display = (show, season, episode, episodeTitle) => {
+      const label = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+      return clean([clean(show), label, clean(episodeTitle)].filter(Boolean).join(" "));
+    };
+    let show = "";
+    let episodeTitle = "";
+    let season = "";
+    let episode = "";
+    try {
+      const playerApp = window.netflix && window.netflix.appContext
+        ? window.netflix.appContext.state && window.netflix.appContext.state.playerApp
+        : null;
+      const playerApi = playerApp && typeof playerApp.getAPI === "function" ? playerApp.getAPI() : null;
+      const dataVideoId = document.querySelector("[data-videoid]");
+      const urlId = String(window.location.pathname || "").match(/\/watch\/(\d{6,})/);
+      const videoId = (dataVideoId && dataVideoId.getAttribute("data-videoid")) || (urlId && urlId[1]) || "";
+      if (playerApi && videoId && typeof playerApi.getVideoMetadataByVideoId === "function") {
+        const metadata = playerApi.getVideoMetadataByVideoId(videoId);
+        const current = metadata && typeof metadata.getCurrentVideo === "function"
+          ? metadata.getCurrentVideo()
+          : metadata;
+        if (current) {
+          const metaTitle = typeof current.getTitle === "function" ? current.getTitle() : "";
+          const metaSeason = typeof current.getSeason === "function" ? current.getSeason() : null;
+          const seasonSeq = metaSeason && metaSeason._season && metaSeason._season.seq;
+          const metaEpisode = typeof current.getEpisodeNumber === "function" ? current.getEpisodeNumber() : null;
+          const metaEpisodeTitle = typeof current.getEpisodeTitle === "function" ? current.getEpisodeTitle() : "";
+          show = clean(metaTitle || show);
+          if (seasonSeq) season = pad(parseInt(seasonSeq, 10));
+          if (metaEpisode) episode = pad(parseInt(metaEpisode, 10));
+          episodeTitle = clean(metaEpisodeTitle || episodeTitle);
+        }
+      }
+    } catch (error) {
+    }
+    const videoTitle = document.querySelector('[data-uia="video-title"]');
+    const children = [];
+    if (videoTitle) {
+      for (const child of videoTitle.children) {
+        const text = clean(child.textContent || child.innerText || "");
+        if (text && children.indexOf(text) === -1) children.push(text);
+      }
+      if (!children.length && videoTitle.innerText) {
+        for (const line of String(videoTitle.innerText).split(/[\n\r]+/)) {
+          const text = clean(line);
+          if (text && children.indexOf(text) === -1) children.push(text);
+        }
+      }
+      const codeIndex = children.findIndex((text) => /^(?:S?\d{1,3}\s*[:\-]?\s*)?(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*\d{1,4}$/i.test(text));
+      show = children.length && codeIndex !== 0 ? children[0] : "";
+      const code = codeIndex >= 0 ? children[codeIndex] : "";
+      const numbers = find(code || children.join(" "));
+      season = numbers.season;
+      episode = numbers.episode;
+      episodeTitle = children.filter((text, index) => text !== show && text !== code && index !== codeIndex).pop() || "";
+    }
+    const nowPlaying = document.querySelector('[data-uia="episode-pane-item-now-playing"]');
+    if (nowPlaying) {
+      const card = nowPlaying.closest('[data-uia="episode-pane-item"]') || nowPlaying.parentElement;
+      const cardText = card ? clean(card.innerText || card.textContent || "") : "";
+      const numbers = find(cardText);
+      if (!season) season = numbers.season;
+      if (!episode) episode = numbers.episode;
+      const cardTitle = card && card.querySelector('[data-uia="episode-title"]');
+      if (!episodeTitle && cardTitle) {
+        episodeTitle = clean(cardTitle.textContent || "").replace(/^\d{1,4}\s*[.:-]\s*/, "");
+      }
+      const header = document.querySelector('[data-uia="selector-episode-header"]');
+      const headerText = clean(header ? header.textContent || "" : "");
+      const seasonOnly = headerText.match(/\b(?:Season|Seizoen|Sezon|Saison|Staffel|Temporada|Stagione)\s*(\d{1,3})\b/i);
+      if (seasonOnly) season = pad(parseInt(seasonOnly[1], 10));
+    }
     const meta = [];
     document.querySelectorAll("meta[property], meta[name]").forEach((element) => {
       const name = String(element.getAttribute("property") || element.getAttribute("name") || "");
       if (/title/i.test(name)) meta.push(String(element.content || ""));
     });
-    const body = document.body ? String(document.body.innerText || "").slice(0, 20000) : "";
-    return find([document.title || "", meta.join(" "), body].join(" "));
+    const pageTitle = clean(document.title || meta.join(" ") || "").replace(/\s*[|•]\s*Netflix.*$/i, "");
+    if (!show) {
+      const parts = pageTitle.split(/\s*:\s*/);
+      show = parts[0] || "";
+      if (!episodeTitle && parts.length > 1) episodeTitle = parts.slice(1).join(": ");
+    }
+    if (!episode) {
+      const body = document.body ? String(document.body.innerText || "").slice(0, 30000) : "";
+      const numbers = find([pageTitle, meta.join(" "), body].join(" "));
+      season = numbers.season || season;
+      episode = numbers.episode;
+    }
+    if (episode && !season) season = "01";
+    const episodeLabel = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    return {
+      season: season ? pad(season) : "",
+      episode: episode ? pad(episode) : "",
+      episodeLabel,
+      showTitle: clean(show),
+      episodeTitle: clean(episodeTitle),
+      displayTitle: display(show, season, episode, episodeTitle)
+    };
   }
 
   async function pageMeta(tab) {
@@ -175,7 +304,7 @@
         func: readNetflixEpisodeInPage
       });
       for (const item of results || []) {
-        if (item && item.result && item.result.episodeLabel) return item.result;
+        if (item && item.result && (item.result.episodeLabel || item.result.displayTitle)) return item.result;
       }
     } catch (error) {
     }
@@ -258,6 +387,7 @@
             service: "NF",
             title,
             wanted,
+            display_title: meta.displayTitle || "",
             audio_langs: langCodes(cfg.select_audio).join(","),
             subtitle_langs: langCodes(cfg.select_subtitle).join(","),
             quality: qualityFromSelection(cfg.select_video),
@@ -266,8 +396,11 @@
           },
           meta: {
             title: String((tab && tab.title) || "Netflix"),
+            show_title: meta.showTitle || "",
+            episode_title: meta.episodeTitle || "",
             season: meta.season,
             episode: meta.episode,
+            wanted,
             pageUrl: String((tab && tab.url) || "")
           }
         })
