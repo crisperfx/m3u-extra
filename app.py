@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.93-dev"
-APP_DISPLAY_VERSION = "2.0.93-dev"
+APP_VERSION = "2.0.94-dev"
+APP_DISPLAY_VERSION = "2.0.94-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6390,7 +6390,27 @@ def queued_count(kind):
     )
 
 
-def build_unshackle_argv(service, title, remote=None, local_proxy=None):
+def clean_unshackle_option(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.,:+\-]+", text):
+        raise ValueError("Ongeldige unshackle-optie")
+    return text
+
+
+def build_unshackle_argv(
+    service,
+    title,
+    remote=None,
+    local_proxy=None,
+    wanted=None,
+    audio_langs=None,
+    subtitle_langs=None,
+    quality=None,
+):
     service = str(service or "").strip()
     title = str(title or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", service):
@@ -6401,7 +6421,19 @@ def build_unshackle_argv(service, title, remote=None, local_proxy=None):
     local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
     if local_proxy:
         remote = True
+    wanted = clean_unshackle_option(wanted)
+    audio_langs = clean_unshackle_option(audio_langs)
+    subtitle_langs = clean_unshackle_option(subtitle_langs)
+    quality = clean_unshackle_option(quality)
     argv = [UNSHACKLE_BINARY, "dl"]
+    if wanted:
+        argv.extend(["-w", wanted])
+    if audio_langs:
+        argv.extend(["-al", audio_langs])
+    if subtitle_langs:
+        argv.extend(["-sl", subtitle_langs])
+    if quality:
+        argv.extend(["-q", quality])
     if remote:
         argv.append("--remote")
     if local_proxy:
@@ -6411,7 +6443,18 @@ def build_unshackle_argv(service, title, remote=None, local_proxy=None):
 
 
 class UnshackleJob(Job):
-    def __init__(self, argv, service, title, remote, local_proxy):
+    def __init__(
+        self,
+        argv,
+        service,
+        title,
+        remote,
+        local_proxy,
+        wanted=None,
+        audio_langs=None,
+        subtitle_langs=None,
+        quality=None,
+    ):
         super().__init__(shlex.join(argv), argv, title_override=title)
         self.kind = "ndl"
         self.engine = "unshackle"
@@ -6420,6 +6463,10 @@ class UnshackleJob(Job):
             "title": title,
             "remote": bool(remote),
             "local_proxy": bool(local_proxy),
+            "wanted": wanted,
+            "audio_langs": audio_langs,
+            "subtitle_langs": subtitle_langs,
+            "quality": quality,
         }
         self.title = title
         self.title_override = title
@@ -6531,8 +6578,27 @@ class UnshackleJob(Job):
             pump_queue_once(self.kind)
 
 
-def enqueue_unshackle_job(service, title, remote=None, local_proxy=None, queue=None):
-    argv = build_unshackle_argv(service, title, remote=remote, local_proxy=local_proxy)
+def enqueue_unshackle_job(
+    service,
+    title,
+    remote=None,
+    local_proxy=None,
+    queue=None,
+    wanted=None,
+    audio_langs=None,
+    subtitle_langs=None,
+    quality=None,
+):
+    argv = build_unshackle_argv(
+        service,
+        title,
+        remote=remote,
+        local_proxy=local_proxy,
+        wanted=wanted,
+        audio_langs=audio_langs,
+        subtitle_langs=subtitle_langs,
+        quality=quality,
+    )
     service = str(service or "").strip()
     title = str(title or "").strip()
     remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
@@ -6544,7 +6610,17 @@ def enqueue_unshackle_job(service, title, remote=None, local_proxy=None, queue=N
     with _jobs_lock:
         if not queue and running_count("ndl") >= MAX_CONCURRENT:
             return None
-        job = UnshackleJob(argv, service, title, remote, local_proxy)
+        job = UnshackleJob(
+            argv,
+            service,
+            title,
+            remote,
+            local_proxy,
+            wanted=wanted,
+            audio_langs=audio_langs,
+            subtitle_langs=subtitle_langs,
+            quality=quality,
+        )
         if not queue:
             job.status = "running"
             job.phase = "initialiseren"
@@ -6865,6 +6941,10 @@ def create_unshackle_job():
             if data.get("local_proxy") is None
             else bool(data.get("local_proxy")),
             queue=None if data.get("queue") is None else bool(data.get("queue")),
+            wanted=data.get("wanted") or data.get("episode"),
+            audio_langs=data.get("audio_langs") or data.get("al"),
+            subtitle_langs=data.get("subtitle_langs") or data.get("sl"),
+            quality=data.get("quality") or data.get("q"),
         )
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -6915,6 +6995,26 @@ def extension_submit():
     token = str(data.get("token", ""))
     if not EXT_TOKEN or token != EXT_TOKEN:
         return jsonify({"error": "Ongeldige token"}), 401
+
+    if str(data.get("kind", "")).lower() == "unshackle":
+        unshackle = data.get("unshackle") if isinstance(data.get("unshackle"), dict) else data
+        try:
+            job = enqueue_unshackle_job(
+                unshackle.get("service") or "NF",
+                unshackle.get("title") or unshackle.get("id"),
+                remote=unshackle.get("remote"),
+                local_proxy=unshackle.get("local_proxy"),
+                queue=None if data.get("queue") is None else bool(data.get("queue")),
+                wanted=unshackle.get("wanted") or unshackle.get("episode"),
+                audio_langs=unshackle.get("audio_langs") or unshackle.get("al"),
+                subtitle_langs=unshackle.get("subtitle_langs") or unshackle.get("sl"),
+                quality=unshackle.get("quality") or unshackle.get("q"),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if job is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        return jsonify({"ok": True, "id": job.id, "kind": "unshackle"}), 201
 
     if str(data.get("kind", "")).lower() == "youtube":
         youtube = data.get("youtube") if isinstance(data.get("youtube"), dict) else data
@@ -7422,6 +7522,10 @@ def retry_job(job_id):
                 remote=unshackle.get("remote"),
                 local_proxy=unshackle.get("local_proxy"),
                 queue=True,
+                wanted=unshackle.get("wanted"),
+                audio_langs=unshackle.get("audio_langs"),
+                subtitle_langs=unshackle.get("subtitle_langs"),
+                quality=unshackle.get("quality"),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400

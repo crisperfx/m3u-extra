@@ -5860,6 +5860,112 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("async function submitUnshackle(queue)", js)
         self.assertIn("'tab.unshackle'", i18n)
         self.assertIn("'unshackle.localProxy'", i18n)
+        for control in (
+            "unshackle-wanted",
+            "unshackle-quality",
+            "unshackle-audio-langs",
+            "unshackle-subtitle-langs",
+        ):
+            self.assertIn(f'id="{control}"', html)
+        self.assertIn("wanted: unshackleWantedEl.value.trim()", js)
+        self.assertIn("audio_langs: unshackleAudioLangsEl.value.trim()", js)
+
+    def test_build_unshackle_argv_with_netflix_flags(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF",
+                "81446288",
+                remote=True,
+                local_proxy=True,
+                wanted="S02E05",
+                audio_langs="en,nl",
+                subtitle_langs="en,nl,fr",
+                quality="720p",
+            )
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "dl",
+                "-w",
+                "S02E05",
+                "-al",
+                "en,nl",
+                "-sl",
+                "en,nl,fr",
+                "-q",
+                "720p",
+                "--remote",
+                "--local-proxy",
+                "--output",
+                "/downloads",
+                "NF",
+                "81446288",
+            ],
+        )
+
+    def test_build_unshackle_argv_rejects_unsafe_option(self):
+        with self.assertRaises(ValueError):
+            app_module.build_unshackle_argv("NF", "81446288", wanted="S01E01; rm -rf /")
+
+    def test_extension_submit_unshackle(self):
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "abc"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "NF",
+                        "title": "80218003",
+                        "wanted": "S02E05",
+                        "audio_langs": "en,nl",
+                        "subtitle_langs": "en,nl,fr",
+                        "quality": "720p",
+                        "remote": True,
+                        "local_proxy": True,
+                    },
+                    "queue": True,
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.get_json(), {"ok": True, "id": "abc", "kind": "unshackle"}
+        )
+        enqueue.assert_called_once_with(
+            "NF",
+            "80218003",
+            remote=True,
+            local_proxy=True,
+            queue=True,
+            wanted="S02E05",
+            audio_langs="en,nl",
+            subtitle_langs="en,nl,fr",
+            quality="720p",
+        )
+
+    def test_netflix_extension_submits_page_details(self):
+        root = Path(app_module.__file__).resolve().parent / "extension" / "src"
+        netflix = root.joinpath("ui/netflix.js").read_text(encoding="utf-8")
+        popup = root.joinpath("ui/popup.html").read_text(encoding="utf-8")
+        i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
+        manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+        self.assertIn('kind: "unshackle"', netflix)
+        self.assertIn("titleIdFromUrl(tab && tab.url)", netflix)
+        self.assertIn("episodeLabel", netflix)
+        self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', netflix)
+        self.assertIn('subtitle_langs: langCodes(cfg.select_subtitle).join(",")', netflix)
+        self.assertIn("quality: qualityFromSelection(cfg.select_video)", netflix)
+        self.assertIn('id="netflix-unshackle"', popup)
+        self.assertIn('<script src="netflix.js"></script>', popup)
+        self.assertIn('"netflix.action":', i18n)
+        self.assertEqual(manifest["version"], "2.0.40")
 
 
 if __name__ == "__main__":

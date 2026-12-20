@@ -50,6 +50,10 @@ const unshackleServiceEl = document.getElementById('unshackle-service');
 const unshackleTitleEl = document.getElementById('unshackle-title');
 const unshackleRemoteEl = document.getElementById('unshackle-remote');
 const unshackleLocalProxyEl = document.getElementById('unshackle-local-proxy');
+const unshackleWantedEl = document.getElementById('unshackle-wanted');
+const unshackleQualityEl = document.getElementById('unshackle-quality');
+const unshackleAudioLangsEl = document.getElementById('unshackle-audio-langs');
+const unshackleSubtitleLangsEl = document.getElementById('unshackle-subtitle-langs');
 const unshackleStartBtn = document.getElementById('unshackle-start');
 const unshackleQueueBtn = document.getElementById('unshackle-queueJob');
 const unshackleErrorEl = document.getElementById('unshackle-error');
@@ -1009,6 +1013,10 @@ async function submitUnshackle(queue) {
         title,
         remote: unshackleRemoteEl.checked,
         local_proxy: unshackleLocalProxyEl.checked,
+        wanted: unshackleWantedEl.value.trim(),
+        quality: unshackleQualityEl.value.trim(),
+        audio_langs: unshackleAudioLangsEl.value.trim(),
+        subtitle_langs: unshackleSubtitleLangsEl.value.trim(),
         queue
       })
     });
