@@ -5990,6 +5990,21 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertEqual(job.info()["progress_streams"]["video"], [])
         self.assertIsNone(job.info()["active_stream"])
 
+    def test_unshackle_discovered_kid_key_pairs_are_exposed(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        pair = "000000000577bf950000000000000000:219bf8464c0a1320d02d43bd776781e1"
+        job.observe_unshackle(pair + "\n")
+        keys = job.info()["keys"]
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0], {"kid": "000000000577bf950000000000000000", "key": "219bf8464c0a1320d02d43bd776781e1"})
+        job.observe_unshackle(pair + "\n")
+        self.assertEqual(len(job.info()["keys"]), 1)
+
     def test_build_unshackle_argv_with_netflix_flags(self):
         with mock.patch.object(
             app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"

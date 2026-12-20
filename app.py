@@ -33,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.102-dev"
-APP_DISPLAY_VERSION = "2.0.102-dev"
+APP_VERSION = "2.0.104-dev"
+APP_DISPLAY_VERSION = "2.0.104-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -512,6 +512,7 @@ PROGRESS_STATUS_WORD_PATTERN = re.compile(
     re.I,
 )
 STANDALONE_PERCENT_PATTERN = re.compile(r"^\d{1,3}(?:\.\d+)?\s*%$")
+KEY_PAIR_PATTERN = re.compile(r"\b([0-9a-fA-F]{32})\s*:\s*([0-9a-fA-F]{32})\b")
 STREAM_STATUS_BAR_PATTERN = re.compile(
     r"^(?:\d{2}:\d{2}:\d{2}\.\d{3}\s+\w+\s*:\s*)?"
     r"(Vid|Aud|Sub|Text)\b.*"
@@ -5663,7 +5664,8 @@ class Job:
         self.title_override = title_override
         self.license_auth = None
         self.key_kids = decryption_key_kids(argv)
-        self.key_value_kids = decryption_key_value_kids(argv)
+        self.key_value_kids = dict.fromkeys(decryption_key_value_kids(argv))
+        self.decryption_keys = dict(decryption_key_map(argv))
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self._kid_checks = set()
         self.needs_stream_selection = bool(probe_streams)
@@ -5696,6 +5698,14 @@ class Job:
         self.started = None
         self.finished = None
 
+    def add_decryption_key(self, kid, key):
+        kid = normalize_kid(kid)
+        key = str(key or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{32}", kid) and key and re.fullmatch(r"[0-9a-f]{32}", key):
+            self.decryption_keys[kid] = key
+            self.key_value_kids[kid] = key
+            self.key_kids.add(kid)
+
     def info(self):
         return {
             "id": self.id,
@@ -5716,7 +5726,7 @@ class Job:
             "drm": dict(self.drm_info) if getattr(self, "drm_info", None) else None,
             "keys": [
                 {"kid": kid, "key": key}
-                for kid, key in sorted(decryption_key_map(getattr(self, "argv", []) or []).items())
+                for kid, key in sorted(self.decryption_keys.items())
             ],
             "streams": self.streams.info(),
             "progress_streams": {
@@ -6743,7 +6753,7 @@ class UnshackleJob(Job):
         self.title = display_title
         self.title_override = display_title
         self.needs_stream_selection = False
-        self.key_kids = {}
+        self.key_kids = set()
         self.key_value_kids = {}
         self.manifest_kids = {}
         self.streams = StreamCollector()
@@ -6800,6 +6810,7 @@ class UnshackleJob(Job):
         line = ANSI_PATTERN.sub("", raw).strip()
         if not line:
             return
+        is_key_pair = bool(KEY_PAIR_PATTERN.fullmatch(line))
         cleaned = clean_log_line(raw)
         lowered = line.lower()
         changed = False
@@ -6891,6 +6902,11 @@ class UnshackleJob(Job):
                             changed = True
                         self._unshackle_current = item
 
+        for kid, key in KEY_PAIR_PATTERN.findall(line):
+            if kid.lower() not in self.decryption_keys:
+                self.add_decryption_key(kid, key)
+                changed = True
+
         fallback = PROGRESS_PATTERN.search(line)
         if (
             fallback
@@ -6918,7 +6934,7 @@ class UnshackleJob(Job):
             if aggregate is not None and aggregate != self.progress:
                 self.progress = aggregate
                 changed = True
-        if line[-200:] != self.detail:
+        if line[-200:] != self.detail and not is_key_pair:
             self.detail = line[-200:]
             changed = True
         if changed:
