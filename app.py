@@ -33,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.100-dev"
-APP_DISPLAY_VERSION = "2.0.100-dev"
+APP_VERSION = "2.0.101-dev"
+APP_DISPLAY_VERSION = "2.0.101-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1354,6 +1354,16 @@ def parse_unshackle_stream_line(raw, kind):
     }
 
 
+SPINNER_CHAR_PATTERN = re.compile(r"^[\s⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+")
+UNSHACKLE_STATUS_PATTERN = re.compile(
+    r"^(?:Loading|Preparing|Fetching|Getting|Sorting|Selecting|Retrieving|Subscribing to)\b",
+    re.I,
+)
+UNSHACKLE_SENSITIVE_PATTERN = re.compile(
+    r"^(?:PlayReady\(x|ESN:|Session: Using cached|MSL: Using cached)", re.I
+)
+
+
 def is_unshackle_live_line(raw):
     line = clean_log_line(raw)
     return bool(
@@ -1361,6 +1371,11 @@ def is_unshackle_live_line(raw):
         or UNSHACKLE_BRANCH_PATTERN.match(line)
         or UNSHACKLE_TRACK_PROGRESS_PATTERN.search(line)
     )
+
+
+def is_unshackle_status_line(raw):
+    line = SPINNER_CHAR_PATTERN.sub("", clean_log_line(raw)).strip()
+    return bool(UNSHACKLE_STATUS_PATTERN.match(line) or UNSHACKLE_SENSITIVE_PATTERN.match(line))
 
 
 def stream_language(text):
@@ -5843,6 +5858,7 @@ class Job:
         self.output.put(("status", self.info()))
 
     def append_log(self, text):
+        text = ANSI_PATTERN.sub("", text or "")
         if not text:
             return
         try:
@@ -6966,21 +6982,31 @@ class UnshackleJob(Job):
         master_fd = None
         slave_fd = None
         try:
+            last_logged = None
+
             def handle_line(raw):
                 line = raw.strip()
                 if not line:
                     return
                 self.observe_unshackle(line)
-                cleaned = clean_log_line(line)
+                cleaned = clean_log_line(line).strip()
+                if not cleaned:
+                    return
                 important = re.match(
                     r"^(?:Multiplexing|Track downloads finished|Processed all titles)\b",
                     cleaned,
                     re.I,
                 )
-                if is_unshackle_live_line(line) and not important:
+                if (
+                    not important
+                    and (is_unshackle_live_line(line) or is_unshackle_status_line(line))
+                ):
                     return
-                self.append_log(line + "\n")
-                self.output.put(("log", line + "\n"))
+                if cleaned == last_logged:
+                    return
+                last_logged = cleaned
+                self.append_log(cleaned + "\n")
+                self.output.put(("log", cleaned + "\n"))
 
             if pty is not None:
                 master_fd, slave_fd = pty.openpty()

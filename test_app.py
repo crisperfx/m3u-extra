@@ -398,6 +398,12 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(log_file.exists())
         self.assertFalse(metadata_file.exists())
 
+    def test_append_log_removes_ansi_sequences(self):
+        job = app_module.Job("N_m3u8DL-RE ansi", ["N_m3u8DL-RE"])
+        job.append_log("\x1b[97mHallo\x1b[0m\n")
+        job.close_log()
+        self.assertEqual(app_module.log_file_path(job.id).read_text(encoding="utf-8"), "Hallo\n")
+
     def test_finished_live_job_uses_saved_log(self):
         job = app_module.Job("N_m3u8DL-RE live", ["N_m3u8DL-RE"])
         job.append_log("INFO : Saved live line\n")
@@ -6222,11 +6228,18 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertTrue(app_module.is_unshackle_live_line("━" * 40 + " • 00:35 • Downloaded"))
         self.assertFalse(app_module.is_unshackle_live_line("Using server CDM (PlayReady); no local CDM required"))
 
+    def test_unshackle_status_lines_are_detected(self):
+        self.assertTrue(app_module.is_unshackle_status_line("⠋ Loading Service Config..."))
+        self.assertTrue(app_module.is_unshackle_status_line("\x1b[97mPreparing Remote Service Session..."))
+        self.assertTrue(app_module.is_unshackle_status_line("ESN: NFCDIE-03-TEST"))
+        self.assertFalse(app_module.is_unshackle_status_line("Using server CDM (PlayReady); no local CDM required"))
+
     def test_unshackle_job_uses_pty_for_live_progress(self):
         source = Path(app_module.__file__).read_text(encoding="utf-8")
         self.assertIn("pty.openpty()", source)
         self.assertIn("is_unshackle_live_line(line)", source)
         self.assertIn("parts.pop() if parts else combined", source)
+        self.assertIn("self.append_log(cleaned + \"\\n\")", source)
 
 
 if __name__ == "__main__":
