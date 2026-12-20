@@ -1,6 +1,10 @@
 import base64
 import gzip
 import json
+try:
+    import pty
+except ImportError:
+    pty = None
 import os
 import queue
 import re
@@ -29,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.98-dev"
-APP_DISPLAY_VERSION = "2.0.98-dev"
+APP_VERSION = "2.0.99-dev"
+APP_DISPLAY_VERSION = "2.0.99-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1342,6 +1346,15 @@ def parse_unshackle_stream_line(raw, kind):
         "details": " · ".join(details),
         "raw": line,
     }
+
+
+def is_unshackle_live_line(raw):
+    line = clean_log_line(raw)
+    return bool(
+        UNSHACKLE_GROUP_PATTERN.match(line)
+        or UNSHACKLE_BRANCH_PATTERN.match(line)
+        or UNSHACKLE_TRACK_PROGRESS_PATTERN.search(line)
+    )
 
 
 def stream_language(text):
@@ -6926,40 +6939,81 @@ class UnshackleJob(Job):
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
+        env["COLUMNS"] = "80"
+        env["LINES"] = "50"
+        master_fd = None
+        slave_fd = None
         try:
-            self.proc = subprocess.Popen(
-                self.argv,
-                cwd=str(DOWNLOAD_DIR),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                bufsize=1,
-                env=env,
-            )
-            if self.proc.stdout is not None and hasattr(self.proc.stdout, "fileno"):
+            def handle_line(raw):
+                line = raw.strip()
+                if not line:
+                    return
+                self.observe_unshackle(line)
+                cleaned = clean_log_line(line)
+                important = re.match(
+                    r"^(?:Multiplexing|Track downloads finished|Processed all titles)\b",
+                    cleaned,
+                    re.I,
+                )
+                if is_unshackle_live_line(line) and not important:
+                    return
+                self.append_log(line + "\n")
+                self.output.put(("log", line + "\n"))
+
+            if pty is not None:
+                master_fd, slave_fd = pty.openpty()
+                self.proc = subprocess.Popen(
+                    self.argv,
+                    cwd=str(DOWNLOAD_DIR),
+                    stdin=subprocess.DEVNULL,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    env=env,
+                )
+                os.close(slave_fd)
+                slave_fd = None
                 carry = ""
                 while True:
-                    data = os.read(self.proc.stdout.fileno(), 8192)
+                    try:
+                        data = os.read(master_fd, 8192)
+                    except OSError:
+                        break
                     if not data:
                         break
                     combined = carry + data.decode("utf-8", errors="replace")
-                    for line in re.split(r"[\r\n]+", combined):
-                        line = line.strip()
-                        if not line:
-                            continue
-                        self.observe_unshackle(line)
-                        self.append_log(line + "\n")
-                        self.output.put(("log", line + "\n"))
-                    carry = combined[-200:]
-            elif self.proc.stdout is not None:
-                for line in self.proc.stdout:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    self.observe_unshackle(line)
-                    self.append_log(line + "\n")
-                    self.output.put(("log", line + "\n"))
+                    parts = re.split(r"[\r\n]+", combined)
+                    carry = parts.pop() if parts else combined
+                    for line in parts:
+                        handle_line(line)
+                if carry.strip():
+                    handle_line(carry)
+                os.close(master_fd)
+                master_fd = None
+            else:
+                self.proc = subprocess.Popen(
+                    self.argv,
+                    cwd=str(DOWNLOAD_DIR),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    bufsize=1,
+                    env=env,
+                )
+                if self.proc.stdout is not None and hasattr(self.proc.stdout, "fileno"):
+                    carry = ""
+                    while True:
+                        data = os.read(self.proc.stdout.fileno(), 8192)
+                        if not data:
+                            break
+                        combined = carry + data.decode("utf-8", errors="replace")
+                        parts = re.split(r"[\r\n]+", combined)
+                        carry = parts.pop() if parts else combined
+                        for line in parts:
+                            handle_line(line)
+                elif self.proc.stdout is not None:
+                    for line in self.proc.stdout:
+                        handle_line(line)
             self.returncode = self.proc.wait()
             if self.status != "cancelled":
                 if self.returncode == 0:
@@ -6979,6 +7033,13 @@ class UnshackleJob(Job):
                 self.status = "failed"
                 self.phase = "gefaald"
         finally:
+            for descriptor in (master_fd, slave_fd):
+                if descriptor is None:
+                    continue
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
             self.finished = time.time()
             self.close_log()
             self.output.put(("status", self.info()))

@@ -6175,6 +6175,18 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("'stream.chapter':", i18n)
         self.assertIn("'stream.attachment':", i18n)
 
+    def test_unshackle_live_lines_are_detected(self):
+        self.assertTrue(app_module.is_unshackle_live_line("1 Video"))
+        self.assertTrue(app_module.is_unshackle_live_line("└── [DD+] | nl | 5.1 | 640 kb/s | Dutch"))
+        self.assertTrue(app_module.is_unshackle_live_line("━" * 40 + " • 00:35 • Downloaded"))
+        self.assertFalse(app_module.is_unshackle_live_line("Using server CDM (PlayReady); no local CDM required"))
+
+    def test_unshackle_job_uses_pty_for_live_progress(self):
+        source = Path(app_module.__file__).read_text(encoding="utf-8")
+        self.assertIn("pty.openpty()", source)
+        self.assertIn("is_unshackle_live_line(line)", source)
+        self.assertIn("parts.pop() if parts else combined", source)
+
 
 if __name__ == "__main__":
     unittest.main()
