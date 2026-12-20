@@ -63,6 +63,15 @@ URL_NEW = '''        have_keys = bool(getattr(drm, "content_keys", None))
         )
 '''
 
+READ_OLD = 'READ_TIMEOUT = 30\n'
+READ_NEW = 'READ_TIMEOUT = 120\n'
+
+REQUESTS_OLD = '        kwargs.setdefault("timeout", (CONNECT_TIMEOUT, READ_TIMEOUT))\n'
+
+REQUESTS_NEW = '''        read_timeout = config.network.get("read_timeout") or READ_TIMEOUT
+        kwargs.setdefault("timeout", (CONNECT_TIMEOUT, read_timeout))
+'''
+
 
 def apply(path: Path, old: str, new: str, label: str) -> None:
     text = path.read_text(encoding="utf-8")
@@ -75,3 +84,5 @@ def apply(path: Path, old: str, new: str, label: str) -> None:
 
 apply(TRACK_FILE, TRACK_OLD, TRACK_NEW, "get_init_segment")
 apply(URL_FILE, URL_OLD, URL_NEW, "download_track")
+apply(Path(os.environ.get("UNSHACKLE_REQUESTS_FILE", UNSHACKLE_DIR / "core/downloaders/requests.py")), READ_OLD, READ_NEW, "read_timeout_default")
+apply(Path(os.environ.get("UNSHACKLE_REQUESTS_FILE", UNSHACKLE_DIR / "core/downloaders/requests.py")), REQUESTS_OLD, REQUESTS_NEW, "requests_transport_timeout")

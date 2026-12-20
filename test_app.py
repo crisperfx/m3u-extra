@@ -4445,6 +4445,8 @@ class StaticAssetTests(unittest.TestCase):
         patch = root.joinpath("patches/patch_unshackle.py").read_text(encoding="utf-8")
         self.assertIn('headers={"Range": "bytes=0-1"}, stream=True', patch)
         self.assertIn('have_keys = bool(getattr(drm, "content_keys", None))', patch)
+        self.assertIn('READ_TIMEOUT = 120', patch)
+        self.assertIn('config.network.get("read_timeout")', patch)
         self.assertIn("EXPOSE 8000 7681", dockerfile)
         self.assertIn('ENTRYPOINT ["/usr/local/bin/start-app.sh"]', dockerfile)
         self.assertIn('"${TERMINAL_PORT:-7681}:${TERMINAL_PORT:-7681}"', compose)
