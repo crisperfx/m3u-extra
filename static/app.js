@@ -30,6 +30,8 @@ const tabPanels = {
 };
 const terminalFrame = document.getElementById('terminal-frame');
 const terminalHint = document.getElementById('terminal-hint');
+const terminalLinkWrap = document.getElementById('terminal-link-wrap');
+const terminalLink = document.getElementById('terminal-link');
 
 const youtubeUrlEl = document.getElementById('youtube-url');
 const youtubeTitleEl = document.getElementById('youtube-title');
@@ -986,9 +988,14 @@ async function ensureTerminal() {
       terminalHint.hidden = false;
       return;
     }
-    const url = config.url || `http://${window.location.hostname}:${config.port || 7681}/`;
+    const url = config.url || `${window.location.protocol}//${window.location.hostname}:${config.port || 7681}/`;
     terminalFrame.src = url;
     terminalFrame.hidden = false;
+    if (terminalLink && terminalLinkWrap) {
+      terminalLink.href = url;
+      terminalLink.textContent = url;
+      terminalLinkWrap.hidden = false;
+    }
     terminalLoaded = true;
   } catch (e) {
     terminalHint.textContent = e.message;

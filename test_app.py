@@ -4438,7 +4438,7 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('"${TERMINAL_PORT:-7681}:${TERMINAL_PORT:-7681}"', compose)
         self.assertIn('"${UNSHACKLE_DIR:-./unshackle}:/unshackle"', compose)
         self.assertIn("WEB_USER}:${WEB_PASSWORD}", script)
-        self.assertIn("cd /unshackle", script)
+        self.assertIn("-w /unshackle", script)
 
     def test_mobile_bottom_nav_css_present(self):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
