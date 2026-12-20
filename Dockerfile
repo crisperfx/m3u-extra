@@ -106,6 +106,10 @@ RUN python -m venv /opt/unshackle \
   && ln -sf /opt/unshackle/bin/unshackle /usr/local/bin/unshackle \
   && test -x /usr/local/bin/unshackle
 
+COPY patches/patch_unshackle.py /tmp/patch_unshackle.py
+RUN /opt/unshackle/bin/python /tmp/patch_unshackle.py \
+  && rm -f /tmp/patch_unshackle.py
+
 RUN case "${TARGETARCH:-amd64}" in amd64) shakaarch=x64 ;; arm64) shakaarch=arm64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac \
   && curl -fsSL "https://github.com/shaka-project/shaka-packager/releases/download/v${SHAKA_PACKAGER_VERSION}/packager-linux-${shakaarch}" -o /usr/local/bin/packager \
   && chmod 0755 /usr/local/bin/packager \

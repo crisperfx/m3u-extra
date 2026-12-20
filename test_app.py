@@ -4433,8 +4433,18 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("ca-certificates curl git unzip xz-utils", dockerfile)
         self.assertIn("ttyd.${ttydarch}", dockerfile)
         self.assertIn("packager-linux-${shakaarch}", dockerfile)
+        self.assertIn(
+            'RUN case "${TARGETARCH:-amd64}" in amd64) shakaarch=x64 ;; '
+            "arm64) shakaarch=arm64 ;;",
+            dockerfile,
+        )
         self.assertIn("/opt/unshackle", dockerfile)
         self.assertIn("unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz", dockerfile)
+        self.assertIn("COPY patches/patch_unshackle.py /tmp/patch_unshackle.py", dockerfile)
+        self.assertIn("/opt/unshackle/bin/python /tmp/patch_unshackle.py", dockerfile)
+        patch = root.joinpath("patches/patch_unshackle.py").read_text(encoding="utf-8")
+        self.assertIn('headers={"Range": "bytes=0-1"}, stream=True', patch)
+        self.assertIn('have_keys = bool(getattr(drm, "content_keys", None))', patch)
         self.assertIn("EXPOSE 8000 7681", dockerfile)
         self.assertIn('ENTRYPOINT ["/usr/local/bin/start-app.sh"]', dockerfile)
         self.assertIn('"${TERMINAL_PORT:-7681}:${TERMINAL_PORT:-7681}"', compose)
