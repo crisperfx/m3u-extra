@@ -33,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.99-dev"
-APP_DISPLAY_VERSION = "2.0.99-dev"
+APP_VERSION = "2.0.100-dev"
+APP_DISPLAY_VERSION = "2.0.100-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -506,6 +506,12 @@ PROGRESS_LINE_PATTERN = re.compile(
     r"^(Vid|Aud|Sub|Text)\s+(.+?)\s*(?:-{3,}\s*)?(\d+)\s*/\s*(\d+)\s+(\d+(?:\.\d+)?)\s*%\s*(.*)$",
     re.I,
 )
+SEGMENT_PART_PATTERN = re.compile(r"\s*[\(\[]\s*\d+\s*/\s*\d+\s*[\)\]]", re.I)
+PROGRESS_STATUS_WORD_PATTERN = re.compile(
+    r"\s*(?:Downloading|Decrypting|Merging|Extracting|Downloaded|Decrypted|SKIPPED)\b.*$",
+    re.I,
+)
+STANDALONE_PERCENT_PATTERN = re.compile(r"^\d{1,3}(?:\.\d+)?\s*%$")
 STREAM_STATUS_BAR_PATTERN = re.compile(
     r"^(?:\d{2}:\d{2}:\d{2}\.\d{3}\s+\w+\s*:\s*)?"
     r"(Vid|Aud|Sub|Text)\b.*"
@@ -1431,6 +1437,13 @@ def parse_stream_line(raw):
     }
 
 
+def normalize_progress_label(value):
+    label = SEGMENT_PART_PATTERN.sub("", value)
+    label = PROGRESS_STATUS_WORD_PATTERN.sub("", label)
+    label = re.sub(r"[\s━─—-]+$", "", label).strip()
+    return re.sub(r"\s+", " ", label)
+
+
 def parse_progress_line(raw):
     line = clean_log_line(raw)
     match = PROGRESS_LINE_PATTERN.match(line)
@@ -1439,12 +1452,12 @@ def parse_progress_line(raw):
     kind = STREAM_KIND_MAP[match.group(1).lower()]
     return {
         "kind": kind,
-        "label": match.group(2).strip(),
+        "label": normalize_progress_label(match.group(2)),
         "current": int(match.group(3)),
         "total": int(match.group(4)),
         "percent": float(match.group(5)),
         "tail": match.group(6).strip(),
-        "text": line,
+        "text": SEGMENT_PART_PATTERN.sub("", line).strip(),
     }
 
 
@@ -1457,8 +1470,7 @@ def normalize_progress_item(item):
 
 
 def progress_key(item):
-    label = re.sub(r"[\s━─—-]+$", "", item.get("label", "")).strip()
-    return (item.get("kind"), re.sub(r"\s+", " ", label).lower())
+    return (item.get("kind"), normalize_progress_label(item.get("label", "")).lower())
 
 
 def stream_progress_percent(item):
@@ -5713,7 +5725,12 @@ class Job:
         existing = next((item for item in items if progress_key(item) == key), None)
         previous = existing.get("current", 0) if existing else 0
         if existing:
+            previous_percent = existing.get("percent", 0)
+            previous_current = existing.get("current", 0)
             existing.update(parsed)
+            existing["percent"] = max(previous_percent, existing["percent"])
+            existing["current"] = max(previous_current, existing["current"])
+            normalize_progress_item(existing)
             current = existing
         else:
             items.append(parsed)
@@ -6859,7 +6876,12 @@ class UnshackleJob(Job):
                         self._unshackle_current = item
 
         fallback = PROGRESS_PATTERN.search(line)
-        if fallback and not progress_match and not self._unshackle_items:
+        if (
+            fallback
+            and not progress_match
+            and not self._unshackle_items
+            and not STANDALONE_PERCENT_PATTERN.match(line)
+        ):
             progress = min(100, max(0, int(float(fallback.group(1)))))
             if progress != self.progress:
                 self.progress = progress

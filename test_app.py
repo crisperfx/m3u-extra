@@ -97,6 +97,15 @@ class StreamParsingTests(unittest.TestCase):
         self.assertEqual(parsed["language_code"], "nld")
         self.assertIn("stpp", parsed["details"])
 
+    def test_segment_suffix_is_removed_from_progress_label(self):
+        parsed = app_module.parse_progress_line(
+            "Vid 1920x1080 | 5971 Kbps | 23.976 (1/14) Downloading "
+            + "━" * 30
+            + " 171/198 86.36% 1015.41MB/1.15GB 30.57MBps 00:00:02"
+        )
+        self.assertEqual(parsed["label"], "1920x1080 | 5971 Kbps | 23.976")
+        self.assertNotIn("(1/14)", parsed["text"])
+
     def test_parse_flemish_audio_line(self):
         parsed = app_module.parse_stream_line("Aud eac-3 | Flemish | nl-BE | 6CH")
         self.assertEqual(parsed["language"], "Vlaams")
@@ -207,6 +216,26 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(job.info()["progress"], 25)
         job.observe("Aud 640 Kbps | Surround | eng | F801CH --- 50/100 50.00%\n")
         self.assertEqual(job.info()["progress"], 37)
+
+    def test_segmented_progress_updates_one_track_row(self):
+        job = app_module.Job("x", ["N_m3u8DL-RE"])
+        first = (
+            "Vid 1920x1080 | 5971 Kbps | 23.976 (1/14) Downloading "
+            + "━" * 30
+            + " 171/198 86.36% 1015.41MB/1.15GB 30.57MBps 00:00:02"
+        )
+        last = (
+            "Vid 1920x1080 | 5971 Kbps | 23.976 (14/14) Downloading "
+            + "━" * 30
+            + " 197/198 99.52% 1017.37MB/1.02GB 678.09KBps 00:00:00"
+        )
+        job.observe(first + "\n")
+        job.observe(last + "\n")
+        video = job.info()["progress_streams"]["video"]
+        self.assertEqual(len(video), 1)
+        self.assertEqual(video[0]["percent"], 100.0)
+        self.assertNotIn("(1/14)", video[0]["text"])
+        self.assertNotIn("(14/14)", video[0]["text"])
 
     def test_merging_lines_are_ignored(self):
         self.assertIsNone(app_module.parse_progress_line(MERGING_LOG.splitlines()[1]))
@@ -5944,6 +5973,17 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertEqual(job.info()["active_stream"]["kind"], "video")
         self.assertEqual(job.title, "NF 80218003 S02E05")
 
+    def test_unshackle_ignores_standalone_percent_lines(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        job.observe_unshackle("100%")
+        self.assertEqual(job.info()["progress_streams"]["video"], [])
+        self.assertIsNone(job.info()["active_stream"])
+
     def test_build_unshackle_argv_with_netflix_flags(self):
         with mock.patch.object(
             app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
@@ -6165,11 +6205,12 @@ class UnshackleJobTests(unittest.TestCase):
             self.assertEqual(job.save_dir, tagged)
             self.assertEqual(job.folder_name, tagged.name)
 
-    def test_unshackle_progress_blocks_are_rendered_in_task_list(self):
+    def test_progress_blocks_are_rendered_for_every_provider(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         streams = app_module.STATIC_DIR.joinpath("streams.js").read_text(encoding="utf-8")
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
-        self.assertIn("job.engine === 'unshackle'", js)
+        self.assertIn("window.renderStreamProgress(job)", js)
+        self.assertNotIn("job.kind === 'youtube' || job.engine === 'unshackle'", js)
         self.assertIn("['chapter', 'stream.chapter']", streams)
         self.assertIn("['attachment', 'stream.attachment']", streams)
         self.assertIn("'stream.chapter':", i18n)
