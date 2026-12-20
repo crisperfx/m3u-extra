@@ -72,6 +72,23 @@ REQUESTS_NEW = '''        read_timeout = config.network.get("read_timeout") or R
         kwargs.setdefault("timeout", (CONNECT_TIMEOUT, read_timeout))
 '''
 
+PROBE_OLD = '''    headers = {**(kwargs.get("headers") or {}), "Range": "bytes=0-0"}
+    if not any(str(k).lower() == "accept-encoding" for k in headers):
+        headers["Accept-Encoding"] = "identity"
+    rest = {k: v for k, v in kwargs.items() if k != "headers"}
+    try:
+        resp = transport_for(session).get(url, headers=headers, **rest)
+'''
+
+PROBE_NEW = '''    headers = {**(kwargs.get("headers") or {}), "Range": "bytes=0-1"}
+    if not any(str(k).lower() == "accept-encoding" for k in headers):
+        headers["Accept-Encoding"] = "identity"
+    rest = {k: v for k, v in kwargs.items() if k != "headers"}
+    rest["timeout"] = (10, 10)
+    try:
+        resp = transport_for(session).get(url, headers=headers, **rest)
+'''
+
 
 def apply(path: Path, old: str, new: str, label: str) -> None:
     text = path.read_text(encoding="utf-8")
@@ -86,3 +103,4 @@ apply(TRACK_FILE, TRACK_OLD, TRACK_NEW, "get_init_segment")
 apply(URL_FILE, URL_OLD, URL_NEW, "download_track")
 apply(Path(os.environ.get("UNSHACKLE_REQUESTS_FILE", UNSHACKLE_DIR / "core/downloaders/requests.py")), READ_OLD, READ_NEW, "read_timeout_default")
 apply(Path(os.environ.get("UNSHACKLE_REQUESTS_FILE", UNSHACKLE_DIR / "core/downloaders/requests.py")), REQUESTS_OLD, REQUESTS_NEW, "requests_transport_timeout")
+apply(Path(os.environ.get("UNSHACKLE_REQUESTS_FILE", UNSHACKLE_DIR / "core/downloaders/requests.py")), PROBE_OLD, PROBE_NEW, "probe_ranged")
