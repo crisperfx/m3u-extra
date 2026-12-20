@@ -6240,6 +6240,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("is_unshackle_live_line(line)", source)
         self.assertIn("parts.pop() if parts else combined", source)
         self.assertIn("self.append_log(cleaned + \"\\n\")", source)
+        self.assertIn("nonlocal last_logged", source)
 
 
 if __name__ == "__main__":
