@@ -31,6 +31,7 @@
     <div class="tabs" role="tablist" aria-label="Download engine">
       <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">Streamhub</button>
       <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">VideoHub</button>
+      <button type="button" class="tab" id="tab-unshackle" data-tab="unshackle" role="tab" aria-selected="false" data-i18n="tab.unshackle">Unshackle</button>
       <button type="button" class="tab" id="tab-terminal" data-tab="terminal" role="tab" aria-selected="false" data-i18n="tab.terminal">Terminal</button>
     </div>
 
@@ -119,6 +120,42 @@
       <details class="hint">
         <summary data-i18n="youtube.hintTitle">Hoe werkt dit?</summary>
         <p data-i18n="youtube.hintBody">Plak een VideoHub-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag terecht en gebruiken een aparte VideoHub-wachtrij.</p>
+      </details>
+    </section>
+
+    <section class="panel command-panel tab-panel" id="panel-unshackle" role="tabpanel" aria-labelledby="tab-unshackle" hidden>
+      <div class="panel-head">
+        <div>
+          <span class="eyebrow" data-i18n="panel.newTask">Nieuwe taak</span>
+          <h2 data-i18n="panel.unshackle">Unshackle-download</h2>
+        </div>
+      </div>
+      <div class="youtube-form">
+        <label class="youtube-field wide">
+          <span data-i18n="unshackle.service">Service</span>
+          <input id="unshackle-service" class="text-box" type="text" value="NF" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="youtube-field wide">
+          <span data-i18n="unshackle.title">Titel of ID</span>
+          <input id="unshackle-title" class="text-box" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="unshackle.titlePlaceholder" placeholder="Bijvoorbeeld 81446288">
+        </label>
+        <label class="youtube-field">
+          <span data-i18n="unshackle.remote">Remote service</span>
+          <input id="unshackle-remote" type="checkbox" checked>
+        </label>
+        <label class="youtube-field">
+          <span data-i18n="unshackle.localProxy">Local proxy</span>
+          <input id="unshackle-local-proxy" type="checkbox" checked>
+        </label>
+      </div>
+      <div class="toolbar">
+        <button id="unshackle-start" class="btn primary" data-i18n="action.start">Start download</button>
+        <button id="unshackle-queueJob" class="btn subtle" data-i18n="action.queue">In wachtrij</button>
+      </div>
+      <p id="unshackle-error" class="error"></p>
+      <details class="hint">
+        <summary data-i18n="unshackle.hintTitle">Hoe werkt dit?</summary>
+        <p data-i18n-html="unshackle.hintBody">Gebruik <code>--remote --local-proxy</code> zodat service-verkeer via deze machine loopt. Netflix-decryptie gebruikt <code>shaka-packager</code>; bestanden komen in <code>/downloads</code> terecht.</p>
       </details>
     </section>
 

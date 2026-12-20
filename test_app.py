@@ -4390,7 +4390,7 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="panel-terminal"', html)
         self.assertIn('id="terminal-frame"', html)
         self.assertIn("terminal: document.getElementById('panel-terminal')", js)
-        self.assertIn("name === 'youtube' || name === 'terminal'", js)
+        self.assertIn("['youtube', 'unshackle', 'terminal'].includes(name)", js)
         self.assertIn("'tab.terminal'", i18n)
         self.assertIn("'terminal.disabled'", i18n)
 
@@ -4562,9 +4562,9 @@ class StaticAssetTests(unittest.TestCase):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         self.assertIn("let activeTab = 'ndl';", js)
         self.assertIn("activeTab = target;", js)
-        self.assertIn("panel.hidden = activeTab !== kind", js)
+        self.assertIn("panel.hidden = visibleTab !== kind || waiting.length === 0;", js)
         self.assertIn("panel.hidden = key !== target", js)
-        self.assertIn("const visible = files.filter(file => (file.kind || 'ndl') === activeTab);", js)
+        self.assertIn("const fileKind = activeTab === 'youtube' ? 'youtube' : 'ndl';", js)
         self.assertIn("renderFiles(lastFiles);", js)
 
     def test_task_lists_are_split_by_kind(self):
@@ -5791,6 +5791,75 @@ class NetflixResolverTests(unittest.TestCase):
             result, 'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
         )
         self.assertTrue(any("geen device gevonden" in note for note in notes))
+
+
+class UnshackleJobTests(unittest.TestCase):
+    def test_build_unshackle_argv_uses_remote_and_local_proxy(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv("NF", "81446288")
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "dl",
+                "--remote",
+                "--local-proxy",
+                "--output",
+                "/downloads",
+                "NF",
+                "81446288",
+            ],
+        )
+
+    def test_build_unshackle_argv_local_proxy_forces_remote(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF", "81446288", remote=False, local_proxy=True
+            )
+        self.assertIn("--remote", argv)
+        self.assertIn("--local-proxy", argv)
+
+    def test_build_unshackle_argv_rejects_unsafe_title(self):
+        with self.assertRaises(ValueError):
+            app_module.build_unshackle_argv("NF", "--help")
+        with self.assertRaises(ValueError):
+            app_module.build_unshackle_argv("NF", "81446288; rm -rf /")
+
+    def test_unshackle_job_endpoint_queues_local_proxy_task(self):
+        with mock.patch.object(app_module, "_jobs", {}), mock.patch.object(
+            app_module, "load_settings", return_value={"auto_start": True}
+        ):
+            response = app_module.app.test_client().post(
+                "/api/unshackle/jobs",
+                json={
+                    "service": "NF",
+                    "title": "81446288",
+                    "remote": True,
+                    "local_proxy": True,
+                    "queue": True,
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        info = response.get_json()
+        self.assertEqual(info["kind"], "ndl")
+        self.assertEqual(info["engine"], "unshackle")
+        self.assertIn("--local-proxy", info["command"])
+        self.assertEqual(info["unshackle"]["service"], "NF")
+
+    def test_index_has_unshackle_tab(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn('data-tab="unshackle"', html)
+        self.assertIn('id="panel-unshackle"', html)
+        self.assertIn("unshackle: document.getElementById('panel-unshackle')", js)
+        self.assertIn("async function submitUnshackle(queue)", js)
+        self.assertIn("'tab.unshackle'", i18n)
+        self.assertIn("'unshackle.localProxy'", i18n)
 
 
 if __name__ == "__main__":

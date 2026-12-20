@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.92-dev"
-APP_DISPLAY_VERSION = "2.0.92-dev"
+APP_VERSION = "2.0.93-dev"
+APP_DISPLAY_VERSION = "2.0.93-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -50,6 +50,22 @@ FFPROBE_BINARY = (
     or str(Path(FFMPEG_BINARY).with_name("ffprobe"))
 )
 MP4DECRYPT_BINARY = os.environ.get("MP4DECRYPT_BINARY", "/usr/local/bin/mp4decrypt")
+UNSHACKLE_BINARY = os.environ.get("UNSHACKLE_BINARY", "/usr/local/bin/unshackle")
+SHAKA_PACKAGER_BINARY = os.environ.get(
+    "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
+)
+UNSHACKLE_REMOTE = os.environ.get("UNSHACKLE_REMOTE", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+UNSHACKLE_LOCAL_PROXY = os.environ.get("UNSHACKLE_LOCAL_PROXY", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 PORT = int(os.environ.get("PORT", "8000"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "3"))
 WEB_USER = os.environ.get("WEB_USER")
@@ -5557,6 +5573,7 @@ class Job:
         return {
             "id": self.id,
             "kind": self.kind,
+            "engine": getattr(self, "engine", self.kind),
             "command": self.command,
             "title": self.title,
             "save_dir": str(self.save_dir) if self.save_dir else None,
@@ -6337,6 +6354,12 @@ def health():
                 YOUTUBE_COOKIES_FILE and Path(YOUTUBE_COOKIES_FILE).is_file()
             ),
             "youtube_proxy": bool(YOUTUBE_PROXY),
+            "unshackle_binary": UNSHACKLE_BINARY,
+            "unshackle_remote": bool(UNSHACKLE_REMOTE),
+            "unshackle_local_proxy": bool(UNSHACKLE_LOCAL_PROXY),
+            "shaka_packager": bool(
+                Path(SHAKA_PACKAGER_BINARY).is_file() or shutil.which("shaka-packager")
+            ),
             "download_dir": str(DOWNLOAD_DIR),
             "max_concurrent": MAX_CONCURRENT,
             "playready_device": bool(playready_device_path()),
@@ -6365,6 +6388,170 @@ def queued_count(kind):
         for item in _jobs.values()
         if job_kind(item) == kind and item.status in ("queued", "needs_selection")
     )
+
+
+def build_unshackle_argv(service, title, remote=None, local_proxy=None):
+    service = str(service or "").strip()
+    title = str(title or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", service):
+        raise ValueError("Ongeldige unshackle-service")
+    if not title or len(title) > 300 or title.startswith("-") or re.search(r"\s", title):
+        raise ValueError("Ongeldige unshackle-titel of -ID")
+    remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
+    local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
+    if local_proxy:
+        remote = True
+    argv = [UNSHACKLE_BINARY, "dl"]
+    if remote:
+        argv.append("--remote")
+    if local_proxy:
+        argv.append("--local-proxy")
+    argv.extend(["--output", str(DOWNLOAD_DIR), service, title])
+    return argv
+
+
+class UnshackleJob(Job):
+    def __init__(self, argv, service, title, remote, local_proxy):
+        super().__init__(shlex.join(argv), argv, title_override=title)
+        self.kind = "ndl"
+        self.engine = "unshackle"
+        self.unshackle = {
+            "service": service,
+            "title": title,
+            "remote": bool(remote),
+            "local_proxy": bool(local_proxy),
+        }
+        self.title = title
+        self.title_override = title
+        self.needs_stream_selection = False
+        self.key_kids = {}
+        self.key_value_kids = {}
+        self.manifest_kids = {}
+        self.save_dir = DOWNLOAD_DIR
+        self.save_name = None
+        self.folder_name = None
+
+    def info(self):
+        data = super().info()
+        data["engine"] = "unshackle"
+        data["unshackle"] = dict(self.unshackle)
+        return data
+
+    def observe_unshackle(self, raw):
+        line = ANSI_PATTERN.sub("", raw).strip()
+        if not line:
+            return
+        lowered = line.lower()
+        phase = None
+        if "licens" in lowered:
+            phase = "licentie"
+        elif "decrypt" in lowered or "shaka" in lowered:
+            phase = "decrypteren"
+        elif "mux" in lowered or "merge" in lowered:
+            phase = "muxen"
+        elif "download" in lowered or "%" in line:
+            phase = "downloaden"
+        changed = False
+        if phase and phase != self.phase:
+            self.phase = phase
+            changed = True
+        match = PROGRESS_PATTERN.search(line)
+        if match:
+            progress = min(100, max(0, int(float(match.group(1)))))
+            if progress != self.progress:
+                self.progress = progress
+                changed = True
+        if line[-200:] != self.detail:
+            self.detail = line[-200:]
+            changed = True
+        if changed:
+            self.output.put(("status", self.info()))
+
+    def _run(self):
+        self.started = time.time()
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["TERM"] = "xterm"
+        try:
+            self.proc = subprocess.Popen(
+                self.argv,
+                cwd=str(DOWNLOAD_DIR),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                bufsize=1,
+                env=env,
+            )
+            if self.proc.stdout is not None and hasattr(self.proc.stdout, "fileno"):
+                carry = ""
+                while True:
+                    data = os.read(self.proc.stdout.fileno(), 8192)
+                    if not data:
+                        break
+                    combined = carry + data.decode("utf-8", errors="replace")
+                    for line in re.split(r"[\r\n]+", combined):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        self.observe_unshackle(line)
+                        self.append_log(line + "\n")
+                        self.output.put(("log", line + "\n"))
+                    carry = combined[-200:]
+            elif self.proc.stdout is not None:
+                for line in self.proc.stdout:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    self.observe_unshackle(line)
+                    self.append_log(line + "\n")
+                    self.output.put(("log", line + "\n"))
+            self.returncode = self.proc.wait()
+            if self.status != "cancelled":
+                if self.returncode == 0:
+                    self.status = "done"
+                    self.phase = "klaar"
+                    self.progress = 100
+                else:
+                    self.status = "failed"
+                    self.phase = "gefaald"
+        except Exception as exc:
+            self.returncode = 1
+            message = f"[webserver] unshackle-taak mislukt: {exc}\n"
+            self.append_log(message)
+            self.output.put(("log", message))
+            if self.status != "cancelled":
+                self.status = "failed"
+                self.phase = "gefaald"
+        finally:
+            self.finished = time.time()
+            self.close_log()
+            self.output.put(("status", self.info()))
+            self.output.put(("end", None))
+            pump_queue_once(self.kind)
+
+
+def enqueue_unshackle_job(service, title, remote=None, local_proxy=None, queue=None):
+    argv = build_unshackle_argv(service, title, remote=remote, local_proxy=local_proxy)
+    service = str(service or "").strip()
+    title = str(title or "").strip()
+    remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
+    local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
+    if local_proxy:
+        remote = True
+    if queue is None:
+        queue = not bool(load_settings().get("auto_start", True))
+    with _jobs_lock:
+        if not queue and running_count("ndl") >= MAX_CONCURRENT:
+            return None
+        job = UnshackleJob(argv, service, title, remote, local_proxy)
+        if not queue:
+            job.status = "running"
+            job.phase = "initialiseren"
+        _jobs[job.id] = job
+    if not queue:
+        job.launch()
+    return job
 
 
 _MANIFEST_URL_RE = re.compile(r'''https?://[^\s"']+''')
@@ -6661,6 +6848,26 @@ def create_job():
         title_override=title_override,
         license_auth=normalize_license_auth(data.get("license_auth")),
     )
+    if job is None:
+        return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+    return jsonify(job.info()), 201
+
+
+@app.post("/api/unshackle/jobs")
+def create_unshackle_job():
+    data = request.get_json(silent=True) or {}
+    try:
+        job = enqueue_unshackle_job(
+            data.get("service", "NF"),
+            data.get("title") or data.get("id"),
+            remote=None if data.get("remote") is None else bool(data.get("remote")),
+            local_proxy=None
+            if data.get("local_proxy") is None
+            else bool(data.get("local_proxy")),
+            queue=None if data.get("queue") is None else bool(data.get("queue")),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     if job is None:
         return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
     return jsonify(job.info()), 201
@@ -7206,6 +7413,22 @@ def retry_job(job_id):
     if job.status != "failed":
         return jsonify({"error": "Alleen gefaalde taken kunnen opnieuw"}), 409
     info = job.info()
+    if info.get("engine") == "unshackle":
+        unshackle = info.get("unshackle") or {}
+        try:
+            retried = enqueue_unshackle_job(
+                unshackle.get("service", "NF"),
+                unshackle.get("title"),
+                remote=unshackle.get("remote"),
+                local_proxy=unshackle.get("local_proxy"),
+                queue=True,
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if retried is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        activate_queue(job_kind(retried))
+        return jsonify(retried.info()), 201
     if info.get("kind") == "youtube":
         youtube = info.get("youtube") or {}
         try:
