@@ -60,6 +60,7 @@ ARG FFMPEG_VARIANT=gpl-9.1
 ARG DENO_VERSION=2.9.8
 ARG TTYD_VERSION=1.7.7
 ARG UNSHACKLE_REF=dev
+ARG SHAKA_PACKAGER_VERSION=2.6.1
 
 LABEL org.opencontainers.image.source="https://github.com/crisperfx/m3u-extra" \
       org.opencontainers.image.description="Webinterface voor N_m3u8DL-RE en YouTube-downloads"
@@ -104,6 +105,12 @@ RUN python -m venv /opt/unshackle \
   && /opt/unshackle/bin/pip install --no-cache-dir "https://github.com/unshackle-dl/unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz" \
   && ln -sf /opt/unshackle/bin/unshackle /usr/local/bin/unshackle \
   && test -x /usr/local/bin/unshackle
+
+RUN case "${TARGETARCH:-amd64}" in amd64) shakaarch=x64 ;; arm64) shakaarch=arm64 ;; *) echo "unsupported arch ${TARGETARCH}" >&2; exit 1 ;; esac \
+  && curl -fsSL "https://github.com/shaka-project/shaka-packager/releases/download/v${SHAKA_PACKAGER_VERSION}/packager-linux-${shakaarch}" -o /usr/local/bin/packager \
+  && chmod 0755 /usr/local/bin/packager \
+  && ln -sf /usr/local/bin/packager /usr/local/bin/shaka-packager \
+  && packager --version
 
 COPY --from=ndl-build /out/N_m3u8DL-RE /usr/local/bin/N_m3u8DL-RE
 
