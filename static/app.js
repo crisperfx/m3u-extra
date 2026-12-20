@@ -26,7 +26,6 @@ const tabButtons = Array.from(document.querySelectorAll('.tab'));
 const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
   youtube: document.getElementById('panel-youtube'),
-  unshackle: document.getElementById('panel-unshackle'),
   terminal: document.getElementById('panel-terminal')
 };
 const terminalFrame = document.getElementById('terminal-frame');
@@ -45,18 +44,6 @@ const youtubeSubtitleLangsField = document.getElementById('youtube-subtitle-lang
 const youtubeStartBtn = document.getElementById('youtube-start');
 const youtubeQueueBtn = document.getElementById('youtube-queueJob');
 const youtubeErrorEl = document.getElementById('youtube-error');
-
-const unshackleServiceEl = document.getElementById('unshackle-service');
-const unshackleTitleEl = document.getElementById('unshackle-title');
-const unshackleRemoteEl = document.getElementById('unshackle-remote');
-const unshackleLocalProxyEl = document.getElementById('unshackle-local-proxy');
-const unshackleWantedEl = document.getElementById('unshackle-wanted');
-const unshackleQualityEl = document.getElementById('unshackle-quality');
-const unshackleAudioLangsEl = document.getElementById('unshackle-audio-langs');
-const unshackleSubtitleLangsEl = document.getElementById('unshackle-subtitle-langs');
-const unshackleStartBtn = document.getElementById('unshackle-start');
-const unshackleQueueBtn = document.getElementById('unshackle-queueJob');
-const unshackleErrorEl = document.getElementById('unshackle-error');
 
 const T = (key, vars) => (window.t ? window.t(key, vars) : key);
 const TP = value => (window.tp ? window.tp(value) : value);
@@ -855,8 +842,7 @@ function buildYoutubeQueueEditor(job) {
 function renderQueueList(jobs, kind, panel, listEl, countEl) {
   const waiting = jobs.filter(job => (job.kind || 'ndl') === kind && (job.status === 'queued' || job.status === 'needs_selection'));
   if (!panel || !listEl || !countEl) return;
-  const visibleTab = kind === 'ndl' && activeTab === 'unshackle' ? 'ndl' : activeTab;
-  panel.hidden = visibleTab !== kind || waiting.length === 0;
+  panel.hidden = activeTab !== kind || waiting.length === 0;
   countEl.textContent = waiting.length ? `(${waiting.length})` : '';
   listEl.innerHTML = '';
   for (const job of waiting) {
@@ -994,44 +980,6 @@ function showYoutubeError(message) {
   if (youtubeErrorEl) youtubeErrorEl.textContent = message || '';
 }
 
-function showUnshackleError(message) {
-  if (unshackleErrorEl) unshackleErrorEl.textContent = message || '';
-}
-
-async function submitUnshackle(queue) {
-  showUnshackleError('');
-  const title = unshackleTitleEl.value.trim();
-  if (!title) { showUnshackleError(T('error.pasteUnshackle')); return; }
-  unshackleStartBtn.disabled = true;
-  unshackleQueueBtn.disabled = true;
-  try {
-    await api('/api/unshackle/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        service: unshackleServiceEl.value.trim() || 'NF',
-        title,
-        remote: unshackleRemoteEl.checked,
-        local_proxy: unshackleLocalProxyEl.checked,
-        wanted: unshackleWantedEl.value.trim(),
-        quality: unshackleQualityEl.value.trim(),
-        audio_langs: unshackleAudioLangsEl.value.trim(),
-        subtitle_langs: unshackleSubtitleLangsEl.value.trim(),
-        queue
-      })
-    });
-    await refreshJobs();
-    if (window.matchMedia('(max-width: 720px)').matches && busyJobsEl) {
-      busyJobsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  } catch (e) {
-    showUnshackleError(e.message);
-  } finally {
-    unshackleStartBtn.disabled = false;
-    unshackleQueueBtn.disabled = false;
-  }
-}
-
 async function ensureTerminal() {
   if (terminalLoaded || !terminalFrame || !terminalHint) return;
   try {
@@ -1057,7 +1005,7 @@ async function ensureTerminal() {
 }
 
 function switchTab(name) {
-  const target = ['youtube', 'unshackle', 'terminal'].includes(name) ? name : 'ndl';
+  const target = ['youtube', 'terminal'].includes(name) ? name : 'ndl';
   activeTab = target;
   tabButtons.forEach(button => {
     const active = button.dataset.tab === target;
@@ -1133,8 +1081,6 @@ tabButtons.forEach(button => {
 });
 youtubeStartBtn.onclick = () => submitYoutube(false);
 youtubeQueueBtn.onclick = () => submitYoutube(true);
-unshackleStartBtn.onclick = () => submitUnshackle(false);
-unshackleQueueBtn.onclick = () => submitUnshackle(true);
 youtubeSubtitlesEl.addEventListener('change', syncYoutubeSubtitleLangs);
 syncYoutubeSubtitleLangs();
 youtubeUrlEl.addEventListener('blur', fillYoutubeTitle);

@@ -4390,7 +4390,7 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="panel-terminal"', html)
         self.assertIn('id="terminal-frame"', html)
         self.assertIn("terminal: document.getElementById('panel-terminal')", js)
-        self.assertIn("['youtube', 'unshackle', 'terminal'].includes(name)", js)
+        self.assertIn("['youtube', 'terminal'].includes(name)", js)
         self.assertIn("'tab.terminal'", i18n)
         self.assertIn("'terminal.disabled'", i18n)
 
@@ -4562,7 +4562,7 @@ class StaticAssetTests(unittest.TestCase):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         self.assertIn("let activeTab = 'ndl';", js)
         self.assertIn("activeTab = target;", js)
-        self.assertIn("panel.hidden = visibleTab !== kind || waiting.length === 0;", js)
+        self.assertIn("panel.hidden = activeTab !== kind || waiting.length === 0;", js)
         self.assertIn("panel.hidden = key !== target", js)
         self.assertIn("const fileKind = activeTab === 'youtube' ? 'youtube' : 'ndl';", js)
         self.assertIn("renderFiles(lastFiles);", js)
@@ -5850,25 +5850,83 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("--local-proxy", info["command"])
         self.assertEqual(info["unshackle"]["service"], "NF")
 
-    def test_index_has_unshackle_tab(self):
+    def test_index_has_no_separate_unshackle_tab(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
-        self.assertIn('data-tab="unshackle"', html)
-        self.assertIn('id="panel-unshackle"', html)
-        self.assertIn("unshackle: document.getElementById('panel-unshackle')", js)
-        self.assertIn("async function submitUnshackle(queue)", js)
-        self.assertIn("'tab.unshackle'", i18n)
-        self.assertIn("'unshackle.localProxy'", i18n)
-        for control in (
-            "unshackle-wanted",
-            "unshackle-quality",
-            "unshackle-audio-langs",
-            "unshackle-subtitle-langs",
+        self.assertNotIn('data-tab="unshackle"', html)
+        self.assertNotIn('id="panel-unshackle"', html)
+        self.assertNotIn("panel-unshackle", js)
+        self.assertNotIn("submitUnshackle", js)
+        self.assertNotIn("'tab.unshackle'", i18n)
+        self.assertNotIn("'unshackle.localProxy'", i18n)
+        self.assertIn("unshackle dl", html)
+        self.assertIn("unshackle dl", i18n)
+        self.assertIn("await api('/api/jobs'", js)
+
+    def test_parse_unshackle_command_from_streamhub(self):
+        options = app_module.parse_unshackle_command(
+            "unshackle dl -q 720p -al nl -sl en,nl,fr --remote --local-proxy -w S02E05 NF 80218003"
+        )
+        self.assertEqual(
+            options,
+            {
+                "service": "NF",
+                "title": "80218003",
+                "remote": True,
+                "local_proxy": True,
+                "wanted": "S02E05",
+                "audio_langs": "nl",
+                "subtitle_langs": "en,nl,fr",
+                "quality": "720p",
+            },
+        )
+
+    def test_parse_unshackle_command_rejects_unknown_option(self):
+        with self.assertRaises(ValueError):
+            app_module.parse_unshackle_command("unshackle dl --dangerous NF 80218003")
+
+    def test_streamhub_jobs_endpoint_routes_unshackle_command(self):
+        with (
+            mock.patch.object(app_module, "_jobs", {}),
+            mock.patch.object(app_module, "load_settings", return_value={"auto_start": True}),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
         ):
-            self.assertIn(f'id="{control}"', html)
-        self.assertIn("wanted: unshackleWantedEl.value.trim()", js)
-        self.assertIn("audio_langs: unshackleAudioLangsEl.value.trim()", js)
+            enqueue.return_value.info.return_value = {
+                "id": "abc",
+                "kind": "ndl",
+                "engine": "unshackle",
+            }
+            response = app_module.app.test_client().post(
+                "/api/jobs",
+                json={
+                    "command": "unshackle dl -q 720p -al nl -sl en,nl,fr --remote --local-proxy -w S02E05 NF 80218003"
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        enqueue.assert_called_once_with(
+            queue=None,
+            service="NF",
+            title="80218003",
+            remote=True,
+            local_proxy=True,
+            wanted="S02E05",
+            audio_langs="nl",
+            subtitle_langs="en,nl,fr",
+            quality="720p",
+        )
+
+    def test_unshackle_job_exposes_active_stream(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003", wanted="S02E05")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True, wanted="S02E05")
+        job.observe_unshackle("Downloading 47% of video")
+        self.assertEqual(job.info()["active_stream"]["percent"], 47)
+        self.assertEqual(job.info()["active_stream"]["kind"], "video")
+        self.assertEqual(job.title, "NF 80218003 S02E05")
 
     def test_build_unshackle_argv_with_netflix_flags(self):
         with mock.patch.object(
@@ -5962,10 +6020,12 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', netflix)
         self.assertIn('subtitle_langs: langCodes(cfg.select_subtitle).join(",")', netflix)
         self.assertIn("quality: qualityFromSelection(cfg.select_video)", netflix)
+        self.assertIn('"nl-be": "nl"', netflix)
+        self.assertIn('LANG_ALIASES[base] || base', netflix)
         self.assertIn('id="netflix-unshackle"', popup)
         self.assertIn('<script src="netflix.js"></script>', popup)
         self.assertIn('"netflix.action":', i18n)
-        self.assertEqual(manifest["version"], "2.0.40")
+        self.assertEqual(manifest["version"], "2.0.41")
 
 
 if __name__ == "__main__":

@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.94-dev"
-APP_DISPLAY_VERSION = "2.0.94-dev"
+APP_VERSION = "2.0.95-dev"
+APP_DISPLAY_VERSION = "2.0.95-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6401,6 +6401,101 @@ def clean_unshackle_option(value):
     return text
 
 
+def unshackle_tokens(command):
+    try:
+        tokens = shlex.split(str(command or ""))
+    except ValueError as exc:
+        raise ValueError("Ongeldig commando") from exc
+    if not tokens:
+        raise ValueError("Leeg commando")
+    index = 0
+    executable = Path(tokens[0]).name.lower()
+    if executable in ("python", "python3", "py") and len(tokens) > 2 and tokens[1] == "-m":
+        index = 2
+        executable = Path(tokens[index]).name.lower()
+    if executable not in ("unshackle", "unshackle.exe"):
+        raise ValueError("Geen unshackle-commando")
+    index += 1
+    if index >= len(tokens) or tokens[index].lower() != "dl":
+        raise ValueError("unshackle-commando moet 'dl' bevatten")
+    return tokens[index + 1 :]
+
+
+def is_unshackle_command(command):
+    try:
+        unshackle_tokens(command)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_unshackle_command(command):
+    tokens = unshackle_tokens(command)
+    value_flags = (
+        (("-q", "--quality"), "quality"),
+        (("-w", "--wanted"), "wanted"),
+        (("-al", "--a-lang"), "audio_langs"),
+        (("-sl", "--s-lang"), "subtitle_langs"),
+    )
+    set_flags = {"--remote": "remote", "--local-proxy": "local_proxy"}
+    ignored_value_flags = {"--output", "--save-dir"}
+    values = {}
+    positionals = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        handled = False
+        for names, key in value_flags:
+            for name in names:
+                if token == name:
+                    if index + 1 >= len(tokens):
+                        raise ValueError(f"Waarde ontbreekt voor {name}")
+                    values[key] = tokens[index + 1]
+                    index += 2
+                    handled = True
+                    break
+                if token.startswith(name + "="):
+                    values[key] = token[len(name) + 1 :]
+                    index += 1
+                    handled = True
+                    break
+            if handled:
+                break
+        if handled:
+            continue
+        if token in set_flags:
+            values[set_flags[token]] = True
+            index += 1
+            continue
+        if token in ignored_value_flags:
+            if index + 1 >= len(tokens):
+                raise ValueError(f"Waarde ontbreekt voor {token}")
+            index += 2
+            continue
+        if token.startswith("--") and "=" in token and token.split("=", 1)[0] in ignored_value_flags:
+            index += 1
+            continue
+        if token == "--":
+            positionals.extend(tokens[index + 1 :])
+            break
+        if token.startswith("-"):
+            raise ValueError(f"Ongeldige unshackle-optie: {token}")
+        positionals.append(token)
+        index += 1
+    if len(positionals) < 2:
+        raise ValueError("unshackle-commando moet service en titel bevatten")
+    return {
+        "service": positionals[0],
+        "title": " ".join(positionals[1:]),
+        "remote": values.get("remote"),
+        "local_proxy": values.get("local_proxy"),
+        "wanted": values.get("wanted"),
+        "audio_langs": values.get("audio_langs"),
+        "subtitle_langs": values.get("subtitle_langs"),
+        "quality": values.get("quality"),
+    }
+
+
 def build_unshackle_argv(
     service,
     title,
@@ -6455,7 +6550,10 @@ class UnshackleJob(Job):
         subtitle_langs=None,
         quality=None,
     ):
-        super().__init__(shlex.join(argv), argv, title_override=title)
+        display_title = f"{service} {title}"
+        if wanted:
+            display_title += f" {wanted}"
+        super().__init__(shlex.join(argv), argv, title_override=display_title)
         self.kind = "ndl"
         self.engine = "unshackle"
         self.unshackle = {
@@ -6468,12 +6566,48 @@ class UnshackleJob(Job):
             "subtitle_langs": subtitle_langs,
             "quality": quality,
         }
-        self.title = title
-        self.title_override = title
+        self.title = display_title
+        self.title_override = display_title
         self.needs_stream_selection = False
         self.key_kids = {}
         self.key_value_kids = {}
         self.manifest_kids = {}
+        self.streams = StreamCollector()
+        if quality:
+            self.streams.video.append(
+                {
+                    "kind": "video",
+                    "label": "Video",
+                    "name": quality,
+                    "resolution": quality,
+                    "language": None,
+                    "language_code": None,
+                    "track": None,
+                    "details": "",
+                    "raw": quality,
+                }
+            )
+        for kind, value, label in (
+            ("audio", audio_langs, "Audio"),
+            ("subtitle", subtitle_langs, "Subtitle"),
+        ):
+            for code in str(value or "").split(","):
+                code = code.strip()
+                if not code:
+                    continue
+                self.streams.buckets()[kind].append(
+                    {
+                        "kind": kind,
+                        "label": label,
+                        "name": code,
+                        "resolution": None,
+                        "language": code,
+                        "language_code": code,
+                        "track": None,
+                        "details": "",
+                        "raw": code,
+                    }
+                )
         self.save_dir = DOWNLOAD_DIR
         self.save_name = None
         self.folder_name = None
@@ -6508,6 +6642,16 @@ class UnshackleJob(Job):
             if progress != self.progress:
                 self.progress = progress
                 changed = True
+            self.active_stream = {
+                "kind": "video",
+                "label": self.unshackle.get("title") or "NF",
+                "text": line[-160:],
+                "current": progress,
+                "total": 100,
+                "percent": progress,
+                "tail": "",
+            }
+            self.progress_streams["video"] = [dict(self.active_stream)]
         if line[-200:] != self.detail:
             self.detail = line[-200:]
             changed = True
@@ -6910,13 +7054,24 @@ def enqueue_youtube_job(
 def create_job():
     data = request.get_json(silent=True) or {}
     command = str(data.get("command", ""))
+    queue = data.get("queue")
+    queue_value = None if queue is None else bool(queue)
+    if is_unshackle_command(command):
+        try:
+            options = parse_unshackle_command(command)
+            job = enqueue_unshackle_job(queue=queue_value, **options)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if job is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        return jsonify(job.info()), 201
+
     title_override = title_from_meta(data.get("meta"))
     try:
         argv = parse_command(command, title_override=title_override)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    queue = data.get("queue")
     job = enqueue_job(
         command,
         argv,

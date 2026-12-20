@@ -31,7 +31,6 @@
     <div class="tabs" role="tablist" aria-label="Download engine">
       <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">Streamhub</button>
       <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">VideoHub</button>
-      <button type="button" class="tab" id="tab-unshackle" data-tab="unshackle" role="tab" aria-selected="false" data-i18n="tab.unshackle">Unshackle</button>
       <button type="button" class="tab" id="tab-terminal" data-tab="terminal" role="tab" aria-selected="false" data-i18n="tab.terminal">Terminal</button>
     </div>
 
@@ -42,7 +41,7 @@
           <h2 data-i18n="panel.command">Commando</h2>
         </div>
       </div>
-      <textarea id="command" spellcheck="false" data-i18n-placeholder="command.placeholder" placeholder='N_m3u8DL-RE.exe "https://.../index.mpd" --save-name "Naam" -H "Referer: https://..." --key KID:KEY -M format=mkv'></textarea>
+      <textarea id="command" spellcheck="false" data-i18n-placeholder="command.placeholder" placeholder='N_m3u8DL-RE.exe "https://.../index.mpd" --save-name "Naam" -H "Referer: https://..." --key KID:KEY -M format=mkv&#10;of&#10;unshackle dl -q 720p -al nl -sl en,nl,fr --remote --local-proxy -w S02E05 NF 80218003'></textarea>
       <div class="toolbar">
         <button id="start" class="btn primary" data-i18n="action.start">Start download</button>
         <button id="queueJob" class="btn subtle" data-i18n="action.queue">In wachtrij</button>
@@ -52,7 +51,7 @@
       <p id="error" class="error"></p>
       <details class="hint">
         <summary data-i18n="hint.title">Hoe werkt dit?</summary>
-        <p data-i18n-html="hint.body">Plak het volledige commando. <code>N_m3u8DL-RE.exe</code> wordt automatisch door de Linux-versie vervangen. Bestanden komen in <code>/downloads/&lt;titel&gt;/</code> terecht. Gebruik <strong>Log ↗</strong> om het live logboek te openen; taken die via de extensie starten verschijnen hier vanzelf.</p>
+        <p data-i18n-html="hint.body">Plak een volledig <code>N_m3u8DL-RE.exe</code>- of <code>unshackle dl</code>-commando. De Linux-versie wordt automatisch gekozen en onbekende opties worden geweigerd. Bestanden komen in <code>/downloads/</code> terecht. Gebruik <strong>Log ↗</strong> om het live logboek te openen; lopende taken verschijnen hier vanzelf.</p>
       </details>
     </section>
 
@@ -120,58 +119,6 @@
       <details class="hint">
         <summary data-i18n="youtube.hintTitle">Hoe werkt dit?</summary>
         <p data-i18n="youtube.hintBody">Plak een VideoHub-video-URL. De titel en resolutie worden automatisch bepaald; je kunt ze hier overschrijven. Downloads komen in dezelfde opslag terecht en gebruiken een aparte VideoHub-wachtrij.</p>
-      </details>
-    </section>
-
-    <section class="panel command-panel tab-panel" id="panel-unshackle" role="tabpanel" aria-labelledby="tab-unshackle" hidden>
-      <div class="panel-head">
-        <div>
-          <span class="eyebrow" data-i18n="panel.newTask">Nieuwe taak</span>
-          <h2 data-i18n="panel.unshackle">Unshackle-download</h2>
-        </div>
-      </div>
-      <div class="youtube-form">
-        <label class="youtube-field wide">
-          <span data-i18n="unshackle.service">Service</span>
-          <input id="unshackle-service" class="text-box" type="text" value="NF" spellcheck="false" autocomplete="off">
-        </label>
-        <label class="youtube-field wide">
-          <span data-i18n="unshackle.title">Titel of ID</span>
-          <input id="unshackle-title" class="text-box" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="unshackle.titlePlaceholder" placeholder="Bijvoorbeeld 81446288">
-        </label>
-        <label class="youtube-field">
-          <span data-i18n="unshackle.remote">Remote service</span>
-          <input id="unshackle-remote" type="checkbox" checked>
-        </label>
-        <label class="youtube-field">
-          <span data-i18n="unshackle.localProxy">Local proxy</span>
-          <input id="unshackle-local-proxy" type="checkbox" checked>
-        </label>
-        <label class="youtube-field">
-          <span data-i18n="unshackle.wanted">Aflevering (-w)</span>
-          <input id="unshackle-wanted" class="text-box" type="text" spellcheck="false" autocomplete="off" data-i18n-placeholder="unshackle.wantedPlaceholder" placeholder="Bijvoorbeeld S02E05">
-        </label>
-        <label class="youtube-field">
-          <span data-i18n="unshackle.quality">Resolutie (-q)</span>
-          <input id="unshackle-quality" class="text-box" type="text" spellcheck="false" autocomplete="off" placeholder="720p">
-        </label>
-        <label class="youtube-field">
-          <span data-i18n="unshackle.audioLangs">Audiotalen (-al)</span>
-          <input id="unshackle-audio-langs" class="text-box" type="text" spellcheck="false" autocomplete="off" placeholder="en,nl,fr">
-        </label>
-        <label class="youtube-field">
-          <span data-i18n="unshackle.subtitleLangs">Ondertiteltalen (-sl)</span>
-          <input id="unshackle-subtitle-langs" class="text-box" type="text" spellcheck="false" autocomplete="off" placeholder="en,nl,fr">
-        </label>
-      </div>
-      <div class="toolbar">
-        <button id="unshackle-start" class="btn primary" data-i18n="action.start">Start download</button>
-        <button id="unshackle-queueJob" class="btn subtle" data-i18n="action.queue">In wachtrij</button>
-      </div>
-      <p id="unshackle-error" class="error"></p>
-      <details class="hint">
-        <summary data-i18n="unshackle.hintTitle">Hoe werkt dit?</summary>
-        <p data-i18n-html="unshackle.hintBody">Gebruik <code>--remote --local-proxy</code> zodat service-verkeer via deze machine loopt. Netflix-decryptie gebruikt <code>shaka-packager</code>; bestanden komen in <code>/downloads</code> terecht.</p>
       </details>
     </section>
 

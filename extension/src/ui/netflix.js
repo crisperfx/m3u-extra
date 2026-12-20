@@ -21,7 +21,7 @@
     nl: "nl",
     nld: "nl",
     dut: "nl",
-    "nl-be": "nl-be",
+    "nl-be": "nl",
     en: "en",
     eng: "en",
     fr: "fr",
@@ -198,7 +198,8 @@
     const prefix = exact || raw.match(/^([A-Za-z]{2,3})/);
     if (!prefix) return "";
     const code = prefix[1].toLowerCase();
-    return LANG_ALIASES[code] || code;
+    const base = code.split("-")[0];
+    return LANG_ALIASES[code] || LANG_ALIASES[base] || base;
   }
 
   function langCodes(selection) {
