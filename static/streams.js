@@ -2,7 +2,9 @@
   const GROUPS = [
     ['video', 'stream.video'],
     ['audio', 'stream.audio'],
-    ['subtitle', 'stream.subtitle']
+    ['subtitle', 'stream.subtitle'],
+    ['chapter', 'stream.chapter'],
+    ['attachment', 'stream.attachment']
   ];
   const T = key => (window.t ? window.t(key) : key);
   const TL = (label, code) => (window.tl ? window.tl(label, code) : label);

@@ -6089,6 +6089,90 @@ class UnshackleJobTests(unittest.TestCase):
             display_title="Percy Jackson and the Olympians S01E01 The Lightning Thief",
         )
 
+    def test_parse_unshackle_stream_line(self):
+        parsed = app_module.parse_unshackle_stream_line(
+            "├── [DD+] | nl | 5.1 | 640 kb/s | Dutch", "audio"
+        )
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["kind"], "audio")
+        self.assertEqual(parsed["language_code"], "nl")
+        self.assertEqual(parsed["language"], "Nederlands")
+        self.assertIn("[DD+]", parsed["details"])
+        self.assertIn("640 kb/s", parsed["details"])
+
+    def test_ansi_bar_percent_uses_styled_fill(self):
+        raw = (
+            "\x1b[31m" + "━" * 20 + "\x1b[90m" + "━" * 20 + "\x1b[0m"
+            " • 00:10 • 1.2 MB/s"
+        )
+        self.assertEqual(app_module.ansi_bar_percent(raw), 50.0)
+
+    def test_unshackle_job_tracks_each_download_part(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003", wanted="S02E05")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True, wanted="S02E05")
+        job.observe_unshackle("1 Video")
+        job.observe_unshackle(
+            "└── [H.264, SDR] | en | 1280x720 @ 1452 kb/s, 23.976 FPS | playready-h264mpl31-dash"
+        )
+        job.observe_unshackle(
+            "\x1b[31m" + "━" * 20 + "\x1b[90m" + "━" * 20 + "\x1b[0m"
+            " • 00:10 • 1.2 MB/s"
+        )
+        job.observe_unshackle("2 Audio")
+        job.observe_unshackle("├── [DD+] | nl | 5.1 | 640 kb/s | Dutch")
+        job.observe_unshackle("7 Subtitles")
+        job.observe_unshackle("├── [VTT] | nl | Dutch (Dubbing)")
+        job.observe_unshackle("2 Chapters")
+        job.observe_unshackle("└── 00:56:54.000 | Credits")
+        job.observe_unshackle("1 Attachment")
+        job.observe_unshackle("└── thumbnail | image/jpeg | 81677446")
+        info = job.info()
+        self.assertEqual(info["streams"]["video"][0]["resolution"], "1280x720")
+        self.assertEqual(info["streams"]["audio"][0]["language_code"], "nl")
+        self.assertEqual(len(info["streams"]["subtitle"]), 1)
+        self.assertEqual(info["streams"]["chapter"][0]["name"], "00:56:54.000")
+        self.assertEqual(info["streams"]["attachment"][0]["name"], "thumbnail")
+        self.assertEqual(info["progress_streams"]["video"][0]["percent"], 50.0)
+        self.assertEqual(info["active_stream"]["tail"], "1.2 MB/s")
+        self.assertEqual(info["phase"], "downloaden")
+
+    def test_unshackle_job_applies_uploader_tag_after_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "WHISKY BUSINESS [NF]"
+            folder.mkdir()
+            (folder / "WHISKY BUSINESS [NF].mkv").write_bytes(b"video")
+            with (
+                mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(
+                    app_module, "load_settings", return_value={"uploader_tag": "YTS"}
+                ),
+            ):
+                argv = app_module.build_unshackle_argv("NF", "80218003")
+                job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+                job._before_paths = set()
+                job.apply_unshackle_tags()
+            tagged = root / "WHISKY BUSINESS [NF] YTS"
+            self.assertTrue((tagged / "WHISKY BUSINESS [NF] YTS.mkv").exists())
+            self.assertEqual(job.title, "NF 80218003 YTS")
+            self.assertEqual(job.save_dir, tagged)
+            self.assertEqual(job.folder_name, tagged.name)
+
+    def test_unshackle_progress_blocks_are_rendered_in_task_list(self):
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        streams = app_module.STATIC_DIR.joinpath("streams.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn("job.engine === 'unshackle'", js)
+        self.assertIn("['chapter', 'stream.chapter']", streams)
+        self.assertIn("['attachment', 'stream.attachment']", streams)
+        self.assertIn("'stream.chapter':", i18n)
+        self.assertIn("'stream.attachment':", i18n)
+
 
 if __name__ == "__main__":
     unittest.main()

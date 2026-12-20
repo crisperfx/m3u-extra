@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.96-dev"
-APP_DISPLAY_VERSION = "2.0.96-dev"
+APP_VERSION = "2.0.97-dev"
+APP_DISPLAY_VERSION = "2.0.97-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -352,6 +352,15 @@ PHASE_PATTERNS = (
 TERMINAL_PHASES = {"muxing", "klaar", "gefaald", "geannuleerd"}
 PROGRESS_PATTERN = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%")
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ANSI_TOKEN_PATTERN = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|.", re.S)
+UNSHACKLE_GROUP_PATTERN = re.compile(
+    r"^\s*\d+\s+(Video|Audio|Subtitles?|Closed Captions?|Chapters?|Attachments?)\s*$", re.I
+)
+UNSHACKLE_BRANCH_PATTERN = re.compile(r"^\s*(?:[│┃\s]*[├└][─═-]{1,}\s*)(.+)$")
+UNSHACKLE_TRACK_PROGRESS_PATTERN = re.compile(
+    r"([━╸╺\-─]{6,})\s*•\s*([^•]+?)\s*•\s*(.+)$"
+)
+UNSHACKLE_TERMINAL_STATES = {"Downloaded", "Decrypted", "SKIPPED", "Merging", "LICENSED"}
 TIMESTAMP_PATTERN = re.compile(r"(?=\d{2}:\d{2}:\d{2}\.\d{3}\s)")
 HIDDEN_DIRS = {"@eaDir", "#recycle", "#snapshot", "@tmp", "$RECYCLE.BIN"}
 LANGUAGE_LABELS = {
@@ -1273,6 +1282,63 @@ def clean_log_line(raw):
     return text.strip()
 
 
+def ansi_bar_percent(raw):
+    chars = []
+    style = ""
+    for match in ANSI_TOKEN_PATTERN.finditer(raw or ""):
+        token = match.group(0)
+        if token.startswith("\x1b["):
+            style = token
+        else:
+            chars.append((token, style))
+    text = "".join(char for char, _ in chars)
+    match = re.search(r"[━╸╺\-─]{6,}", text)
+    if not match:
+        return None
+    values = chars[match.start(): match.end()]
+    background = values[-1][1]
+    trailing = 0
+    while trailing < len(values) and values[-1 - trailing][1] == background:
+        trailing += 1
+    if trailing >= len(values):
+        return None
+    filled = values[: len(values) - trailing]
+    score = sum(1.0 if char in ("━", "─", "-") else 0.5 for char, _ in filled)
+    return min(100.0, max(0.0, score * 100 / len(values)))
+
+
+def parse_unshackle_stream_line(raw, kind):
+    line = clean_log_line(raw)
+    match = UNSHACKLE_BRANCH_PATTERN.match(line)
+    if not match:
+        return None
+    text = match.group(1).strip()
+    parts = [part.strip() for part in text.split("|") if part.strip()]
+    code, language = stream_language(text)
+    resolution_match = RESOLUTION_PATTERN.search(text)
+    resolution = resolution_match.group(1) if resolution_match else None
+    aliases = {alias.lower() for alias, label in LANGUAGE_LABELS.items() if label == language}
+    details = []
+    for part in parts:
+        if code and part.lower() == code:
+            continue
+        if language and (part.lower() == language.lower() or part.lower() in aliases):
+            continue
+        details.append(part)
+    name = resolution or language or (parts[0] if parts else text)
+    return {
+        "kind": kind,
+        "label": STREAM_LABELS.get(kind, kind.title()),
+        "name": name,
+        "resolution": resolution,
+        "language": language,
+        "language_code": code,
+        "track": None,
+        "details": " · ".join(details),
+        "raw": line,
+    }
+
+
 def stream_language(text):
     match = LANGUAGE_REGION_PATTERN.search(text) or LANGUAGE_CODE_PATTERN.search(text) or LANGUAGE_NAME_PATTERN.search(text)
     if not match:
@@ -1432,12 +1498,26 @@ class StreamCollector:
         self.video = []
         self.audio = []
         self.subtitle = []
-        self.available = {"video": [], "audio": [], "subtitle": []}
+        self.chapter = []
+        self.attachment = []
+        self.available = {
+            "video": [],
+            "audio": [],
+            "subtitle": [],
+            "chapter": [],
+            "attachment": [],
+        }
         self.collecting = False
         self.residue = ""
 
     def buckets(self):
-        return {"video": self.video, "audio": self.audio, "subtitle": self.subtitle}
+        return {
+            "video": self.video,
+            "audio": self.audio,
+            "subtitle": self.subtitle,
+            "chapter": self.chapter,
+            "attachment": self.attachment,
+        }
 
     def feed(self, text):
         if not text:
@@ -1486,6 +1566,8 @@ class StreamCollector:
             "video": list(self.video),
             "audio": list(self.audio),
             "subtitle": list(self.subtitle),
+            "chapter": list(self.chapter),
+            "attachment": list(self.attachment),
             "available_streams": {
                 kind: [dict(item) for item in items]
                 for kind, items in self.available.items()
@@ -6614,6 +6696,10 @@ class UnshackleJob(Job):
         self.key_value_kids = {}
         self.manifest_kids = {}
         self.streams = StreamCollector()
+        self._unshackle_group = None
+        self._unshackle_current = None
+        self._unshackle_items = {}
+        self._before_paths = set()
         if quality:
             self.streams.video.append(
                 {
@@ -6663,23 +6749,100 @@ class UnshackleJob(Job):
         line = ANSI_PATTERN.sub("", raw).strip()
         if not line:
             return
+        cleaned = clean_log_line(raw)
         lowered = line.lower()
+        changed = False
+        progress_match = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
         phase = None
-        if "licens" in lowered:
+        if "processed all titles" in lowered or "title downloaded" in lowered:
+            phase = "klaar"
+        elif "track downloads finished" in lowered or "multiplex" in lowered or "mux" in lowered:
+            phase = "muxen"
+        elif "licens" in lowered:
             phase = "licentie"
         elif "decrypt" in lowered or "shaka" in lowered:
             phase = "decrypteren"
-        elif "mux" in lowered or "merge" in lowered:
-            phase = "muxen"
-        elif "download" in lowered or "%" in line:
+        elif progress_match or "download" in lowered or "%" in line:
             phase = "downloaden"
-        changed = False
         if phase and phase != self.phase:
             self.phase = phase
             changed = True
-        match = PROGRESS_PATTERN.search(line)
-        if match:
-            progress = min(100, max(0, int(float(match.group(1)))))
+        if phase == "klaar" and self.progress != 100:
+            self.progress = 100
+            changed = True
+
+        heading = UNSHACKLE_GROUP_PATTERN.match(cleaned)
+        if heading:
+            name = heading.group(1).lower()
+            if name.startswith("video"):
+                group = "video"
+            elif name.startswith("audio"):
+                group = "audio"
+            elif name.startswith("sub") or name.startswith("closed"):
+                group = "subtitle"
+            elif name.startswith("chapter"):
+                group = "chapter"
+            elif name.startswith("attach"):
+                group = "attachment"
+            else:
+                group = None
+            self._unshackle_group = group
+            self._unshackle_current = None
+
+        if progress_match and phase == "downloaden":
+            status = ANSI_PATTERN.sub("", progress_match.group(3)).strip()
+            status = re.sub(r"\s+", " ", status)
+            item = self._unshackle_current
+            if item is not None:
+                percent = ansi_bar_percent(raw)
+                if status in UNSHACKLE_TERMINAL_STATES:
+                    percent = 100.0
+                elif not status or status == "-":
+                    percent = None
+                else:
+                    status_progress = PROGRESS_PATTERN.search(status)
+                    if status_progress:
+                        percent = float(status_progress.group(1))
+                if percent is not None:
+                    percent = max(item.get("percent", 0.0), percent)
+                    item["percent"] = percent
+                    item["current"] = int(percent)
+                    item["total"] = 100
+                item["tail"] = status
+                item["text"] = " · ".join(
+                    part for part in (item["label"], progress_match.group(2).strip(), status) if part
+                )
+                self.active_stream = dict(item)
+                changed = True
+        elif UNSHACKLE_BRANCH_PATTERN.match(cleaned):
+            group = self._unshackle_group
+            if group:
+                parsed = parse_unshackle_stream_line(cleaned, group)
+                if parsed:
+                    bucket = self.streams.buckets()[group]
+                    if parsed not in bucket:
+                        bucket.append(parsed)
+                        changed = True
+                    if group in self.progress_streams:
+                        item = self._unshackle_items.get(parsed["raw"])
+                        if item is None:
+                            item = {
+                                "kind": group,
+                                "label": parsed["name"],
+                                "current": 0,
+                                "total": 0,
+                                "percent": 0.0,
+                                "tail": "",
+                                "text": parsed["raw"],
+                            }
+                            self._unshackle_items[parsed["raw"]] = item
+                            self.progress_streams[group].append(item)
+                            changed = True
+                        self._unshackle_current = item
+
+        fallback = PROGRESS_PATTERN.search(line)
+        if fallback and not progress_match and not self._unshackle_items:
+            progress = min(100, max(0, int(float(fallback.group(1)))))
             if progress != self.progress:
                 self.progress = progress
                 changed = True
@@ -6693,14 +6856,68 @@ class UnshackleJob(Job):
                 "tail": "",
             }
             self.progress_streams["video"] = [dict(self.active_stream)]
+
+        if phase != "klaar":
+            aggregate = aggregate_stream_progress(self.progress_streams)
+            if aggregate is not None and aggregate != self.progress:
+                self.progress = aggregate
+                changed = True
         if line[-200:] != self.detail:
             self.detail = line[-200:]
             changed = True
         if changed:
             self.output.put(("status", self.info()))
 
+    def apply_unshackle_tags(self):
+        tag = clean_tag(load_settings().get("uploader_tag"))
+        if not tag:
+            return
+        display = append_name_tags(clean_display_title(self.title) or self.title, [tag])
+        self.title = display
+        self.title_override = display
+        new_paths = [
+            path for path in DOWNLOAD_DIR.rglob("*") if path not in self._before_paths
+        ]
+        renamed = []
+        for path in sorted(new_paths, key=lambda item: len(item.parts), reverse=True):
+            try:
+                if path.is_file():
+                    name = append_name_tags(path.stem, [tag])
+                    if name == path.stem:
+                        continue
+                    target = path.with_name(f"{name}{path.suffix}")
+                    is_file = True
+                elif path.is_dir():
+                    name = append_name_tags(path.name, [tag])
+                    if name == path.name:
+                        continue
+                    target = path.with_name(name)
+                    is_file = False
+                else:
+                    continue
+                if target.exists() and target != path:
+                    continue
+                path.rename(target)
+                renamed.append((path, target, is_file))
+            except OSError as exc:
+                message = f"[webserver] tag '{tag}' kon niet worden toegevoegd aan {path.name}: {exc}\n"
+                self.append_log(message)
+                self.output.put(("log", message))
+        if not renamed:
+            return
+        dir_map = {old: new for old, new, is_file in renamed if not is_file}
+        files = [new for _, new, is_file in renamed if is_file]
+        if files:
+            parent = files[-1].parent
+            while parent in dir_map:
+                parent = dir_map[parent]
+            self.save_dir = parent
+            self.folder_name = parent.name if parent != DOWNLOAD_DIR else None
+            self.save_name = files[-1].stem
+
     def _run(self):
         self.started = time.time()
+        self._before_paths = set(DOWNLOAD_DIR.rglob("*")) if DOWNLOAD_DIR.exists() else set()
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
@@ -6741,6 +6958,7 @@ class UnshackleJob(Job):
             self.returncode = self.proc.wait()
             if self.status != "cancelled":
                 if self.returncode == 0:
+                    self.apply_unshackle_tags()
                     self.status = "done"
                     self.phase = "klaar"
                     self.progress = 100
