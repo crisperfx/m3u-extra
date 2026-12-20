@@ -29,8 +29,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.97-dev"
-APP_DISPLAY_VERSION = "2.0.97-dev"
+APP_VERSION = "2.0.98-dev"
+APP_DISPLAY_VERSION = "2.0.98-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1292,10 +1292,15 @@ def ansi_bar_percent(raw):
         else:
             chars.append((token, style))
     text = "".join(char for char, _ in chars)
-    match = re.search(r"[━╸╺\-─]{6,}", text)
+    match = re.search(r"[━╸╺\-─][━╸╺\-─ ]{5,}", text)
     if not match:
         return None
     values = chars[match.start(): match.end()]
+    if values and values[-1][0] == " ":
+        values.pop()
+    if any(char == " " for char, _ in values):
+        score = sum(1.0 if char in ("━", "─", "-") else 0.5 for char, _ in values if char != " ")
+        return min(100.0, max(0.0, score * 100 / len(values)))
     background = values[-1][1]
     trailing = 0
     while trailing < len(values) and values[-1 - trailing][1] == background:

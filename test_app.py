@@ -6106,6 +6106,8 @@ class UnshackleJobTests(unittest.TestCase):
             " • 00:10 • 1.2 MB/s"
         )
         self.assertEqual(app_module.ansi_bar_percent(raw), 50.0)
+        plain = "━" * 20 + " " * 20 + " • 00:10 • 1.2 MB/s"
+        self.assertEqual(app_module.ansi_bar_percent(plain), 50.0)
 
     def test_unshackle_job_tracks_each_download_part(self):
         with (
