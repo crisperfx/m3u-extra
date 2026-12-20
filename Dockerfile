@@ -102,9 +102,8 @@ RUN case "${TARGETARCH:-amd64}" in amd64) ttydarch=x86_64 ;; arm64) ttydarch=aar
 
 RUN python -m venv /opt/unshackle \
   && /opt/unshackle/bin/pip install --no-cache-dir "https://github.com/unshackle-dl/unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz" \
-  && test -x /opt/unshackle/bin/unshackle
-
-ENV PATH="/opt/unshackle/bin:${PATH}"
+  && ln -sf /opt/unshackle/bin/unshackle /usr/local/bin/unshackle \
+  && test -x /usr/local/bin/unshackle
 
 COPY --from=ndl-build /out/N_m3u8DL-RE /usr/local/bin/N_m3u8DL-RE
 

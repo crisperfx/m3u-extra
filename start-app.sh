@@ -2,7 +2,7 @@
 set -eu
 
 if [ -n "${WEB_USER:-}" ] && [ -n "${WEB_PASSWORD:-}" ]; then
-  ttyd -W -i 0.0.0.0 -p "${TERMINAL_PORT:-7681}" -P 30 -c "${WEB_USER}:${WEB_PASSWORD}" bash -c 'cd /unshackle 2>/dev/null || cd /; exec bash' &
+  ttyd -W -i 0.0.0.0 -p "${TERMINAL_PORT:-7681}" -P 30 -c "${WEB_USER}:${WEB_PASSWORD}" bash -lc 'export PATH="/opt/unshackle/bin:/usr/local/bin:$PATH"; cd /unshackle 2>/dev/null || cd /; exec bash -l' &
 else
   echo "Terminal disabled: set WEB_USER and WEB_PASSWORD" >&2
 fi
