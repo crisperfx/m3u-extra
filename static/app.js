@@ -58,6 +58,7 @@ const TR = value => (window.tr ? window.tr(value) : value);
 let activeJobId = null;
 let lastJobs = [];
 let lastFiles = [];
+let keyDbData = null;
 let keyDbProviderFilter = 'all';
 let activeTab = 'ndl';
 let terminalLoaded = false;
@@ -1045,30 +1046,29 @@ function providerOrderIndex(provider) {
   return order.indexOf(provider) !== -1 ? order.indexOf(provider) : order.length;
 }
 
+function providerMatches(item, provider) {
+  return String((item && item.provider) || 'other') === provider;
+}
+
 function sortKeyDbTitles(entries, provider) {
   const sorted = entries.slice();
   if (provider === 'all') {
     sorted.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
     return sorted;
   }
-  const firstProvider = entry => {
-    const providers = new Set((entry.keys || []).map(item => String(item.provider || 'other')));
-    for (const p of ['netflix', 'streamz', 'vtm-go', 'play-tv', 'prime-video', 'disney-plus', 'vrt-max', 'youtube', 'other']) {
-      if (providers.has(p)) return p;
-    }
-    return 'other';
-  };
-  sorted.sort((a, b) => {
-    const aHas = (a.keys || []).some(item => String(item.provider || 'other') === provider);
-    const bHas = (b.keys || []).some(item => String(item.provider || 'other') === provider);
-    if (aHas && !bHas) return -1;
-    if (!aHas && bHas) return 1;
-    const pa = providerOrderIndex(firstProvider(a));
-    const pb = providerOrderIndex(firstProvider(b));
+  const filtered = sorted
+    .filter(entry => (entry.keys || []).some(item => providerMatches(item, provider)))
+    .map(entry => ({
+      ...entry,
+      keys: (entry.keys || []).filter(item => providerMatches(item, provider)),
+    }));
+  filtered.sort((a, b) => {
+    const pa = providerOrderIndex(String((a.keys[0] && a.keys[0].provider) || 'other'));
+    const pb = providerOrderIndex(String((b.keys[0] && b.keys[0].provider) || 'other'));
     if (pa !== pb) return pa - pb;
     return String(a.title || '').localeCompare(String(b.title || ''));
   });
-  return sorted;
+  return filtered;
 }
 
 function renderKeyDbProviders(data) {
