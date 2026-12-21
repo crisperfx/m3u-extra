@@ -725,6 +725,37 @@ class KeyDatabaseTests(unittest.TestCase):
         self.assertEqual(db["titles"]["Film"][0]["kid"], self.KID)
         self.assertEqual(db["titles"]["Film"][0]["key"], self.KEY)
 
+    def test_duplicate_kid_key_pair_is_not_stored_twice(self):
+        app_module.save_key_pair("Film A", self.KID, self.KEY)
+        app_module.save_key_pair("Film B", self.KID.upper(), self.KEY.upper())
+        db = app_module.load_key_db()
+        self.assertEqual(list(db["titles"]), ["Film A"])
+        self.assertEqual(len(db["titles"]["Film A"]), 1)
+
+    def test_stale_title_is_cleaned_on_read(self):
+        self.path.write_text(
+            json.dumps(
+                {
+                    "titles": {
+                        "Blue Beetle - Netflix S01E01": [
+                            {
+                                "kid": self.KID,
+                                "key": self.KEY,
+                                "source": "runtime",
+                                "updated_at": 1,
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        db = app_module.load_key_db()
+        self.assertEqual(list(db["titles"]), ["Blue Beetle"])
+        self.assertEqual(db["titles"]["Blue Beetle"][0]["key"], self.KEY)
+        stored = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(stored["titles"]), ["Blue Beetle"])
+
     def test_key_db_api_and_vcards(self):
         app_module.save_key_pair("Film", self.KID, self.KEY)
         client = app_module.app.test_client()
@@ -4526,6 +4557,10 @@ class StaticAssetTests(unittest.TestCase):
         self.assertNotIn("TR('keyDb.vcardTitle')", js)
         self.assertNotIn("TR('keyDb.vcardKey')", js)
         self.assertNotIn("TR('keyDb.empty')", js)
+        self.assertIn("key-db-head", js)
+        self.assertIn("key-db-row", js)
+        self.assertIn("key-vcard", js)
+        self.assertIn(".download = ''", js)
         self.assertIn("'action.keyDb'", i18n)
         self.assertIn("'keyDb.vcardKey'", i18n)
 
@@ -6412,7 +6447,8 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertTrue(app_module.is_unshackle_status_line("⠋ Loading Service Config..."))
         self.assertTrue(app_module.is_unshackle_status_line("\x1b[97mPreparing Remote Service Session..."))
         self.assertTrue(app_module.is_unshackle_status_line("ESN: NFCDIE-03-TEST"))
-        self.assertFalse(app_module.is_unshackle_status_line("Using server CDM (PlayReady); no local CDM required"))
+        self.assertTrue(app_module.is_unshackle_status_line("Using server CDM (PlayReady); no local CDM required"))
+        self.assertTrue(app_module.is_unshackle_status_line("playready-h264mpl31-dash from Local SQLite"))
 
     def test_unshackle_job_uses_pty_for_live_progress(self):
         source = Path(app_module.__file__).read_text(encoding="utf-8")

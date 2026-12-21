@@ -33,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.107-dev"
-APP_DISPLAY_VERSION = "2.0.107-dev"
+APP_VERSION = "2.0.108-dev"
+APP_DISPLAY_VERSION = "2.0.108-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -352,7 +352,15 @@ _KEY_DB_HEX_RE = re.compile(r"[0-9a-f]{32}")
 
 
 def clean_key_db_title(value):
-    return " ".join(str(value or "").split())[:200].strip()
+    title = " ".join(str(value or "").split())[:200].strip()
+    title = re.sub(
+        r"\s*[-–—|•]\s*(?:Amazon\s+Prime\s+Video|Prime\s+Video|Netflix|VideoHub|"
+        r"VTM\s*GO|Play\.tv|Disney\+)(?:\s+S\d{1,4}E\d{1,4})?\s*$",
+        "",
+        title,
+        flags=re.I,
+    )
+    return title.strip(" -–—|•")[:200].strip()
 
 
 def _read_key_db():
@@ -364,12 +372,13 @@ def _read_key_db():
     if not isinstance(titles, dict):
         return {"titles": {}}
     result = {}
+    seen_pairs = set()
     for raw_title, entries in titles.items():
         title = clean_key_db_title(raw_title)
         if not title or not isinstance(entries, list):
             continue
         items = []
-        seen = set()
+        seen_kids = set()
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -377,9 +386,11 @@ def _read_key_db():
             key = str(entry.get("key") or "").strip().lower()
             if not _KEY_DB_HEX_RE.fullmatch(kid) or not _KEY_DB_HEX_RE.fullmatch(key):
                 continue
-            if kid in seen:
+            pair = (kid, key)
+            if pair in seen_pairs or kid in seen_kids:
                 continue
-            seen.add(kid)
+            seen_pairs.add(pair)
+            seen_kids.add(kid)
             try:
                 updated_at = float(entry.get("updated_at") or time.time())
             except (TypeError, ValueError):
@@ -393,7 +404,7 @@ def _read_key_db():
                 }
             )
         if items:
-            result[title] = items
+            result.setdefault(title, []).extend(items)
     return {"titles": result}
 
 
@@ -431,18 +442,47 @@ def save_key_pairs(title, pairs, source="onbekend"):
         return False
     with _key_db_lock:
         db = _read_key_db()
-        items = db["titles"].setdefault(title, [])
-        index = {item["kid"]: item for item in items}
+        pairs = {
+            (item["kid"], item["key"])
+            for items in db["titles"].values()
+            for item in items
+        }
+        kid_index = {
+            item["kid"]: (stored_title, item)
+            for stored_title, items in db["titles"].items()
+            for item in items
+        }
+        changed = False
         for kid, update in updates.items():
-            if kid in index:
-                index[kid].update(update)
+            pair = (kid, update["key"])
+            if pair in pairs:
+                continue
+            existing = kid_index.get(kid)
+            if existing:
+                stored_title, item = existing
+                pairs.discard((kid, item["key"]))
+                if stored_title != title:
+                    db["titles"][stored_title] = [
+                        entry for entry in db["titles"][stored_title] if entry["kid"] != kid
+                    ]
+                    if not db["titles"][stored_title]:
+                        db["titles"].pop(stored_title, None)
+                    item.update(update)
+                    db["titles"].setdefault(title, []).append(item)
+                    kid_index[kid] = (title, item)
+                else:
+                    item.update(update)
+                changed = True
             else:
                 item = {"kid": kid}
                 item.update(update)
-                items.append(item)
-                index[kid] = item
-        _write_key_db(db)
-    return True
+                db["titles"].setdefault(title, []).append(item)
+                kid_index[kid] = (title, item)
+                changed = True
+            pairs.add(pair)
+        if changed:
+            _write_key_db(db)
+        return changed
 
 
 def save_key_pair(title, kid, key, source="onbekend"):
@@ -462,7 +502,33 @@ def save_command_key_pairs(command, title=None, source="onbekend"):
 
 def load_key_db():
     with _key_db_lock:
-        return _read_key_db()
+        db = _read_key_db()
+        try:
+            raw = json.loads(KEY_DB_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return db
+        raw_titles = raw.get("titles") if isinstance(raw, dict) else None
+        if not isinstance(raw_titles, dict):
+            return db
+        raw_keys = []
+        for raw_title, entries in raw_titles.items():
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                kid = normalize_kid(entry.get("kid"))
+                key = str(entry.get("key") or "").strip().lower()
+                if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
+                    raw_keys.append((str(raw_title), kid, key))
+        clean_keys = [
+            (title, item["kid"], item["key"])
+            for title, items in db["titles"].items()
+            for item in items
+        ]
+        if len(raw_keys) != len(clean_keys) or set(raw_keys) != set(clean_keys):
+            _write_key_db(db)
+        return db
 
 
 def _vcard_escape(value):
@@ -1507,6 +1573,11 @@ UNSHACKLE_STATUS_PATTERN = re.compile(
     r"^(?:Loading|Preparing|Fetching|Getting|Sorting|Selecting|Retrieving|Subscribing to)\b",
     re.I,
 )
+UNSHACKLE_CDM_PATTERN = re.compile(
+    r"^(?:Using server CDM \([^)]*\); no local CDM required"
+    r"|playready-[A-Za-z0-9_-]+ from Local SQLite)\s*$",
+    re.I,
+)
 UNSHACKLE_SENSITIVE_PATTERN = re.compile(
     r"^(?:PlayReady\(x|ESN:|Session: Using cached|MSL: Using cached)", re.I
 )
@@ -1523,7 +1594,11 @@ def is_unshackle_live_line(raw):
 
 def is_unshackle_status_line(raw):
     line = SPINNER_CHAR_PATTERN.sub("", clean_log_line(raw)).strip()
-    return bool(UNSHACKLE_STATUS_PATTERN.match(line) or UNSHACKLE_SENSITIVE_PATTERN.match(line))
+    return bool(
+        UNSHACKLE_STATUS_PATTERN.match(line)
+        or UNSHACKLE_SENSITIVE_PATTERN.match(line)
+        or UNSHACKLE_CDM_PATTERN.match(line)
+    )
 
 
 def stream_language(text):

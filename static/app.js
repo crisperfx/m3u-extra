@@ -1050,29 +1050,32 @@ function renderKeyDb(data) {
   titles.forEach(entry => {
     const title = String((entry && entry.title) || '');
     const li = document.createElement('li');
+    li.className = 'key-db-item';
     const head = document.createElement('div');
-    head.className = 'job-line';
+    head.className = 'key-db-head';
     const name = document.createElement('span');
-    name.className = 'job-title';
+    name.className = 'key-db-title';
     name.textContent = title;
     const titleCard = document.createElement('a');
-    titleCard.className = 'btn subtle';
+    titleCard.className = 'btn subtle key-vcard';
     titleCard.textContent = T('keyDb.vcardTitle');
     titleCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}`;
+    titleCard.download = '';
     head.append(name, titleCard);
     li.append(head);
     ((entry && entry.keys) || []).forEach(item => {
       const kid = String((item && item.kid) || '');
       const key = String((item && item.key) || '');
       const row = document.createElement('div');
-      row.className = 'stream-row key';
+      row.className = 'key-db-row';
       const value = document.createElement('span');
-      value.className = 'stream-main key-value';
+      value.className = 'key-db-value';
       value.textContent = `${kid}:${key}`;
       const keyCard = document.createElement('a');
-      keyCard.className = 'btn subtle';
+      keyCard.className = 'btn subtle key-vcard';
       keyCard.textContent = T('keyDb.vcardKey');
       keyCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}&kid=${encodeURIComponent(kid)}`;
+      keyCard.download = '';
       row.append(value, keyCard);
       li.append(row);
     });
