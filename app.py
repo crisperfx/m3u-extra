@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.111-dev"
-APP_DISPLAY_VERSION = "2.0.111-dev"
+APP_VERSION = "2.0.112-dev"
+APP_DISPLAY_VERSION = "2.0.112-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -423,6 +423,7 @@ def _read_key_db():
                     "kid": kid,
                     "key": key,
                     "source": clean_key_db_title(entry.get("source")) or "onbekend",
+                    "provider": normalize_provider(entry.get("provider")) or "other",
                     "updated_at": updated_at,
                 }
             )
@@ -450,17 +451,18 @@ def _write_key_db(db):
         pass
 
 
-def save_key_pairs(title, pairs, source="onbekend"):
+def save_key_pairs(title, pairs, source="onbekend", provider=None):
     title = clean_key_db_title(title)
     if not title or not isinstance(pairs, dict):
         return False
     source = clean_key_db_title(source) or "onbekend"
+    provider = normalize_provider(provider) or "other"
     updates = {}
     for raw_kid, raw_key in pairs.items():
         kid = normalize_kid(raw_kid)
         key = str(raw_key or "").strip().lower()
         if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
-            updates[kid] = {"key": key, "source": source, "updated_at": time.time()}
+            updates[kid] = {"key": key, "source": source, "provider": provider, "updated_at": time.time()}
     if not updates:
         return False
     with _key_db_lock:
@@ -508,11 +510,11 @@ def save_key_pairs(title, pairs, source="onbekend"):
         return changed
 
 
-def save_key_pair(title, kid, key, source="onbekend"):
-    return save_key_pairs(title, {kid: key}, source)
+def save_key_pair(title, kid, key, source="onbekend", provider=None):
+    return save_key_pairs(title, {kid: key}, source, provider)
 
 
-def save_command_key_pairs(command, title=None, source="onbekend"):
+def save_command_key_pairs(command, title=None, source="onbekend", provider=None):
     try:
         tokens = shlex.split(str(command or ""), posix=True)
     except ValueError:
@@ -520,7 +522,9 @@ def save_command_key_pairs(command, title=None, source="onbekend"):
     if len(tokens) < 2:
         return False
     title = clean_key_db_title(title) or clean_key_db_title(extract_title(tokens[1:]))
-    return save_key_pairs(title, decryption_key_map(tokens[1:]), source)
+    if provider is None:
+        provider = detect_provider(command=command, argv=tokens[1:]) or "other"
+    return save_key_pairs(title, decryption_key_map(tokens[1:]), source, provider)
 
 
 def load_key_db():
@@ -552,33 +556,6 @@ def load_key_db():
         if len(raw_keys) != len(clean_keys) or set(raw_keys) != set(clean_keys):
             _write_key_db(db)
         return db
-
-
-def _vcard_escape(value):
-    return (
-        str(value or "")
-        .replace("\\", "\\\\")
-        .replace(";", "\\;")
-        .replace(",", "\\,")
-        .replace("\r\n", "\\n")
-        .replace("\r", "\\n")
-        .replace("\n", "\\n")
-    )
-
-
-def build_key_vcard(title, keys):
-    lines = ["BEGIN:VCARD", "VERSION:3.0", f"FN:{_vcard_escape(title)}"]
-    notes = [f"{item['kid']}:{item['key']}" for item in keys]
-    lines.append("NOTE:" + _vcard_escape("\\n".join(notes)))
-    lines.extend(["END:VCARD", ""])
-    return "\r\n".join(lines)
-
-
-def key_vcard_filename(title, kid=None):
-    base = re.sub(r"[^A-Za-z0-9._-]+", "-", clean_key_db_title(title)).strip("-") or "keys"
-    if kid:
-        base += "-" + normalize_kid(kid)[:8]
-    return base + ".vcf"
 
 
 BINARY_NAMES = {"N_m3u8DL-RE", "N_m3u8DL-RE.exe"}
@@ -6096,7 +6073,10 @@ class Job:
         self.key_value_kids = dict.fromkeys(decryption_key_value_kids(argv))
         self.decryption_keys = dict(decryption_key_map(argv))
         save_key_pairs(
-            self.title_override or self.title, self.decryption_keys, source="pre-manifest"
+            self.title_override or self.title,
+            self.decryption_keys,
+            source="pre-manifest",
+            provider=self.provider,
         )
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self._kid_checks = set()
@@ -6137,7 +6117,7 @@ class Job:
             self.decryption_keys[kid] = key
             self.key_value_kids[kid] = key
             self.key_kids.add(kid)
-            save_key_pair(self.title_override or self.title, kid, key, source="runtime")
+            save_key_pair(self.title_override or self.title, kid, key, source="runtime", provider=self.provider)
 
     def info(self):
         return {
@@ -6926,28 +6906,6 @@ def get_key_db():
     return jsonify({"titles": titles})
 
 
-@app.get("/api/keys/vcard")
-def get_key_vcard():
-    title = clean_key_db_title(request.args.get("title"))
-    kid = normalize_kid(request.args.get("kid"))
-    if not title or (kid and not _KEY_DB_HEX_RE.fullmatch(kid)):
-        abort(400)
-    entries = load_key_db()["titles"].get(title)
-    if not entries:
-        abort(404)
-    if kid:
-        entries = [item for item in entries if item["kid"] == kid]
-        if not entries:
-            abort(404)
-    filename = key_vcard_filename(title, kid or None)
-    disposition = f"attachment; filename={filename}; filename*=UTF-8''{quote(filename)}"
-    return Response(
-        build_key_vcard(title, entries),
-        mimetype="text/vcard",
-        headers={"Content-Disposition": disposition},
-    )
-
-
 @app.get("/api/terminal/config")
 def terminal_config():
     return jsonify(
@@ -7714,14 +7672,15 @@ def enqueue_job(
             argv = parse_command(command, title_override=title_override)
         except ValueError:
             pass
-    save_command_key_pairs(command, title_override, source="pre-manifest")
+    provider_hint = detect_provider(command=command, argv=argv, license_auth=license_auth) or "other"
+    save_command_key_pairs(command, title_override, source="pre-manifest", provider=provider_hint)
     added_keys = []
     playready_notes = []
     augmented, added_keys, playready_notes = augment_command_with_playready_keys(
         command, license_auth
     )
     if augmented != command:
-        save_command_key_pairs(augmented, title_override, source="gekoppeld")
+        save_command_key_pairs(augmented, title_override, source="gekoppeld", provider=provider_hint)
         try:
             argv = parse_command(augmented, title_override=title_override)
             command = augmented

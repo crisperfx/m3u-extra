@@ -237,6 +237,10 @@ code { background: rgba(148, 163, 184, .12); padding: 1px 6px; border-radius: 5p
 .chip.provider-prime-video { color: #38bdf8; border-color: rgba(56, 189, 248, .45); background: rgba(14, 165, 233, .08); }
 .chip.provider-disney-plus { color: #a5b4fc; border-color: rgba(165, 180, 252, .45); background: rgba(99, 102, 241, .08); }
 .chip.provider-youtube { color: #fca5a5; border-color: rgba(252, 165, 165, .45); background: rgba(239, 68, 68, .08); }
+.chip.provider-vrt-max { color: #f59e0b; border-color: rgba(245, 158, 11, .45); background: rgba(245, 158, 11, .08); }
+
+.key-db-providers { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.key-db-provider { font-size: 10px; color: var(--muted); margin-left: 6px; white-space: nowrap; }
 
 .topbar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 .lang-select {

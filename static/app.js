@@ -26,6 +26,7 @@ const tabButtons = Array.from(document.querySelectorAll('.tab'));
 const keyDbBtn = document.getElementById('keyDb');
 const keyDbList = document.getElementById('keyDbList');
 const keyDbError = document.getElementById('keyDbError');
+const keyDbProvidersEl = document.getElementById('keyDbProviders');
 const refreshKeyDbBtn = document.getElementById('refreshKeyDb');
 const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
@@ -57,6 +58,7 @@ const TR = value => (window.tr ? window.tr(value) : value);
 let activeJobId = null;
 let lastJobs = [];
 let lastFiles = [];
+let keyDbProviderFilter = 'all';
 let activeTab = 'ndl';
 let terminalLoaded = false;
 let editingJobId = null;
@@ -1038,10 +1040,82 @@ async function ensureTerminal() {
   }
 }
 
+function providerOrderIndex(provider) {
+  const order = ['netflix', 'streamz', 'vtm-go', 'play-tv', 'prime-video', 'disney-plus', 'vrt-max', 'youtube', 'other'];
+  return order.indexOf(provider) !== -1 ? order.indexOf(provider) : order.length;
+}
+
+function sortKeyDbTitles(entries, provider) {
+  const sorted = entries.slice();
+  if (provider === 'all') {
+    sorted.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+    return sorted;
+  }
+  const firstProvider = entry => {
+    const providers = new Set((entry.keys || []).map(item => String(item.provider || 'other')));
+    for (const p of ['netflix', 'streamz', 'vtm-go', 'play-tv', 'prime-video', 'disney-plus', 'vrt-max', 'youtube', 'other']) {
+      if (providers.has(p)) return p;
+    }
+    return 'other';
+  };
+  sorted.sort((a, b) => {
+    const aHas = (a.keys || []).some(item => String(item.provider || 'other') === provider);
+    const bHas = (b.keys || []).some(item => String(item.provider || 'other') === provider);
+    if (aHas && !bHas) return -1;
+    if (!aHas && bHas) return 1;
+    const pa = providerOrderIndex(firstProvider(a));
+    const pb = providerOrderIndex(firstProvider(b));
+    if (pa !== pb) return pa - pb;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+  return sorted;
+}
+
+function renderKeyDbProviders(data) {
+  if (!keyDbProvidersEl) return;
+  keyDbProvidersEl.textContent = '';
+  const titles = Array.isArray(data && data.titles) ? data.titles : [];
+  const providers = new Set(['all']);
+  titles.forEach(entry => {
+    (entry.keys || []).forEach(item => {
+      const p = String((item && item.provider) || 'other');
+      if (p) providers.add(p);
+    });
+  });
+  const order = ['netflix', 'streamz', 'vtm-go', 'play-tv', 'prime-video', 'disney-plus', 'vrt-max', 'youtube', 'other'];
+  const sorted = [...providers].filter(p => p !== 'all').sort((a, b) => providerOrderIndex(a) - providerOrderIndex(b) || a.localeCompare(b));
+
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = `btn subtle key-db-filter${keyDbProviderFilter === 'all' ? ' active' : ''}`;
+  allBtn.textContent = T('keyDb.all');
+  allBtn.title = T('keyDb.all');
+  allBtn.onclick = () => {
+    keyDbProviderFilter = 'all';
+    renderKeyDb(keyDbData);
+  };
+  keyDbProvidersEl.append(allBtn);
+
+  sorted.forEach(provider => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn subtle key-db-filter${keyDbProviderFilter === provider ? ' active' : ''}`;
+    btn.textContent = providerLabel(provider);
+    btn.title = providerLabel(provider);
+    btn.onclick = () => {
+      keyDbProviderFilter = provider;
+      renderKeyDb(keyDbData);
+    };
+    keyDbProvidersEl.append(btn);
+  });
+}
+
 function renderKeyDb(data) {
   if (!keyDbList) return;
+  keyDbData = data;
+  renderKeyDbProviders(data);
   keyDbList.textContent = '';
-  const titles = Array.isArray(data && data.titles) ? data.titles : [];
+  const titles = sortKeyDbTitles(Array.isArray(data && data.titles) ? data.titles : [], keyDbProviderFilter);
   if (!titles.length) {
     const empty = document.createElement('li');
     empty.className = 'empty';
@@ -1064,26 +1138,34 @@ function renderKeyDb(data) {
     const count = document.createElement('span');
     count.className = 'key-db-count';
     count.textContent = String(keys.length);
-    head.append(name, count);
+    head.append(name);
+    const providers = new Set();
+    keys.forEach(item => {
+      const p = providerLabel(String((item && item.provider) || 'other'));
+      if (p) providers.add(p);
+    });
+    providers.forEach(p => head.append(providerBadge({provider: p})));
+    head.append(count);
     card.append(head);
     const body = document.createElement('div');
     body.className = 'key-db-body';
     keys.forEach(item => {
       const kid = String((item && item.kid) || '');
       const key = String((item && item.key) || '');
+      const provider = String((item && item.provider) || 'other');
       const row = document.createElement('div');
       row.className = 'key-db-row';
       const value = document.createElement('span');
       value.className = 'key-db-value';
       value.textContent = `${kid}:${key}`;
-      const keyCard = document.createElement('a');
-      keyCard.className = 'btn subtle key-vcard';
-      keyCard.textContent = T('keyDb.download');
-      keyCard.title = T('keyDb.download');
-      keyCard.setAttribute('aria-label', T('keyDb.download'));
-      keyCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}&kid=${encodeURIComponent(kid)}`;
-      keyCard.download = '';
-      row.append(value, keyCard);
+      const providerLabelEl = document.createElement('span');
+      const providerText = providerLabel(provider);
+      if (providerText) {
+        providerLabelEl.className = 'key-db-provider';
+        providerLabelEl.textContent = providerText;
+        providerLabelEl.title = providerText;
+      }
+      row.append(value, providerLabelEl);
       body.append(row);
     });
     card.append(body);
