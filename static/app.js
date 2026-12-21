@@ -23,10 +23,15 @@ const filesEl = document.getElementById('files');
 const fileCount = document.getElementById('file-count');
 const refreshFilesBtn = document.getElementById('refreshFiles');
 const tabButtons = Array.from(document.querySelectorAll('.tab'));
+const keyDbBtn = document.getElementById('keyDb');
+const keyDbList = document.getElementById('keyDbList');
+const keyDbError = document.getElementById('keyDbError');
+const refreshKeyDbBtn = document.getElementById('refreshKeyDb');
 const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
   youtube: document.getElementById('panel-youtube'),
-  terminal: document.getElementById('panel-terminal')
+  terminal: document.getElementById('panel-terminal'),
+  keys: document.getElementById('panel-keys')
 };
 const terminalFrame = document.getElementById('terminal-frame');
 const terminalHint = document.getElementById('terminal-hint');
@@ -1002,8 +1007,62 @@ async function ensureTerminal() {
   }
 }
 
+function renderKeyDb(data) {
+  if (!keyDbList) return;
+  keyDbList.textContent = '';
+  const titles = Array.isArray(data && data.titles) ? data.titles : [];
+  if (!titles.length) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = TR('keyDb.empty') || 'Geen sleutels';
+    keyDbList.append(empty);
+    return;
+  }
+  titles.forEach(entry => {
+    const title = String((entry && entry.title) || '');
+    const li = document.createElement('li');
+    const head = document.createElement('div');
+    head.className = 'job-line';
+    const name = document.createElement('span');
+    name.className = 'job-title';
+    name.textContent = title;
+    const titleCard = document.createElement('a');
+    titleCard.className = 'btn subtle';
+    titleCard.textContent = TR('keyDb.vcardTitle') || 'vCard';
+    titleCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}`;
+    head.append(name, titleCard);
+    li.append(head);
+    ((entry && entry.keys) || []).forEach(item => {
+      const kid = String((item && item.kid) || '');
+      const key = String((item && item.key) || '');
+      const row = document.createElement('div');
+      row.className = 'stream-row key';
+      const value = document.createElement('span');
+      value.className = 'stream-main key-value';
+      value.textContent = `${kid}:${key}`;
+      const keyCard = document.createElement('a');
+      keyCard.className = 'btn subtle';
+      keyCard.textContent = TR('keyDb.vcardKey') || 'vCard';
+      keyCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}&kid=${encodeURIComponent(kid)}`;
+      row.append(value, keyCard);
+      li.append(row);
+    });
+    keyDbList.append(li);
+  });
+}
+
+async function refreshKeyDb() {
+  try {
+    const data = await api('/api/keys');
+    if (keyDbError) keyDbError.textContent = '';
+    renderKeyDb(data);
+  } catch (e) {
+    if (keyDbError) keyDbError.textContent = TR(e.message) || e.message;
+  }
+}
+
 function switchTab(name) {
-  const target = ['youtube', 'terminal'].includes(name) ? name : 'ndl';
+  const target = ['youtube', 'terminal', 'keys'].includes(name) ? name : 'ndl';
   activeTab = target;
   tabButtons.forEach(button => {
     const active = button.dataset.tab === target;
@@ -1015,6 +1074,7 @@ function switchTab(name) {
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
   if (target === 'terminal') ensureTerminal();
+  if (target === 'keys') refreshKeyDb();
   busyPage = 0;
   finishedPage = 0;
   renderJobs(lastJobs);
@@ -1077,6 +1137,8 @@ async function submitYoutube(queue) {
 tabButtons.forEach(button => {
   button.onclick = () => switchTab(button.dataset.tab);
 });
+if (keyDbBtn) keyDbBtn.onclick = () => switchTab('keys');
+if (refreshKeyDbBtn) refreshKeyDbBtn.onclick = () => refreshKeyDb();
 youtubeStartBtn.onclick = () => submitYoutube(false);
 youtubeQueueBtn.onclick = () => submitYoutube(true);
 youtubeSubtitlesEl.addEventListener('change', syncYoutubeSubtitleLangs);

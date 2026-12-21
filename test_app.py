@@ -681,6 +681,68 @@ class DecryptionKeyTests(unittest.TestCase):
         self.assertEqual(result["video"], "id=^(3)$:for=all")
 
 
+class KeyDatabaseTests(unittest.TestCase):
+    KID = "e315a0db6aae3454b95b8de43f650393"
+    KEY = "0123456789abcdef0123456789abcdef"
+    KID_TWO = "d2de49accc243ea79af5ba0213cf7608"
+    KEY_TWO = "fedcba9876543210fedcba9876543210"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "keys.json"
+        patcher = mock.patch.object(app_module, "KEY_DB_FILE", self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_save_key_pair_only_stores_coupled_values(self):
+        app_module.save_key_pair("Film", self.KID, self.KEY)
+        app_module.save_key_pair("Film", self.KID_TWO, "")
+        app_module.save_key_pair("   ", self.KID, self.KEY)
+        db = app_module.load_key_db()
+        self.assertEqual(list(db["titles"]), ["Film"])
+        item = db["titles"]["Film"][0]
+        self.assertEqual(item["kid"], self.KID)
+        self.assertEqual(item["key"], self.KEY)
+
+    def test_pre_manifest_pairs_are_saved_as_coupled_values(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" --save-name "Film" '
+            f"--key {self.KID}:{self.KEY} --key {self.KID_TWO}:{self.KEY_TWO}"
+        )
+        app_module.save_command_key_pairs(command, "Film")
+        db = app_module.load_key_db()
+        self.assertEqual(
+            {item["kid"]: item["key"] for item in db["titles"]["Film"]},
+            {self.KID: self.KEY, self.KID_TWO: self.KEY_TWO},
+        )
+
+    def test_runtime_discovered_pair_is_saved(self):
+        command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd" --save-name "Film"'
+        job = app_module.Job(command, shlex.split(command), title_override="Film")
+        job.add_decryption_key(self.KID.upper(), self.KEY.upper())
+        db = app_module.load_key_db()
+        self.assertEqual(db["titles"]["Film"][0]["kid"], self.KID)
+        self.assertEqual(db["titles"]["Film"][0]["key"], self.KEY)
+
+    def test_key_db_api_and_vcards(self):
+        app_module.save_key_pair("Film", self.KID, self.KEY)
+        client = app_module.app.test_client()
+        response = client.get("/api/keys")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["titles"][0]["title"], "Film")
+        self.assertEqual(payload["titles"][0]["keys"][0]["key"], self.KEY)
+        title_card = client.get("/api/keys/vcard?title=Film")
+        self.assertTrue(title_card.content_type.startswith("text/vcard"))
+        self.assertIn("BEGIN:VCARD", title_card.get_data(as_text=True))
+        self.assertIn(f"{self.KID}:{self.KEY}", title_card.get_data(as_text=True))
+        key_card = client.get(f"/api/keys/vcard?title=Film&kid={self.KID}")
+        self.assertEqual(key_card.status_code, 200)
+        self.assertIn("FN:Film", key_card.get_data(as_text=True))
+        self.assertEqual(client.get(f"/api/keys/vcard?title=Film&kid={self.KID_TWO}").status_code, 404)
+
+
 class PlayReadyResolverTests(unittest.TestCase):
     BASE = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
     KID_ONE = "e315a0db6aae3454b95b8de43f650393"
@@ -4425,9 +4487,21 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="panel-terminal"', html)
         self.assertIn('id="terminal-frame"', html)
         self.assertIn("terminal: document.getElementById('panel-terminal')", js)
-        self.assertIn("['youtube', 'terminal'].includes(name)", js)
+        self.assertIn("['youtube', 'terminal', 'keys'].includes(name)", js)
         self.assertIn("'tab.terminal'", i18n)
         self.assertIn("'terminal.disabled'", i18n)
+
+    def test_index_has_key_database_button(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn('id="keyDb"', html)
+        self.assertIn('id="panel-keys"', html)
+        self.assertIn("keys: document.getElementById('panel-keys')", js)
+        self.assertIn("'/api/keys'", js)
+        self.assertIn("/api/keys/vcard?title=${", js)
+        self.assertIn("'action.keyDb'", i18n)
+        self.assertIn("'keyDb.vcardKey'", i18n)
 
     def test_terminal_config_requires_web_credentials(self):
         with mock.patch.multiple(

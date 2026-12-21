@@ -22,7 +22,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 from netflix_drm import (
@@ -33,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.105-dev"
-APP_DISPLAY_VERSION = "2.0.105-dev"
+APP_VERSION = "2.0.106-dev"
+APP_DISPLAY_VERSION = "2.0.106-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -87,6 +87,7 @@ try:
 except OSError:
     pass
 SETTINGS_FILE = Path(os.environ.get("SETTINGS_FILE", str(SETTINGS_DIR / "settings.json")))
+KEY_DB_FILE = Path(os.environ.get("KEY_DB_FILE", str(SETTINGS_DIR / "keys.json")))
 LEGACY_SETTINGS_FILE = DOWNLOAD_DIR / ".settings.json"
 PLAYREADY_DEVICE = os.environ.get(
     "PLAYREADY_DEVICE", str(SETTINGS_DIR / "playready.prd")
@@ -343,8 +344,153 @@ def inject_static_version():
 _jobs = {}
 _jobs_lock = threading.Lock()
 _settings_lock = threading.Lock()
+_key_db_lock = threading.Lock()
 _queue_pump_lock = threading.Lock()
 _queue_pump_active = {"ndl": False, "youtube": False}
+
+_KEY_DB_HEX_RE = re.compile(r"[0-9a-f]{32}")
+
+
+def clean_key_db_title(value):
+    return " ".join(str(value or "").split())[:200].strip()
+
+
+def _read_key_db():
+    try:
+        payload = json.loads(KEY_DB_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"titles": {}}
+    titles = payload.get("titles") if isinstance(payload, dict) else None
+    if not isinstance(titles, dict):
+        return {"titles": {}}
+    result = {}
+    for raw_title, entries in titles.items():
+        title = clean_key_db_title(raw_title)
+        if not title or not isinstance(entries, list):
+            continue
+        items = []
+        seen = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            kid = normalize_kid(entry.get("kid"))
+            key = str(entry.get("key") or "").strip().lower()
+            if not _KEY_DB_HEX_RE.fullmatch(kid) or not _KEY_DB_HEX_RE.fullmatch(key):
+                continue
+            if kid in seen:
+                continue
+            seen.add(kid)
+            try:
+                updated_at = float(entry.get("updated_at") or time.time())
+            except (TypeError, ValueError):
+                updated_at = time.time()
+            items.append(
+                {
+                    "kid": kid,
+                    "key": key,
+                    "source": clean_key_db_title(entry.get("source")) or "onbekend",
+                    "updated_at": updated_at,
+                }
+            )
+        if items:
+            result[title] = items
+    return {"titles": result}
+
+
+def _write_key_db(db):
+    try:
+        KEY_DB_FILE.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            dir=str(KEY_DB_FILE.parent), prefix=".keys-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(db, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            os.replace(temporary, KEY_DB_FILE)
+        except OSError:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def save_key_pairs(title, pairs, source="onbekend"):
+    title = clean_key_db_title(title)
+    if not title or not isinstance(pairs, dict):
+        return False
+    source = clean_key_db_title(source) or "onbekend"
+    updates = {}
+    for raw_kid, raw_key in pairs.items():
+        kid = normalize_kid(raw_kid)
+        key = str(raw_key or "").strip().lower()
+        if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
+            updates[kid] = {"key": key, "source": source, "updated_at": time.time()}
+    if not updates:
+        return False
+    with _key_db_lock:
+        db = _read_key_db()
+        items = db["titles"].setdefault(title, [])
+        index = {item["kid"]: item for item in items}
+        for kid, update in updates.items():
+            if kid in index:
+                index[kid].update(update)
+            else:
+                item = {"kid": kid}
+                item.update(update)
+                items.append(item)
+                index[kid] = item
+        _write_key_db(db)
+    return True
+
+
+def save_key_pair(title, kid, key, source="onbekend"):
+    return save_key_pairs(title, {kid: key}, source)
+
+
+def save_command_key_pairs(command, title=None, source="onbekend"):
+    try:
+        tokens = shlex.split(str(command or ""), posix=True)
+    except ValueError:
+        return False
+    if len(tokens) < 2:
+        return False
+    title = clean_key_db_title(title) or clean_key_db_title(extract_title(tokens[1:]))
+    return save_key_pairs(title, decryption_key_map(tokens[1:]), source)
+
+
+def load_key_db():
+    with _key_db_lock:
+        return _read_key_db()
+
+
+def _vcard_escape(value):
+    return (
+        str(value or "")
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\r", "\\n")
+        .replace("\n", "\\n")
+    )
+
+
+def build_key_vcard(title, keys):
+    lines = ["BEGIN:VCARD", "VERSION:3.0", f"FN:{_vcard_escape(title)}"]
+    notes = [f"{item['kid']}:{item['key']}" for item in keys]
+    lines.append("NOTE:" + _vcard_escape("\\n".join(notes)))
+    lines.extend(["END:VCARD", ""])
+    return "\r\n".join(lines)
+
+
+def key_vcard_filename(title, kid=None):
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", clean_key_db_title(title)).strip("-") or "keys"
+    if kid:
+        base += "-" + normalize_kid(kid)[:8]
+    return base + ".vcf"
+
 
 BINARY_NAMES = {"N_m3u8DL-RE", "N_m3u8DL-RE.exe"}
 PHASE_PATTERNS = (
@@ -5666,6 +5812,9 @@ class Job:
         self.key_kids = decryption_key_kids(argv)
         self.key_value_kids = dict.fromkeys(decryption_key_value_kids(argv))
         self.decryption_keys = dict(decryption_key_map(argv))
+        save_key_pairs(
+            self.title_override or self.title, self.decryption_keys, source="pre-manifest"
+        )
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self._kid_checks = set()
         self.needs_stream_selection = bool(probe_streams)
@@ -5705,6 +5854,7 @@ class Job:
             self.decryption_keys[kid] = key
             self.key_value_kids[kid] = key
             self.key_kids.add(kid)
+            save_key_pair(self.title_override or self.title, kid, key, source="runtime")
 
     def info(self):
         return {
@@ -6475,6 +6625,44 @@ def update_settings():
     return jsonify(save_settings(request.get_json(silent=True) or {}))
 
 
+@app.get("/api/keys")
+def get_key_db():
+    db = load_key_db()
+    titles = []
+    for title, items in sorted(db["titles"].items(), key=lambda entry: entry[0].lower()):
+        keys = sorted(items, key=lambda item: item["kid"])
+        titles.append(
+            {
+                "title": title,
+                "keys": keys,
+                "updated_at": max(item["updated_at"] for item in keys),
+            }
+        )
+    return jsonify({"titles": titles})
+
+
+@app.get("/api/keys/vcard")
+def get_key_vcard():
+    title = clean_key_db_title(request.args.get("title"))
+    kid = normalize_kid(request.args.get("kid"))
+    if not title or (kid and not _KEY_DB_HEX_RE.fullmatch(kid)):
+        abort(400)
+    entries = load_key_db()["titles"].get(title)
+    if not entries:
+        abort(404)
+    if kid:
+        entries = [item for item in entries if item["kid"] == kid]
+        if not entries:
+            abort(404)
+    filename = key_vcard_filename(title, kid or None)
+    disposition = f"attachment; filename={filename}; filename*=UTF-8''{quote(filename)}"
+    return Response(
+        build_key_vcard(title, entries),
+        mimetype="text/vcard",
+        headers={"Content-Disposition": disposition},
+    )
+
+
 @app.get("/api/terminal/config")
 def terminal_config():
     return jsonify(
@@ -7217,12 +7405,14 @@ def enqueue_job(
             argv = parse_command(command, title_override=title_override)
         except ValueError:
             pass
+    save_command_key_pairs(command, title_override, source="pre-manifest")
     added_keys = []
     playready_notes = []
     augmented, added_keys, playready_notes = augment_command_with_playready_keys(
         command, license_auth
     )
     if augmented != command:
+        save_command_key_pairs(augmented, title_override, source="gekoppeld")
         try:
             argv = parse_command(augmented, title_override=title_override)
             command = augmented
