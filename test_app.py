@@ -5849,6 +5849,31 @@ class UnshackleJobTests(unittest.TestCase):
             ],
         )
 
+    def test_build_unshackle_argv_adds_no_folder_for_series(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF", "81446288", wanted="S02E05"
+            )
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "dl",
+                "-w",
+                "S02E05",
+                "--no-folder",
+                "--skip-subtitle-errors",
+                "--remote",
+                "--local-proxy",
+                "--output",
+                "/downloads",
+                "NF",
+                "81446288",
+            ],
+        )
+
     def test_build_unshackle_argv_local_proxy_forces_remote(self):
         with mock.patch.object(
             app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
@@ -6005,6 +6030,25 @@ class UnshackleJobTests(unittest.TestCase):
         job.observe_unshackle(pair + "\n")
         self.assertEqual(len(job.info()["keys"]), 1)
 
+    def test_unshackle_chapters_and_attachments_are_not_collected(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        for line in (
+            "Chapters",
+            "00:00:00.000",
+            "Attachments",
+            "thumbnail · image/jpeg · 81181056",
+        ):
+            job.observe_unshackle(line)
+        info = job.info()
+        self.assertEqual(info["streams"]["chapter"], [])
+        self.assertEqual(info["streams"]["attachment"], [])
+        self.assertIsNone(info["active_stream"])
+
     def test_build_unshackle_argv_with_netflix_flags(self):
         with mock.patch.object(
             app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
@@ -6026,6 +6070,7 @@ class UnshackleJobTests(unittest.TestCase):
                 "dl",
                 "-w",
                 "S02E05",
+                "--no-folder",
                 "-al",
                 "en,nl",
                 "-sl",
@@ -6197,8 +6242,8 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertEqual(info["streams"]["video"][0]["resolution"], "1280x720")
         self.assertEqual(info["streams"]["audio"][0]["language_code"], "nl")
         self.assertEqual(len(info["streams"]["subtitle"]), 1)
-        self.assertEqual(info["streams"]["chapter"][0]["name"], "00:56:54.000")
-        self.assertEqual(info["streams"]["attachment"][0]["name"], "thumbnail")
+        self.assertEqual(info["streams"]["chapter"], [])
+        self.assertEqual(info["streams"]["attachment"], [])
         self.assertEqual(info["progress_streams"]["video"][0]["percent"], 50.0)
         self.assertEqual(info["active_stream"]["tail"], "1.2 MB/s")
         self.assertEqual(info["phase"], "downloaden")
@@ -6232,8 +6277,8 @@ class UnshackleJobTests(unittest.TestCase):
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
         self.assertIn("window.renderStreamProgress(job)", js)
         self.assertNotIn("job.kind === 'youtube' || job.engine === 'unshackle'", js)
-        self.assertIn("['chapter', 'stream.chapter']", streams)
-        self.assertIn("['attachment', 'stream.attachment']", streams)
+        self.assertNotIn("['chapter', 'stream.chapter']", streams)
+        self.assertNotIn("['attachment', 'stream.attachment']", streams)
         self.assertIn("'stream.chapter':", i18n)
         self.assertIn("'stream.attachment':", i18n)
 
