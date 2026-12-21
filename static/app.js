@@ -1141,8 +1141,7 @@ function renderKeyDb(data) {
     head.append(name);
     const providers = new Set();
     keys.forEach(item => {
-      const p = providerLabel(String((item && item.provider) || 'other'));
-      if (p) providers.add(p);
+      providers.add(String((item && item.provider) || 'other'));
     });
     providers.forEach(p => head.append(providerBadge({provider: p})));
     head.append(count);
