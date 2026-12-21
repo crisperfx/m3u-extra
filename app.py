@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.117-dev"
-APP_DISPLAY_VERSION = "2.0.117-dev"
+APP_VERSION = "2.0.119-dev"
+APP_DISPLAY_VERSION = "2.0.119-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -151,8 +151,9 @@ EPISODE_NOISE_RE = re.compile(
     re.I,
 )
 VRT_NOISE_RE = re.compile(
-    r"\s*[-–—]\s*\d+\s*\(\d+\)\s*(?:CrFX)?\s*(?=\s*\(|$)", re.I
+    r"\s*[-–—]\s*\d+\s*\(\d+\)\s*(?:CrFX)?", re.I
 )
+VRT_YEAR_RE = re.compile(r"\s*\(\d{4}\)", re.I)
 SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}E\d{1,4})\b", re.I)
 MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
 MOVIE_YEAR_FALLBACKS = {
@@ -907,6 +908,8 @@ def _title_year(title, year, meta=None):
     number = int(value)
     if number < 1900 or number > datetime.now().year + 2:
         return title
+    if isinstance(meta, dict) and meta.get("is_episodic") is True:
+        return title
     page_url = ""
     provider = ""
     if isinstance(meta, dict):
@@ -961,6 +964,8 @@ def title_from_meta(meta):
                 f"{title[code_match.end():].strip()}"
             ).strip()
         base = EPISODE_NOISE_RE.sub("", title)
+        base = VRT_NOISE_RE.sub("", base)
+        base = VRT_YEAR_RE.sub("", base)
         base = re.sub(r"\s{2,}", " ", base)
         base = re.sub(
             r"\s+-\s+S\d{1,3}\s*[-:]\s*(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*\d{1,4}\b.*$",
@@ -986,6 +991,8 @@ def normalize_series_name(value):
     name = _clean_series_label(value)
     if not name or name == "download":
         return None
+    name = VRT_NOISE_RE.sub("", name)
+    name = VRT_YEAR_RE.sub("", name)
     if is_series_title(name):
         return name
     code_match = SERIES_CODE_PATTERN.search(name)

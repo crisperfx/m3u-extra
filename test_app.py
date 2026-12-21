@@ -2599,6 +2599,23 @@ class TitleMetadataTests(unittest.TestCase):
             "Altijd welkom S01E01",
         )
 
+    def test_vrtmax_series_never_gets_year(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Altijd welkom - Seizoen 1 - S01E02",
+                    "season": "1",
+                    "episode": "2",
+                    "is_episodic": True,
+                }
+            ),
+            "Altijd welkom S01E02",
+        )
+        self.assertEqual(
+            app_module.normalize_series_name("Altijd welkom (1962) S01E01"),
+            "Altijd welkom S01E01",
+        )
+
     def test_vrtmax_movie_uses_url_title(self):
         self.assertEqual(
             app_module.title_from_meta(
