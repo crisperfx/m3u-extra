@@ -86,6 +86,7 @@ function statusClass(job) {
 function providerLabel(provider) {
   const labels = {
     netflix: 'Netflix',
+    streamz: 'Streamz',
     'vtm-go': 'VTM GO',
     'play-tv': 'Play.tv',
     'prime-video': 'Prime Video',
@@ -1049,21 +1050,24 @@ function renderKeyDb(data) {
   }
   titles.forEach(entry => {
     const title = String((entry && entry.title) || '');
+    const keys = (entry && entry.keys) || [];
     const li = document.createElement('li');
     li.className = 'key-db-item';
-    const head = document.createElement('div');
+    const card = document.createElement('details');
+    card.className = 'key-db-card';
+    const head = document.createElement('summary');
     head.className = 'key-db-head';
     const name = document.createElement('span');
     name.className = 'key-db-title';
     name.textContent = title;
-    const titleCard = document.createElement('a');
-    titleCard.className = 'btn subtle key-vcard';
-    titleCard.textContent = T('keyDb.vcardTitle');
-    titleCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}`;
-    titleCard.download = '';
-    head.append(name, titleCard);
-    li.append(head);
-    ((entry && entry.keys) || []).forEach(item => {
+    const count = document.createElement('span');
+    count.className = 'key-db-count';
+    count.textContent = String(keys.length);
+    head.append(name, count);
+    card.append(head);
+    const body = document.createElement('div');
+    body.className = 'key-db-body';
+    keys.forEach(item => {
       const kid = String((item && item.kid) || '');
       const key = String((item && item.key) || '');
       const row = document.createElement('div');
@@ -1073,12 +1077,16 @@ function renderKeyDb(data) {
       value.textContent = `${kid}:${key}`;
       const keyCard = document.createElement('a');
       keyCard.className = 'btn subtle key-vcard';
-      keyCard.textContent = T('keyDb.vcardKey');
+      keyCard.textContent = T('keyDb.download');
+      keyCard.title = T('keyDb.download');
+      keyCard.setAttribute('aria-label', T('keyDb.download'));
       keyCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}&kid=${encodeURIComponent(kid)}`;
       keyCard.download = '';
       row.append(value, keyCard);
-      li.append(row);
+      body.append(row);
     });
+    card.append(body);
+    li.append(card);
     keyDbList.append(li);
   });
 }

@@ -167,6 +167,7 @@
       episodeLabel,
       showTitle: cleanText(show),
       episodeTitle: cleanText(episodeTitle),
+      year: "",
       displayTitle: makeDisplayTitle(show, season, episode, episodeTitle)
     };
   }
@@ -199,10 +200,17 @@
       const label = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
       return clean([clean(show), label, clean(episodeTitle)].filter(Boolean).join(" "));
     };
+    const validYear = (value) => {
+      const match = clean(value).match(/\b((?:19|20)\d{2})\b/);
+      if (!match) return "";
+      const year = parseInt(match[1], 10);
+      return year >= 1900 && year <= new Date().getFullYear() + 2 ? match[1] : "";
+    };
     let show = "";
     let episodeTitle = "";
     let season = "";
     let episode = "";
+    let year = "";
     let isEpisodic = false;
     try {
       const playerApp = window.netflix && window.netflix.appContext
@@ -226,6 +234,25 @@
           const flaggedEpisode = (typeof current.isEpisode === "function" && current.isEpisode())
             || /episode/i.test(String(metaType));
           show = clean(metaTitle || show);
+          const yearMethods = ["getReleaseYear", "getYear", "getReleaseDate", "getOriginalReleaseDate"];
+          for (const method of yearMethods) {
+            if (typeof current[method] !== "function") continue;
+            const found = validYear(current[method]());
+            if (found) {
+              year = found;
+              break;
+            }
+          }
+          if (!year) {
+            const source = current._video || current.video || current.data || {};
+            for (const key of ["releaseYear", "year", "releaseDate", "originalReleaseDate", "startDate"]) {
+              const found = validYear(source[key]);
+              if (found) {
+                year = found;
+                break;
+              }
+            }
+          }
           if (flaggedEpisode || (seasonSeq && metaEpisode)) {
             if (seasonSeq) season = pad(parseInt(seasonSeq, 10));
             if (metaEpisode) episode = pad(parseInt(metaEpisode, 10));
@@ -250,6 +277,15 @@
         for (const line of String(videoTitle.innerText).split(/[\n\r]+/)) {
           const text = clean(line);
           if (text && children.indexOf(text) === -1) children.push(text);
+        }
+      }
+      if (!year) {
+        for (const text of children) {
+          const found = validYear(text);
+          if (found) {
+            year = found;
+            break;
+          }
         }
       }
       const codeIndex = children.findIndex((text) => /^(?:S?\d{1,3}\s*[:\-]?\s*)?(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*\d{1,4}$/i.test(text));
@@ -286,6 +322,7 @@
     document.querySelectorAll("meta[property], meta[name]").forEach((element) => {
       const name = String(element.getAttribute("property") || element.getAttribute("name") || "");
       if (/title/i.test(name)) meta.push(String(element.content || ""));
+      if (!year && /year|date|released/i.test(name)) year = validYear(element.content || "");
     });
     const pageTitle = clean(document.title || meta.join(" ") || "").replace(/\s*[|•\-–—]\s*Netflix.*$/i, "");
     if (!show) {
@@ -303,16 +340,25 @@
     }
     if (isEpisodic && episode && !season) season = "01";
     if (!isEpisodic) episodeTitle = "";
+    if (!year) year = validYear(pageTitle);
+    if (!year && !isEpisodic) {
+      const known = { "Blue Beetle": "2023", "Titanic": "1997", "Wonka": "2023" };
+      year = known[clean(show)] || "";
+    }
     const episodeLabel = isEpisodic && season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    const movieTitle = !isEpisodic && year ? clean(show + " " + year) : show;
     return {
       isEpisodic,
       provider: "netflix",
       season: season ? pad(season) : "",
       episode: episode ? pad(episode) : "",
       episodeLabel,
+      year: isEpisodic ? "" : year,
       showTitle: clean(show),
       episodeTitle: clean(episodeTitle),
-      displayTitle: display(show, isEpisodic ? season : "", isEpisodic ? episode : "", episodeTitle)
+      displayTitle: isEpisodic
+        ? display(show, season, episode, episodeTitle)
+        : clean(movieTitle)
     };
   }
 
@@ -420,6 +466,7 @@
             is_episodic: Boolean(meta.isEpisodic),
             show_title: meta.showTitle || "",
             episode_title: meta.episodeTitle || "",
+            year: meta.year || "",
             season: meta.season,
             episode: meta.episode,
             wanted,

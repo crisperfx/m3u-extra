@@ -2506,10 +2506,53 @@ class TitleMetadataTests(unittest.TestCase):
             "Fallout S01E01",
         )
 
+    def test_provider_labels_and_bogus_episode_codes_are_cleaned(self):
+        self.assertEqual(
+            app_module.title_from_meta({"title": "Titanic | Disney+ (1997)"}),
+            "Titanic (1997)",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Percy Jackson and the Olympians Disney+ S03E03"}
+            ),
+            "Percy Jackson and the Olympians S03E03",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Spuiten en Slikken S1 A1 Ward Lemmelijn S01E01"}
+            ),
+            "Spuiten en Slikken Ward Lemmelijn S01E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Apollo Has Fallen S2 A1 Episode 1 S02E01 CrFX"}
+            ),
+            "Apollo Has Fallen S02E01 CrFX",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "De Slimste Mens ter Wereld - S24 - Aflevering 1"}
+            ),
+            "De Slimste Mens ter Wereld S24E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Wonka S24E03", "year": "2023", "provider": "play-tv"}
+            ),
+            "Wonka 2023",
+        )
+        self.assertEqual(app_module.title_from_meta({"title": "Wonka S24E03"}), "Wonka 2023")
+
     def test_netflix_movie_meta_is_not_treated_as_episode(self):
         self.assertEqual(
             app_module.title_from_meta({"title": "Blue Beetle - Netflix"}),
-            "Blue Beetle",
+            "Blue Beetle 2023",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Blue Beetle", "year": "2023", "provider": "netflix"}
+            ),
+            "Blue Beetle 2023",
         )
         self.assertEqual(
             app_module.display_title_from_meta(
@@ -4551,24 +4594,37 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("keys: document.getElementById('panel-keys')", js)
         self.assertIn("'/api/keys'", js)
         self.assertIn("/api/keys/vcard?title=${", js)
-        self.assertIn("T('keyDb.vcardTitle')", js)
-        self.assertIn("T('keyDb.vcardKey')", js)
+        self.assertIn("T('keyDb.download')", js)
         self.assertIn("T('keyDb.empty')", js)
-        self.assertNotIn("TR('keyDb.vcardTitle')", js)
-        self.assertNotIn("TR('keyDb.vcardKey')", js)
+        self.assertNotIn("TR('keyDb.download')", js)
         self.assertNotIn("TR('keyDb.empty')", js)
+        self.assertIn("document.createElement('details')", js)
+        self.assertIn("card.className = 'key-db-card'", js)
+        self.assertIn("value.textContent = `${kid}:${key}`", js)
+        self.assertIn("key-db-card", js)
         self.assertIn("key-db-head", js)
+        self.assertIn("key-db-body", js)
         self.assertIn("key-db-row", js)
         self.assertIn("key-vcard", js)
         self.assertIn(".download = ''", js)
+        self.assertNotIn("card.open = true", js)
+        self.assertNotIn("setAttribute('open'", js)
         self.assertIn("'action.keyDb'", i18n)
-        self.assertIn("'keyDb.vcardKey'", i18n)
+        self.assertIn("'keyDb.download'", i18n)
+        self.assertNotIn("'keyDb.vcardKey'", i18n)
 
     def test_provider_detection_and_badge_markers(self):
         self.assertEqual(app_module.detect_provider(service="NF"), "netflix")
+        self.assertEqual(app_module.detect_provider(service="STREAMZ"), "streamz")
         self.assertEqual(
             app_module.detect_provider(command="N_m3u8DL-RE https://www.netflix.com/watch/1"),
             "netflix",
+        )
+        self.assertEqual(
+            app_module.detect_provider(
+                command="N_m3u8DL-RE https://www.streamz.be/video/1"
+            ),
+            "streamz",
         )
         job = app_module.UnshackleJob(
             ["unshackle", "dl", "NF", "80057281"],
@@ -4681,6 +4737,12 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("metaName=e&&e.meta?wp2Name(e)", popup)
         self.assertIn('"manifest"!==titleName.toLowerCase()', history)
         self.assertIn('"manifest"!==titleName.toLowerCase()', popup)
+        self.assertIn("function wp2CleanTitle", history)
+        self.assertIn("function wp2CleanTitle", popup)
+        self.assertIn("VTM\\s*GO|VRT\\s*MAX|Streamz|Netflix|Play\\.tv|Disney\\+", history)
+        self.assertIn("VTM\\s*GO|VRT\\s*MAX|Streamz|Netflix|Play\\.tv|Disney\\+", popup)
+        self.assertIn("^(?:blue beetle|wonka)$/i", history)
+        self.assertIn("^(?:blue beetle|wonka)$/i", popup)
 
     def test_extension_extracts_disney_episode_metadata(self):
         root = Path(app_module.__file__).resolve().parent
@@ -4690,11 +4752,15 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("function wp2DisneyMetaFrom", bundle)
         self.assertIn("function wp2CaptureDisney", bundle)
         self.assertIn("function wp2InspectDisneyText", bundle)
+        self.assertIn("function wp2InspectYearText", bundle)
         self.assertIn("__wp2DisneyJsonHook", bundle)
         self.assertIn("seasonSequenceNumber", bundle)
         self.assertIn("episodeSequenceNumber", bundle)
         self.assertIn("internalTitle", bundle)
         self.assertIn("Seizoen|Season", bundle)
+        self.assertIn('"Wonka":"2023"', bundle)
+        self.assertIn("wp2InspectYearText(e,t);const n=u.getManifestType(e)", bundle)
+        self.assertIn("u.host===v.host&&u.pathname===v.pathname", bundle)
 
     def test_extension_version_labels_show_scripts_version(self):
         root = Path(app_module.__file__).resolve().parent
@@ -6309,7 +6375,10 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('id="netflix-unshackle"', popup)
         self.assertIn('<script src="netflix.js"></script>', popup)
         self.assertIn('"netflix.action":', i18n)
-        self.assertEqual(manifest["version"], "2.0.42")
+        self.assertIn("getReleaseYear", netflix)
+        self.assertIn("validYear(pageTitle)", netflix)
+        self.assertIn('year: meta.year || ""', netflix)
+        self.assertEqual(manifest["version"], "2.0.43")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (

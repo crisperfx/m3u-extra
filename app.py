@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -33,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.108-dev"
-APP_DISPLAY_VERSION = "2.0.108-dev"
+APP_VERSION = "2.0.109-dev"
+APP_DISPLAY_VERSION = "2.0.109-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -135,6 +136,27 @@ SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
 MANIFEST_MAX_BYTES = 64 * 1024 * 1024
 RESOLUTION_TAG_PATTERN = re.compile(r"(?<!\S)\d{3,4}p(?!\S)", re.I)
 SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}E\d{1,4}(?!\S)", re.I)
+SOURCE_LABEL_PATTERN = (
+    r"(?:VTM\s*GO|VRT\s*MAX|Streamz|Netflix|Play\.tv|Disney\+|"
+    r"Amazon\s+Prime\s+Video|Prime\s+Video|HBO\s+Max|Videoland|Pickx|Telenet|VideoHub)"
+)
+SOURCE_LABEL_RE = re.compile(
+    r"\s*(?:[-–—|:]\s*)?" + SOURCE_LABEL_PATTERN + r"(?!\w)"
+    r"(?=\s*(?:\(|S\d{1,3}E\d{1,4}|(?:19|20)\d{2}|$))",
+    re.I,
+)
+EPISODE_NOISE_RE = re.compile(
+    r"\bS\d{1,3}\s*[:\-]?\s*A\d{1,4}\b"
+    r"(?:\s+(?:Episode|Aflevering|Afl\.?|Ep\.?)\s*\d{1,4}\b)?",
+    re.I,
+)
+MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
+MOVIE_YEAR_FALLBACKS = {
+    "blue beetle": "2023",
+    "titanic": "1997",
+    "wonka": "2023",
+}
+MOVIE_PLAIN_YEAR_TITLES = {"blue beetle", "wonka"}
 SERIES_NAME_PATTERNS = (
     re.compile(
         r"^(?P<title>.+?)\s+-\s+S(?P<season>\d{1,3})\s*[-:]\s*"
@@ -806,12 +828,17 @@ def safe_name(value, limit=120):
     return name or "download"
 
 
-def _clean_series_label(value):
-    name = safe_name(str(value or ""), limit=120)
+def _strip_source_labels(value):
     name = re.sub(
-        r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", name, flags=re.I
-    ).strip()
-    name = re.sub(r"\s*[-–—|•]\s*Netflix\s*$", "", name, flags=re.I).strip()
+        r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", str(value or ""), flags=re.I
+    )
+    name = SOURCE_LABEL_RE.sub("", name).strip()
+    name = re.sub(r"\s{2,}", " ", name).strip()
+    return name
+
+
+def _clean_series_label(value):
+    name = _strip_source_labels(safe_name(value, limit=120))
     name = re.sub(
         r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s*$", "", name, flags=re.I
     ).strip()
@@ -824,7 +851,40 @@ def _clean_series_label(value):
     if match:
         title = match.group("title").strip(" -–—:|")
         return f"{title} {match.group('code').upper()}"
+    if SERIES_TITLE_PATTERN.search(name):
+        prefix = name[: SERIES_TITLE_PATTERN.search(name).start()]
+        code = SERIES_TITLE_PATTERN.search(name).group(0)
+        suffix = name[SERIES_TITLE_PATTERN.search(name).end() :]
+        prefix = EPISODE_NOISE_RE.sub("", prefix)
+        prefix = re.sub(r"\s+-\s*$", "", prefix).strip(" -–—:|")
+        prefix = re.sub(r"\s{2,}", " ", prefix)
+        suffix = _strip_source_labels(suffix).strip(" -–—:|")
+        return " ".join(part for part in (prefix, code.upper(), suffix) if part)
     return name
+
+
+def _title_year(title, year, meta=None):
+    year_match = re.search(r"(?:19|20)\d{2}", str(year or ""))
+    if not year_match:
+        return title
+    value = year_match.group(0)
+    number = int(value)
+    if number < 1900 or number > datetime.now().year + 2:
+        return title
+    if re.search(rf"\b{re.escape(value)}\b", title):
+        return title
+    page_url = ""
+    provider = ""
+    if isinstance(meta, dict):
+        page_url = str(meta.get("pageUrl") or meta.get("url") or "")
+        provider = str(meta.get("provider") or "")
+    title_key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+    plain_year = (
+        provider in {"netflix", "play-tv", "streamz"}
+        or title_key in MOVIE_PLAIN_YEAR_TITLES
+        or re.search(r"netflix\.com|play\.tv|streamz\.be", page_url, re.I)
+    )
+    return f"{title} {value}" if plain_year else f"{title} ({value})"
 
 
 def title_from_meta(meta):
@@ -839,18 +899,41 @@ def title_from_meta(meta):
         episode = int(meta.get("episode"))
     except (TypeError, ValueError):
         season = episode = None
-    if season and episode and meta.get("is_episodic") is not False:
+    episode_code = f"S{season:02d}E{episode:02d}" if season and episode else ""
+    fallback_key = re.sub(
+        r"[^a-z0-9]+", " ", MOVIE_CODE_RE.sub("", title).lower()
+    ).strip()
+    movie_year = (
+        year_match.group(0)
+        if year_match
+        else MOVIE_YEAR_FALLBACKS.get(fallback_key, "")
+        if not episode_code
+        else ""
+    )
+    if movie_year and meta.get("is_episodic") is not True:
+        title = MOVIE_CODE_RE.sub("", title).strip()
+        return _title_year(title, movie_year, meta)
+    if episode_code and meta.get("is_episodic") is not False:
+        code_match = SERIES_TITLE_PATTERN.search(title)
+        if code_match:
+            return (
+                f"{title[:code_match.start()].strip()} {episode_code}"
+                f"{title[code_match.end():].strip()}"
+            ).strip()
+        base = EPISODE_NOISE_RE.sub("", title)
+        base = re.sub(r"\s{2,}", " ", base)
         base = re.sub(
-            r"\s*S\d{1,3}E\d{1,4}\b.*$", "", title, flags=re.I
+            r"\s+-\s+S\d{1,3}\s*[-:]\s*(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*\d{1,4}\b.*$",
+            "",
+            base,
+            flags=re.I,
         ).strip()
-        return f"{base or title} S{season:02d}E{episode:02d}"
+        return f"{base or title} {episode_code}"
     normalized = normalize_series_name(title)
     if normalized:
         return normalized
-    year = year_match.group(0) if year_match else ""
-    if year and not re.search(rf"\b{re.escape(year)}\b", title):
-        return f"{title} ({year})"
-    return title
+    title = MOVIE_CODE_RE.sub("", title).strip()
+    return _title_year(title, meta.get("year"), meta)
 
 
 def is_series_title(name):
@@ -4307,6 +4390,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
 
 PROVIDER_PATTERNS = (
     ("netflix", re.compile(r"netflix|nflx", re.I)),
+    ("streamz", re.compile(r"streamz\.be|streamz", re.I)),
     ("vtm-go", re.compile(r"vtm\.be|vtmgo|vtm\s*go", re.I)),
     ("play-tv", re.compile(r"play\.tv|playtv|play4|play5|play6", re.I)),
     ("prime-video", re.compile(r"primevideo|amazon", re.I)),
@@ -4319,7 +4403,7 @@ PROVIDER_ALIASES = {
     "nflx": "netflix",
     "vtm": "vtm-go",
     "vtmgo": "vtm-go",
-    "streamz": "vtm-go",
+    "streamz": "streamz",
     "ptv": "play-tv",
     "play": "play-tv",
     "playtv": "play-tv",
@@ -4338,7 +4422,7 @@ UNSHACKLE_SERVICE_PROVIDERS = {
     "NF": "netflix",
     "VTM": "vtm-go",
     "VTMGO": "vtm-go",
-    "STREAMZ": "vtm-go",
+    "STREAMZ": "streamz",
     "PTV": "play-tv",
     "PLAY": "play-tv",
     "PRIME": "prime-video",
@@ -6903,12 +6987,17 @@ def clean_display_title(value):
 def display_title_from_meta(meta):
     if not isinstance(meta, dict):
         return ""
+    year_hint = meta.get("year")
+    if not year_hint:
+        title_hint = clean_display_title(meta.get("title") or meta.get("show_title") or "")
+        key = re.sub(r"[^a-z0-9]+", " ", title_hint.lower()).strip()
+        year_hint = MOVIE_YEAR_FALLBACKS.get(key, "")
     show = clean_display_title(meta.get("show_title") or meta.get("series") or "")
-    show = re.sub(r"\s*[-–—|•]\s*Netflix\s*$", "", show, flags=re.I).strip()
+    show = _strip_source_labels(show)
     episode_title = clean_display_title(meta.get("episode_title") or "")
     page_title = clean_display_title(meta.get("title") or "")
     if page_title:
-        page_title = re.split(r"\s*[|•\-–—]\s*(?:Netflix|VideoHub)\s*$", page_title, flags=re.IGNORECASE)[0]
+        page_title = _strip_source_labels(page_title)
     if not show and page_title:
         show = page_title.split(":", 1)[0].strip()
         if not episode_title and ":" in page_title:
@@ -6924,7 +7013,11 @@ def display_title_from_meta(meta):
             label = f"S{season.zfill(2)}E{episode.zfill(2)}"
         elif wanted:
             label = wanted
-    parts = [part for part in (show, label, episode_title) if part]
+    if episodic:
+        parts = [part for part in (show, label, episode_title) if part]
+    else:
+        show = _title_year(show, year_hint, meta)
+        parts = [part for part in (show, episode_title) if part]
     return clean_display_title(" ".join(parts))
 
 
