@@ -2569,6 +2569,36 @@ class TitleMetadataTests(unittest.TestCase):
             "Blue Beetle",
         )
 
+    def test_vrtmax_movie_strips_page_suffix(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Kunnen Harry en Sally vrienden zijn? - Kijk gratis online (1989)",
+                    "year": "1989",
+                    "provider": "vrt-max",
+                }
+            ),
+            "Kunnen Harry en Sally vrienden zijn? (1989)",
+        )
+
+    def test_vrtmax_series_code_is_converted(self):
+        self.assertEqual(
+            app_module.normalize_series_name("Altijd welkom - 1 (1) CrFX (S01E01)"),
+            "Altijd welkom - 1 (1) CrFX S01E01",
+        )
+        self.assertEqual(
+            app_module.normalize_series_name("Altijd welkom - Seizoen 1 - S01E02"),
+            "Altijd welkom S01E02",
+        )
+
+    def test_vrtmax_provider_is_detected(self):
+        self.assertEqual(app_module.detect_provider(service="VRTMAX"), "vrt-max")
+        self.assertEqual(
+            app_module.detect_provider(command="https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a1/"),
+            "vrt-max",
+        )
+        self.assertEqual(app_module.normalize_provider("VRT MAX"), "vrt-max")
+
     def test_amazon_subtitle_entries_and_language_selector(self):
         payload = {
             "timedTextUrls": {

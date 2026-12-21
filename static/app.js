@@ -85,6 +85,7 @@ function statusClass(job) {
 
 function providerLabel(provider) {
   const labels = {
+    'vrt-max': 'VRT MAX',
     netflix: 'Netflix',
     streamz: 'Streamz',
     'vtm-go': 'VTM GO',

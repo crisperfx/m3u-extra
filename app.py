@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.110-dev"
-APP_DISPLAY_VERSION = "2.0.110-dev"
+APP_VERSION = "2.0.111-dev"
+APP_DISPLAY_VERSION = "2.0.111-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -150,6 +150,7 @@ EPISODE_NOISE_RE = re.compile(
     r"(?:\s+(?:Episode|Aflevering|Afl\.?|Ep\.?)\s*\d{1,4}\b)?",
     re.I,
 )
+SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}E\d{1,4})\b", re.I)
 MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
 MOVIE_YEAR_FALLBACKS = {
     "blue beetle": "2023",
@@ -833,6 +834,7 @@ def _strip_source_labels(value):
         r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", str(value or ""), flags=re.I
     )
     name = SOURCE_LABEL_RE.sub("", name).strip()
+    name = re.sub(r"\s*[-–—]\s*Kijk\s+gratis\s+online\b", "", name, flags=re.I)
     name = re.sub(r"\s{2,}", " ", name).strip()
     return name
 
@@ -840,7 +842,10 @@ def _strip_source_labels(value):
 def _clean_series_label(value):
     name = _strip_source_labels(safe_name(value, limit=120))
     name = re.sub(
-        r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s*$", "", name, flags=re.I
+        r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+(?=\s*(?:[-–—]\s*)?S\d{1,3}E\d{1,4}\b|$)",
+        "",
+        name,
+        flags=re.I,
     ).strip()
     match = re.match(
         r"^(?P<title>.+?)\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s+"
@@ -851,6 +856,18 @@ def _clean_series_label(value):
     if match:
         title = match.group("title").strip(" -–—:|")
         return f"{title} {match.group('code').upper()}"
+    code_match = SERIES_CODE_PATTERN.search(name)
+    if code_match:
+        code = code_match.group(1).upper()
+        prefix = name[: code_match.start()]
+        prefix = EPISODE_NOISE_RE.sub("", prefix)
+        prefix = re.sub(r"\s+-\s*$", "", prefix).strip(" -–—:|")
+        prefix = re.sub(r"\s{2,}", " ", prefix)
+        suffix = name[code_match.end():]
+        suffix = _strip_source_labels(suffix).strip(" )-–—:|")
+        parts = [part for part in (prefix, code, suffix) if part]
+        if parts and parts[0] != "download":
+            return " ".join(parts)
     if SERIES_TITLE_PATTERN.search(name):
         prefix = name[: SERIES_TITLE_PATTERN.search(name).start()]
         code = SERIES_TITLE_PATTERN.search(name).group(0)
@@ -858,7 +875,7 @@ def _clean_series_label(value):
         prefix = EPISODE_NOISE_RE.sub("", prefix)
         prefix = re.sub(r"\s+-\s*$", "", prefix).strip(" -–—:|")
         prefix = re.sub(r"\s{2,}", " ", prefix)
-        suffix = _strip_source_labels(suffix).strip(" -–—:|")
+        suffix = _strip_source_labels(suffix).strip(" )-–—:|")
         return " ".join(part for part in (prefix, code.upper(), suffix) if part)
     return name
 
@@ -948,6 +965,18 @@ def normalize_series_name(value):
         return None
     if is_series_title(name):
         return name
+    code_match = SERIES_CODE_PATTERN.search(name)
+    if code_match:
+        code = code_match.group(1).upper()
+        title = name[: code_match.start()]
+        title = EPISODE_NOISE_RE.sub("", title)
+        title = re.sub(r"\s+-\s*$", "", title).strip(" -–—:|")
+        title = re.sub(r"\s{2,}", " ", title)
+        suffix = name[code_match.end():]
+        suffix = _strip_source_labels(suffix).strip(" )-–—:|")
+        parts = [part for part in (title, code, suffix) if part]
+        if parts and parts[0] != "download":
+            return " ".join(parts)
     for pattern in SERIES_NAME_PATTERNS:
         match = pattern.match(name)
         if not match:
@@ -4394,6 +4423,7 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
 
 
 PROVIDER_PATTERNS = (
+    ("vrt-max", re.compile(r"vrt\.be|vrtmax|vrt\s*max", re.I)),
     ("netflix", re.compile(r"netflix|nflx", re.I)),
     ("streamz", re.compile(r"streamz\.be|streamz", re.I)),
     ("vtm-go", re.compile(r"vtm\.be|vtmgo|vtm\s*go", re.I)),
@@ -4403,6 +4433,8 @@ PROVIDER_PATTERNS = (
     ("youtube", re.compile(r"youtube|youtu\.be|yt-dlp", re.I)),
 )
 PROVIDER_ALIASES = {
+    "vrt": "vrt-max",
+    "vrtmax": "vrt-max",
     "nf": "netflix",
     "netflix": "netflix",
     "nflx": "netflix",
@@ -4424,6 +4456,8 @@ PROVIDER_ALIASES = {
     "yt": "youtube",
 }
 UNSHACKLE_SERVICE_PROVIDERS = {
+    "VRTMAX": "vrt-max",
+    "VRT": "vrt-max",
     "NF": "netflix",
     "VTM": "vtm-go",
     "VTMGO": "vtm-go",
