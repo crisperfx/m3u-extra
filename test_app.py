@@ -2581,11 +2581,22 @@ class TitleMetadataTests(unittest.TestCase):
     def test_vrtmax_series_code_is_converted(self):
         self.assertEqual(
             app_module.normalize_series_name("Altijd welkom - 1 (1) CrFX (S01E01)"),
-            "Altijd welkom - 1 (1) CrFX S01E01",
+            "Altijd welkom S01E01",
         )
         self.assertEqual(
             app_module.normalize_series_name("Altijd welkom - Seizoen 1 - S01E02"),
             "Altijd welkom S01E02",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Altijd welkom - 1 (1) CrFX",
+                    "season": "1",
+                    "episode": "1",
+                    "is_episodic": True,
+                }
+            ),
+            "Altijd welkom S01E01",
         )
 
     def test_vrtmax_provider_is_detected(self):

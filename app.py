@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.114-dev"
-APP_DISPLAY_VERSION = "2.0.114-dev"
+APP_VERSION = "2.0.115-dev"
+APP_DISPLAY_VERSION = "2.0.115-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -149,6 +149,9 @@ EPISODE_NOISE_RE = re.compile(
     r"\bS\d{1,3}\s*[:\-]?\s*A\d{1,4}\b"
     r"(?:\s+(?:Episode|Aflevering|Afl\.?|Ep\.?)\s*\d{1,4}\b)?",
     re.I,
+)
+VRT_NOISE_RE = re.compile(
+    r"\s*[-–—]\s*\d+\s*\(\d+\)\s*(?:CrFX)?\s*(?=\s*\(|$)", re.I
 )
 SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}E\d{1,4})\b", re.I)
 MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
@@ -818,6 +821,7 @@ def _strip_source_labels(value):
 
 def _clean_series_label(value):
     name = _strip_source_labels(safe_name(value, limit=120))
+    name = VRT_NOISE_RE.sub("", name)
     name = re.sub(
         r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+(?=\s*(?:[-–—]\s*)?S\d{1,3}E\d{1,4}\b|$)",
         "",
