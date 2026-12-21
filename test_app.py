@@ -2475,6 +2475,26 @@ class TitleMetadataTests(unittest.TestCase):
             "Fallout S01E01",
         )
 
+    def test_netflix_movie_meta_is_not_treated_as_episode(self):
+        self.assertEqual(
+            app_module.title_from_meta({"title": "Blue Beetle - Netflix"}),
+            "Blue Beetle",
+        )
+        self.assertEqual(
+            app_module.display_title_from_meta(
+                {
+                    "title": "Blue Beetle - Netflix",
+                    "show_title": "Blue Beetle - Netflix",
+                    "season": "01",
+                    "episode": "01",
+                    "wanted": "S01E01",
+                    "is_episodic": False,
+                    "provider": "netflix",
+                }
+            ),
+            "Blue Beetle",
+        )
+
     def test_amazon_subtitle_entries_and_language_selector(self):
         payload = {
             "timedTextUrls": {
@@ -4500,8 +4520,34 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("keys: document.getElementById('panel-keys')", js)
         self.assertIn("'/api/keys'", js)
         self.assertIn("/api/keys/vcard?title=${", js)
+        self.assertIn("T('keyDb.vcardTitle')", js)
+        self.assertIn("T('keyDb.vcardKey')", js)
+        self.assertIn("T('keyDb.empty')", js)
+        self.assertNotIn("TR('keyDb.vcardTitle')", js)
+        self.assertNotIn("TR('keyDb.vcardKey')", js)
+        self.assertNotIn("TR('keyDb.empty')", js)
         self.assertIn("'action.keyDb'", i18n)
         self.assertIn("'keyDb.vcardKey'", i18n)
+
+    def test_provider_detection_and_badge_markers(self):
+        self.assertEqual(app_module.detect_provider(service="NF"), "netflix")
+        self.assertEqual(
+            app_module.detect_provider(command="N_m3u8DL-RE https://www.netflix.com/watch/1"),
+            "netflix",
+        )
+        job = app_module.UnshackleJob(
+            ["unshackle", "dl", "NF", "80057281"],
+            "NF",
+            "80057281",
+            True,
+            True,
+            display_title="Stranger Things S01E01",
+        )
+        self.assertEqual(job.info()["provider"], "netflix")
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
+        self.assertIn("function providerBadge(job)", js)
+        self.assertIn("provider-netflix", css)
 
     def test_terminal_config_requires_web_credentials(self):
         with mock.patch.multiple(

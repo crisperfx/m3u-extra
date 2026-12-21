@@ -131,8 +131,7 @@
       /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\bAflevering\s*(\d{1,4})\b/i,
       /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\bÉpisode\s*(\d{1,4})\b/i,
       /\bStaffel\s*(\d{1,3})[\s\S]{0,300}?\bFolge\s*(\d{1,4})\b/i,
-      /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i,
-      /\b(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*(\d{1,4})\b/i
+      /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i
     ];
     for (const pattern of patterns) {
       const match = value.match(pattern);
@@ -152,17 +151,19 @@
   }
 
   function episodeFromText(text) {
-    const value = cleanText(text).replace(/\s*[|•]\s*Netflix.*$/i, "");
+    const value = cleanText(text).replace(/\s*[|•\-–—]\s*Netflix.*$/i, "");
     const numbers = findEpisodeNumbers(value);
-    const season = numbers.season || (numbers.episode ? "01" : "");
-    const episode = numbers.episode;
+    const season = numbers.season ? pad(numbers.season) : "";
+    const episode = numbers.episode ? pad(numbers.episode) : "";
     const parts = value.split(/\s*:\s*/);
     const show = parts[0] || "";
     const episodeTitle = parts.length > 1 ? parts.slice(1).join(": ") : "";
-    const episodeLabel = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    const episodeLabel = season && episode ? "S" + season + "E" + episode : "";
     return {
-      season: season ? pad(season) : "",
-      episode: episode ? pad(episode) : "",
+      isEpisodic: Boolean(season && episode),
+      provider: "netflix",
+      season,
+      episode,
       episodeLabel,
       showTitle: cleanText(show),
       episodeTitle: cleanText(episodeTitle),
@@ -181,8 +182,7 @@
         /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\bAflevering\s*(\d{1,4})\b/i,
         /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\bÉpisode\s*(\d{1,4})\b/i,
         /\bStaffel\s*(\d{1,3})[\s\S]{0,300}?\bFolge\s*(\d{1,4})\b/i,
-        /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i,
-        /\b(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*(\d{1,4})\b/i
+        /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i
       ];
       for (const pattern of patterns) {
         const match = value.match(pattern);
@@ -203,6 +203,7 @@
     let episodeTitle = "";
     let season = "";
     let episode = "";
+    let isEpisodic = false;
     try {
       const playerApp = window.netflix && window.netflix.appContext
         ? window.netflix.appContext.state && window.netflix.appContext.state.playerApp
@@ -221,11 +222,19 @@
           const metaSeason = typeof current.getSeason === "function" ? current.getSeason() : null;
           const seasonSeq = metaSeason && metaSeason._season && metaSeason._season.seq;
           const metaEpisode = typeof current.getEpisodeNumber === "function" ? current.getEpisodeNumber() : null;
-          const metaEpisodeTitle = typeof current.getEpisodeTitle === "function" ? current.getEpisodeTitle() : "";
+          const metaType = typeof current.getType === "function" ? current.getType() : "";
+          const flaggedEpisode = (typeof current.isEpisode === "function" && current.isEpisode())
+            || /episode/i.test(String(metaType));
           show = clean(metaTitle || show);
-          if (seasonSeq) season = pad(parseInt(seasonSeq, 10));
-          if (metaEpisode) episode = pad(parseInt(metaEpisode, 10));
-          episodeTitle = clean(metaEpisodeTitle || episodeTitle);
+          if (flaggedEpisode || (seasonSeq && metaEpisode)) {
+            if (seasonSeq) season = pad(parseInt(seasonSeq, 10));
+            if (metaEpisode) episode = pad(parseInt(metaEpisode, 10));
+            if (episode) {
+              const metaEpisodeTitle = typeof current.getEpisodeTitle === "function" ? current.getEpisodeTitle() : "";
+              episodeTitle = clean(metaEpisodeTitle || episodeTitle);
+              isEpisodic = true;
+            }
+          }
         }
       }
     } catch (error) {
@@ -246,53 +255,64 @@
       const codeIndex = children.findIndex((text) => /^(?:S?\d{1,3}\s*[:\-]?\s*)?(?:E|O|Ep\.?|Aflevering|Épisode|Episodio|Folge)\s*\d{1,4}$/i.test(text));
       show = children.length && codeIndex !== 0 ? children[0] : "";
       const code = codeIndex >= 0 ? children[codeIndex] : "";
-      const numbers = find(code || children.join(" "));
-      season = numbers.season;
-      episode = numbers.episode;
-      episodeTitle = children.filter((text, index) => text !== show && text !== code && index !== codeIndex).pop() || "";
+      const numbers = code ? find(code) : { season: "", episode: "" };
+      if (numbers.episode) {
+        season = numbers.season;
+        episode = numbers.episode;
+        episodeTitle = children.filter((text, index) => text !== show && text !== code && index !== codeIndex).pop() || "";
+        isEpisodic = true;
+      }
     }
     const nowPlaying = document.querySelector('[data-uia="episode-pane-item-now-playing"]');
     if (nowPlaying) {
       const card = nowPlaying.closest('[data-uia="episode-pane-item"]') || nowPlaying.parentElement;
       const cardText = card ? clean(card.innerText || card.textContent || "") : "";
       const numbers = find(cardText);
-      if (!season) season = numbers.season;
-      if (!episode) episode = numbers.episode;
+      if (numbers.episode) {
+        if (!season) season = numbers.season;
+        if (!episode) episode = numbers.episode;
+        isEpisodic = true;
+      }
       const cardTitle = card && card.querySelector('[data-uia="episode-title"]');
-      if (!episodeTitle && cardTitle) {
+      if (episode && !episodeTitle && cardTitle) {
         episodeTitle = clean(cardTitle.textContent || "").replace(/^\d{1,4}\s*[.:-]\s*/, "");
       }
       const header = document.querySelector('[data-uia="selector-episode-header"]');
       const headerText = clean(header ? header.textContent || "" : "");
       const seasonOnly = headerText.match(/\b(?:Season|Seizoen|Sezon|Saison|Staffel|Temporada|Stagione)\s*(\d{1,3})\b/i);
-      if (seasonOnly) season = pad(parseInt(seasonOnly[1], 10));
+      if (episode && seasonOnly && !numbers.season) season = pad(parseInt(seasonOnly[1], 10));
     }
     const meta = [];
     document.querySelectorAll("meta[property], meta[name]").forEach((element) => {
       const name = String(element.getAttribute("property") || element.getAttribute("name") || "");
       if (/title/i.test(name)) meta.push(String(element.content || ""));
     });
-    const pageTitle = clean(document.title || meta.join(" ") || "").replace(/\s*[|•]\s*Netflix.*$/i, "");
+    const pageTitle = clean(document.title || meta.join(" ") || "").replace(/\s*[|•\-–—]\s*Netflix.*$/i, "");
     if (!show) {
       const parts = pageTitle.split(/\s*:\s*/);
       show = parts[0] || "";
       if (!episodeTitle && parts.length > 1) episodeTitle = parts.slice(1).join(": ");
     }
     if (!episode) {
-      const body = document.body ? String(document.body.innerText || "").slice(0, 30000) : "";
-      const numbers = find([pageTitle, meta.join(" "), body].join(" "));
-      season = numbers.season || season;
-      episode = numbers.episode;
+      const numbers = find(pageTitle);
+      if (numbers.episode) {
+        season = season || numbers.season;
+        episode = numbers.episode;
+        isEpisodic = true;
+      }
     }
-    if (episode && !season) season = "01";
-    const episodeLabel = season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    if (isEpisodic && episode && !season) season = "01";
+    if (!isEpisodic) episodeTitle = "";
+    const episodeLabel = isEpisodic && season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
     return {
+      isEpisodic,
+      provider: "netflix",
       season: season ? pad(season) : "",
       episode: episode ? pad(episode) : "",
       episodeLabel,
       showTitle: clean(show),
       episodeTitle: clean(episodeTitle),
-      displayTitle: display(show, season, episode, episodeTitle)
+      displayTitle: display(show, isEpisodic ? season : "", isEpisodic ? episode : "", episodeTitle)
     };
   }
 
@@ -396,6 +416,8 @@
           },
           meta: {
             title: String((tab && tab.title) || "Netflix"),
+            provider: meta.provider || "netflix",
+            is_episodic: Boolean(meta.isEpisodic),
             show_title: meta.showTitle || "",
             episode_title: meta.episodeTitle || "",
             season: meta.season,

@@ -33,8 +33,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.106-dev"
-APP_DISPLAY_VERSION = "2.0.106-dev"
+APP_VERSION = "2.0.107-dev"
+APP_DISPLAY_VERSION = "2.0.107-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -745,6 +745,7 @@ def _clean_series_label(value):
     name = re.sub(
         r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", name, flags=re.I
     ).strip()
+    name = re.sub(r"\s*[-–—|•]\s*Netflix\s*$", "", name, flags=re.I).strip()
     name = re.sub(
         r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s*$", "", name, flags=re.I
     ).strip()
@@ -772,7 +773,7 @@ def title_from_meta(meta):
         episode = int(meta.get("episode"))
     except (TypeError, ValueError):
         season = episode = None
-    if season and episode:
+    if season and episode and meta.get("is_episodic") is not False:
         base = re.sub(
             r"\s*S\d{1,3}E\d{1,4}\b.*$", "", title, flags=re.I
         ).strip()
@@ -4229,6 +4230,81 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     return PlayReadyResolution(resolved, failures=failures, kids=kids_found)
 
 
+PROVIDER_PATTERNS = (
+    ("netflix", re.compile(r"netflix|nflx", re.I)),
+    ("vtm-go", re.compile(r"vtm\.be|vtmgo|vtm\s*go", re.I)),
+    ("play-tv", re.compile(r"play\.tv|playtv|play4|play5|play6", re.I)),
+    ("prime-video", re.compile(r"primevideo|amazon", re.I)),
+    ("disney-plus", re.compile(r"disneyplus|dssott", re.I)),
+    ("youtube", re.compile(r"youtube|youtu\.be|yt-dlp", re.I)),
+)
+PROVIDER_ALIASES = {
+    "nf": "netflix",
+    "netflix": "netflix",
+    "nflx": "netflix",
+    "vtm": "vtm-go",
+    "vtmgo": "vtm-go",
+    "streamz": "vtm-go",
+    "ptv": "play-tv",
+    "play": "play-tv",
+    "playtv": "play-tv",
+    "prime": "prime-video",
+    "primevideo": "prime-video",
+    "amazon": "prime-video",
+    "amazonprime": "prime-video",
+    "amzn": "prime-video",
+    "dsnp": "disney-plus",
+    "disney": "disney-plus",
+    "disneyplus": "disney-plus",
+    "youtube": "youtube",
+    "yt": "youtube",
+}
+UNSHACKLE_SERVICE_PROVIDERS = {
+    "NF": "netflix",
+    "VTM": "vtm-go",
+    "VTMGO": "vtm-go",
+    "STREAMZ": "vtm-go",
+    "PTV": "play-tv",
+    "PLAY": "play-tv",
+    "PRIME": "prime-video",
+    "AMZN": "prime-video",
+    "AMAZON": "prime-video",
+    "DSNP": "disney-plus",
+    "DISNEY": "disney-plus",
+}
+
+
+def normalize_provider(value):
+    key = re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+    return PROVIDER_ALIASES.get(key, "")
+
+
+def detect_provider(provider=None, service=None, command="", argv=None, license_auth=None, meta=None, kind=None):
+    explicit = normalize_provider(provider)
+    if not explicit and isinstance(meta, dict):
+        explicit = normalize_provider(meta.get("provider"))
+    if not explicit:
+        explicit = normalize_provider(UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()))
+    if explicit:
+        return explicit
+    if kind == "youtube":
+        return "youtube"
+    parts = [str(command or "")]
+    if argv:
+        parts.extend(str(item) for item in argv if item is not None)
+    for source in (license_auth, meta):
+        if isinstance(source, dict):
+            for key, value in source.items():
+                if any(token in str(key).lower() for token in ("url", "provider", "service", "title")):
+                    parts.append(str(value or ""))
+    blob = " ".join(parts)
+    urls = [urlsplit(url).hostname or "" for url in _MANIFEST_URL_RE.findall(blob)]
+    for name, pattern in PROVIDER_PATTERNS:
+        if any(pattern.search(host) for host in urls) or pattern.search(blob):
+            return name
+    return "other"
+
+
 def normalize_license_auth(value):
     if not isinstance(value, dict):
         return None
@@ -4248,6 +4324,9 @@ def normalize_license_auth(value):
         "headers": clean,
         "captured_at": value.get("capturedAt") or value.get("captured_at"),
     }
+    service = str(value.get("service") or "").strip()
+    if service:
+        result["service"] = service[:200]
     customer_id = str(
         value.get("customerID") or value.get("customerId") or ""
     ).strip()
@@ -5801,10 +5880,16 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
 
 
 class Job:
-    def __init__(self, command, argv, title_override=None, probe_streams=False):
+    def __init__(self, command, argv, title_override=None, probe_streams=False, provider=None):
         self.id = uuid.uuid4().hex[:12]
         self.kind = "ndl"
         self.command = command
+        self._provider_explicit = bool(normalize_provider(provider))
+        self.provider = detect_provider(
+            provider=provider,
+            command=command,
+            argv=argv,
+        )
         self.title = extract_title(argv)
         self.argv = argv
         self.title_override = title_override
@@ -5861,6 +5946,7 @@ class Job:
             "id": self.id,
             "kind": self.kind,
             "engine": getattr(self, "engine", self.kind),
+            "provider": getattr(self, "provider", "other"),
             "command": self.command,
             "title": self.title,
             "save_dir": str(self.save_dir) if self.save_dir else None,
@@ -6274,8 +6360,9 @@ def youtube_run_argv(argv):
 
 class YoutubeJob(Job):
     def __init__(self, url, argv, title, options, save_dir, save_name, folder_name, cookies_file=None):
-        super().__init__(shlex.join(argv), argv, title_override=title)
+        super().__init__(shlex.join(argv), argv, title_override=title, provider="youtube")
         self.kind = "youtube"
+        self.provider = "youtube"
         self.url = url
         self.youtube = dict(options)
         self.title = title
@@ -6742,10 +6829,11 @@ def display_title_from_meta(meta):
     if not isinstance(meta, dict):
         return ""
     show = clean_display_title(meta.get("show_title") or meta.get("series") or "")
+    show = re.sub(r"\s*[-–—|•]\s*Netflix\s*$", "", show, flags=re.I).strip()
     episode_title = clean_display_title(meta.get("episode_title") or "")
     page_title = clean_display_title(meta.get("title") or "")
     if page_title:
-        page_title = re.split(r"\s*[|•]\s*(?:Netflix|VideoHub)\s*$", page_title, flags=re.IGNORECASE)[0]
+        page_title = re.split(r"\s*[|•\-–—]\s*(?:Netflix|VideoHub)\s*$", page_title, flags=re.IGNORECASE)[0]
     if not show and page_title:
         show = page_title.split(":", 1)[0].strip()
         if not episode_title and ":" in page_title:
@@ -6753,11 +6841,14 @@ def display_title_from_meta(meta):
     season = str(meta.get("season") or "").strip()
     episode = str(meta.get("episode") or "").strip()
     wanted = clean_display_title(meta.get("wanted") or "")
+    explicit = meta.get("is_episodic")
+    episodic = bool(explicit) if isinstance(explicit, bool) else bool(season and episode)
     label = ""
-    if season and episode:
-        label = f"S{season.zfill(2)}E{episode.zfill(2)}"
-    elif wanted:
-        label = wanted
+    if episodic:
+        if season and episode:
+            label = f"S{season.zfill(2)}E{episode.zfill(2)}"
+        elif wanted:
+            label = wanted
     parts = [part for part in (show, label, episode_title) if part]
     return clean_display_title(" ".join(parts))
 
@@ -6919,17 +7010,24 @@ class UnshackleJob(Job):
         subtitle_langs=None,
         quality=None,
         display_title=None,
+        provider=None,
     ):
         display_title = clean_display_title(display_title)
         if not display_title:
             display_title = f"{service} {title}"
             if wanted:
                 display_title += f" {wanted}"
-        super().__init__(shlex.join(argv), argv, title_override=display_title)
+        super().__init__(
+            shlex.join(argv),
+            argv,
+            title_override=display_title,
+            provider=detect_provider(provider=provider, service=service, command=shlex.join(argv), argv=argv),
+        )
         self.kind = "ndl"
         self.engine = "unshackle"
         self.unshackle = {
             "service": service,
+            "provider": self.provider,
             "title": title,
             "remote": bool(remote),
             "local_proxy": bool(local_proxy),
@@ -6992,6 +7090,7 @@ class UnshackleJob(Job):
     def info(self):
         data = super().info()
         data["engine"] = "unshackle"
+        data["provider"] = self.provider
         data["unshackle"] = dict(self.unshackle)
         return data
 
@@ -7343,6 +7442,7 @@ def enqueue_unshackle_job(
             subtitle_langs=subtitle_langs,
             quality=quality,
             display_title=display_title,
+            provider=UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()),
         )
         if not queue:
             job.status = "running"
@@ -7441,6 +7541,15 @@ def enqueue_job(
             job.phase = "streams controleren"
         _jobs[job.id] = job
         job.license_auth = license_auth
+        detected = detect_provider(
+            provider=job.provider,
+            command=command,
+            argv=argv,
+            license_auth=license_auth,
+            kind=job.kind,
+        )
+        if detected:
+            job.provider = detected
     widevine_notes = [n for n in playready_notes if n.startswith("Widevine")]
     playready_note_list = [n for n in playready_notes if n.startswith("PlayReady")]
     widevine_attempted = any(n.startswith("Widevine-diagnostiek:") for n in widevine_notes)

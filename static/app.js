@@ -83,6 +83,29 @@ function statusClass(job) {
   return '';
 }
 
+function providerLabel(provider) {
+  const labels = {
+    netflix: 'Netflix',
+    'vtm-go': 'VTM GO',
+    'play-tv': 'Play.tv',
+    'prime-video': 'Prime Video',
+    'disney-plus': 'Disney+',
+    youtube: 'VideoHub',
+    other: 'Overig'
+  };
+  return labels[provider] || '';
+}
+
+function providerBadge(job) {
+  const label = providerLabel(job && job.provider);
+  if (!label) return null;
+  const badge = document.createElement('span');
+  badge.className = `chip provider provider-${(job.provider || 'other').replace(/[^a-z0-9-]/g, '')}`;
+  badge.textContent = label;
+  badge.title = label;
+  return badge;
+}
+
 function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '-';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -177,7 +200,10 @@ function renderJobItem(job, isFinishedList) {
   const pctTop = document.createElement('span');
   pctTop.className = `job-pct${job.progress == null ? '' : ' has-value'}`;
   pctTop.textContent = job.progress == null ? T('common.dash') : `${job.progress}%`;
-  top.append(toggle, title, phase, pctTop);
+  const provider = providerBadge(job);
+  top.append(toggle, title);
+  if (provider) top.append(provider);
+  top.append(phase, pctTop);
   const details = document.createElement('div');
   details.className = 'job-details';
   details.hidden = collapsed;
@@ -875,7 +901,10 @@ function renderQueueList(jobs, kind, panel, listEl, countEl) {
         removeBtn.disabled = false;
       }
     };
-    row.append(title, phase);
+    row.append(title);
+    const provider = providerBadge(job);
+    if (provider) row.append(provider);
+    row.append(phase);
     const editBtn = document.createElement('button');
     editBtn.className = 'btn tiny subtle';
     editBtn.textContent = kind === 'youtube' ? T('youtube.editAction') : T('action.editStreams');
@@ -1014,7 +1043,7 @@ function renderKeyDb(data) {
   if (!titles.length) {
     const empty = document.createElement('li');
     empty.className = 'empty';
-    empty.textContent = TR('keyDb.empty') || 'Geen sleutels';
+    empty.textContent = T('keyDb.empty');
     keyDbList.append(empty);
     return;
   }
@@ -1028,7 +1057,7 @@ function renderKeyDb(data) {
     name.textContent = title;
     const titleCard = document.createElement('a');
     titleCard.className = 'btn subtle';
-    titleCard.textContent = TR('keyDb.vcardTitle') || 'vCard';
+    titleCard.textContent = T('keyDb.vcardTitle');
     titleCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}`;
     head.append(name, titleCard);
     li.append(head);
@@ -1042,7 +1071,7 @@ function renderKeyDb(data) {
       value.textContent = `${kid}:${key}`;
       const keyCard = document.createElement('a');
       keyCard.className = 'btn subtle';
-      keyCard.textContent = TR('keyDb.vcardKey') || 'vCard';
+      keyCard.textContent = T('keyDb.vcardKey');
       keyCard.href = `/api/keys/vcard?title=${encodeURIComponent(title)}&kid=${encodeURIComponent(kid)}`;
       row.append(value, keyCard);
       li.append(row);
