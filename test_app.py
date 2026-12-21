@@ -2599,6 +2599,27 @@ class TitleMetadataTests(unittest.TestCase):
             "Altijd welkom S01E01",
         )
 
+    def test_vrtmax_movie_uses_url_title(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Kunnen Harry en Sally vrienden zijn?",
+                    "year": "1989",
+                    "provider": "vrt-max",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/when-harry-met-sally/1989/when-harry-met-sally/",
+                }
+            ),
+            "When Harry met Sally (1989)",
+        )
+        self.assertEqual(
+            app_module.slug_to_title("when-harry-met-sally"),
+            "When Harry met Sally",
+        )
+        self.assertEqual(
+            app_module.slug_to_title("altijd-welkom"),
+            "Altijd Welkom",
+        )
+
     def test_vrtmax_provider_is_detected(self):
         self.assertEqual(app_module.detect_provider(service="VRTMAX"), "vrt-max")
         self.assertEqual(

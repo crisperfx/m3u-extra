@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.115-dev"
-APP_DISPLAY_VERSION = "2.0.115-dev"
+APP_VERSION = "2.0.116-dev"
+APP_DISPLAY_VERSION = "2.0.116-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -161,6 +161,10 @@ MOVIE_YEAR_FALLBACKS = {
     "wonka": "2023",
 }
 MOVIE_PLAIN_YEAR_TITLES = {"blue beetle", "wonka"}
+VRTMAX_URL_TITLE_LOWER_WORDS = {
+    "met", "en", "van", "de", "het", "een", "a", "the", "and", "of", "or",
+    "for", "to", "in", "op", "bij", "over",
+}
 SERIES_NAME_PATTERNS = (
     re.compile(
         r"^(?P<title>.+?)\s+-\s+S(?P<season>\d{1,3})\s*[-:]\s*"
@@ -861,6 +865,36 @@ def _clean_series_label(value):
     return name
 
 
+def slug_to_title(slug):
+    parts = re.split(r"[-_]+", str(slug or ""))
+    out = []
+    for index, part in enumerate(parts):
+        lower = part.lower()
+        if index == 0 or lower not in VRTMAX_URL_TITLE_LOWER_WORDS:
+            out.append(lower.capitalize())
+        else:
+            out.append(lower)
+    return " ".join(out)
+
+
+def vrtmax_url_title(page_url):
+    try:
+        parts = [part for part in urlparse(str(page_url or "")).path.split("/") if part]
+    except ValueError:
+        return ""
+    ignore = {
+        "vrtmax", "a-z", "films", "series", "seizoen", "season",
+        "aflevering", "episode", "film", "films",
+    }
+    candidates = [
+        part for part in parts
+        if part.lower() not in ignore and not re.fullmatch(r"\d{1,4}[a-z]?", part)
+    ]
+    if not candidates:
+        return ""
+    return slug_to_title(candidates[-1])
+
+
 def _title_year(title, year, meta=None):
     year_match = re.search(r"(?:19|20)\d{2}", str(year or ""))
     if not year_match:
@@ -876,6 +910,10 @@ def _title_year(title, year, meta=None):
     if isinstance(meta, dict):
         page_url = str(meta.get("pageUrl") or meta.get("url") or "")
         provider = str(meta.get("provider") or "")
+    if provider == "vrt-max":
+        url_title = vrtmax_url_title(page_url)
+        if url_title:
+            title = url_title
     title_key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
     plain_year = (
         provider in {"netflix", "play-tv", "streamz"}
