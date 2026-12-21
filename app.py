@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.109-dev"
-APP_DISPLAY_VERSION = "2.0.109-dev"
+APP_VERSION = "2.0.110-dev"
+APP_DISPLAY_VERSION = "2.0.110-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1661,6 +1661,10 @@ UNSHACKLE_CDM_PATTERN = re.compile(
     r"|playready-[A-Za-z0-9_-]+ from Local SQLite)\s*$",
     re.I,
 )
+UNSHACKLE_KEY_SOURCE_PATTERN = re.compile(
+    r"^(?:playready-[A-Za-z0-9_-]+|from\s+(?:vault\s+API|local\s+SQLite)|using\s+(?:vault\s+API|local\s+SQLite))\s*$",
+    re.I,
+)
 UNSHACKLE_SENSITIVE_PATTERN = re.compile(
     r"^(?:PlayReady\(x|ESN:|Session: Using cached|MSL: Using cached)", re.I
 )
@@ -1681,6 +1685,7 @@ def is_unshackle_status_line(raw):
         UNSHACKLE_STATUS_PATTERN.match(line)
         or UNSHACKLE_SENSITIVE_PATTERN.match(line)
         or UNSHACKLE_CDM_PATTERN.match(line)
+        or UNSHACKLE_KEY_SOURCE_PATTERN.match(line)
     )
 
 
@@ -7459,15 +7464,17 @@ class UnshackleJob(Job):
                 line = raw.strip()
                 if not line:
                     return
-                self.observe_unshackle(line)
                 cleaned = clean_log_line(line).strip()
                 if not cleaned:
+                    return
+                if is_unshackle_status_line(line):
                     return
                 important = re.match(
                     r"^(?:Multiplexing|Track downloads finished|Processed all titles)\b",
                     cleaned,
                     re.I,
                 )
+                self.observe_unshackle(line)
                 if (
                     not important
                     and (is_unshackle_live_line(line) or is_unshackle_status_line(line))

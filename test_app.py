@@ -6518,6 +6518,12 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertTrue(app_module.is_unshackle_status_line("ESN: NFCDIE-03-TEST"))
         self.assertTrue(app_module.is_unshackle_status_line("Using server CDM (PlayReady); no local CDM required"))
         self.assertTrue(app_module.is_unshackle_status_line("playready-h264mpl31-dash from Local SQLite"))
+        self.assertTrue(app_module.is_unshackle_status_line("playready-h264mpl31-dash"))
+        self.assertTrue(app_module.is_unshackle_status_line("from vault API"))
+        self.assertTrue(app_module.is_unshackle_status_line("from Local SQLite"))
+        self.assertTrue(app_module.is_unshackle_status_line("using vault API"))
+        self.assertFalse(app_module.is_unshackle_live_line("playready-h264mpl31-dash"))
+        self.assertFalse(app_module.is_unshackle_live_line("from vault API"))
 
     def test_unshackle_job_uses_pty_for_live_progress(self):
         source = Path(app_module.__file__).read_text(encoding="utf-8")
