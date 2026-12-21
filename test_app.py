@@ -2603,6 +2603,17 @@ class TitleMetadataTests(unittest.TestCase):
         self.assertEqual(
             app_module.title_from_meta(
                 {
+                    "title": "Cleopatra speelt een spel van macht, verraad en passie (1962)",
+                    "year": "1962",
+                    "provider": "vrt-max",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/cleopatra/1962/cleopatra/",
+                }
+            ),
+            "Cleopatra (1962)",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
                     "title": "Kunnen Harry en Sally vrienden zijn?",
                     "year": "1989",
                     "provider": "vrt-max",
@@ -2616,8 +2627,8 @@ class TitleMetadataTests(unittest.TestCase):
             "When Harry met Sally",
         )
         self.assertEqual(
-            app_module.slug_to_title("altijd-welkom"),
-            "Altijd Welkom",
+            app_module.slug_to_title("cleopatra"),
+            "Cleopatra",
         )
 
     def test_vrtmax_provider_is_detected(self):

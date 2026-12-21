@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.116-dev"
-APP_DISPLAY_VERSION = "2.0.116-dev"
+APP_VERSION = "2.0.117-dev"
+APP_DISPLAY_VERSION = "2.0.117-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -877,6 +877,10 @@ def slug_to_title(slug):
     return " ".join(out)
 
 
+def is_vrtmax_page(page_url):
+    return bool(re.search(r"vrt\.be/vrtmax|vrtmax", str(page_url or ""), re.I))
+
+
 def vrtmax_url_title(page_url):
     try:
         parts = [part for part in urlparse(str(page_url or "")).path.split("/") if part]
@@ -903,17 +907,17 @@ def _title_year(title, year, meta=None):
     number = int(value)
     if number < 1900 or number > datetime.now().year + 2:
         return title
-    if re.search(rf"\b{re.escape(value)}\b", title):
-        return title
     page_url = ""
     provider = ""
     if isinstance(meta, dict):
         page_url = str(meta.get("pageUrl") or meta.get("url") or "")
         provider = str(meta.get("provider") or "")
-    if provider == "vrt-max":
+    if is_vrtmax_page(page_url):
         url_title = vrtmax_url_title(page_url)
         if url_title:
             title = url_title
+    if re.search(rf"\b{re.escape(value)}\b", title):
+        return title
     title_key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
     plain_year = (
         provider in {"netflix", "play-tv", "streamz"}
