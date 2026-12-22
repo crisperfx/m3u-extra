@@ -2616,6 +2616,18 @@ class TitleMetadataTests(unittest.TestCase):
             "Altijd welkom S01E01",
         )
 
+    def test_vrtmax_slug_s21a1_maps_to_s21e01(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "F.C. De Kampioenen",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/fc-de-kampioenen/21/f-c--de-kampioenen-s21a1/",
+                    "is_episodic": True,
+                }
+            ),
+            "F.C. De Kampioenen S21E01",
+        )
+
     def test_vrtmax_movie_uses_url_title(self):
         self.assertEqual(
             app_module.title_from_meta(

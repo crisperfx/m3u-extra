@@ -135,7 +135,7 @@ JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
 MANIFEST_MAX_BYTES = 64 * 1024 * 1024
 RESOLUTION_TAG_PATTERN = re.compile(r"(?<!\S)\d{3,4}p(?!\S)", re.I)
-SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}E\d{1,4}(?!\S)", re.I)
+SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}[EA]\d{1,4}(?!\S)", re.I)
 SOURCE_LABEL_PATTERN = (
     r"(?:VTM\s*GO|VRT\s*MAX|Streamz|Netflix|Play\.tv|Disney\+|"
     r"Amazon\s+Prime\s+Video|Prime\s+Video|HBO\s+Max|Videoland|Pickx|Telenet|VideoHub)"
@@ -154,7 +154,8 @@ VRT_NOISE_RE = re.compile(
     r"\s*[-–—]\s*\d+\s*\(\d+\)\s*(?:CrFX)?", re.I
 )
 VRT_YEAR_RE = re.compile(r"\s*\(\d{4}\)", re.I)
-SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}E\d{1,4})\b", re.I)
+SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}[EA]\d{1,4})\b", re.I)
+VRTMAX_SLUG_EP_RE = re.compile(r"^(?P<title>.+)-s(?P<season>\d{1,3})a(?P<episode>\d{1,4})$", re.I)
 MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
 MOVIE_YEAR_FALLBACKS = {
     "blue beetle": "2023",
@@ -936,13 +937,17 @@ def title_from_meta(meta):
     title = _clean_series_label(meta.get("title"))
     if not title or title == "download":
         return None
+    page_url = str(meta.get("pageUrl") or meta.get("url") or "")
+    url_season, url_episode, url_title = episode_code_from_page_url(page_url)
     year_match = re.search(r"(?:19|20)\d{2}", str(meta.get("year") or ""))
     try:
         season = int(meta.get("season"))
         episode = int(meta.get("episode"))
     except (TypeError, ValueError):
         season = episode = None
-    episode_code = f"S{season:02d}E{episode:02d}" if season and episode else ""
+    if (not season or not episode) and url_season and url_episode:
+        season, episode = int(url_season), int(url_episode)
+    episode_code = canonical_episode_code(season, episode)
     fallback_key = re.sub(
         r"[^a-z0-9]+", " ", MOVIE_CODE_RE.sub("", title).lower()
     ).strip()
@@ -957,23 +962,23 @@ def title_from_meta(meta):
         title = MOVIE_CODE_RE.sub("", title).strip()
         return _title_year(title, movie_year, meta)
     if episode_code and meta.get("is_episodic") is not False:
-        code_match = SERIES_TITLE_PATTERN.search(title)
-        if code_match:
-            return (
-                f"{title[:code_match.start()].strip()} {episode_code}"
-                f"{title[code_match.end():].strip()}"
-            ).strip()
         base = EPISODE_NOISE_RE.sub("", title)
         base = VRT_NOISE_RE.sub("", base)
         base = VRT_YEAR_RE.sub("", base)
-        base = re.sub(r"\s{2,}", " ", base)
-        base = re.sub(
-            r"\s+-\s+S\d{1,3}\s*[-:]\s*(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*\d{1,4}\b.*$",
-            "",
-            base,
-            flags=re.I,
-        ).strip()
-        return f"{base or title} {episode_code}"
+        base = SERIES_TITLE_PATTERN.sub("", base)
+        base = re.sub(r"\s+-\s+S\d{1,3}\s*[-:]\s*(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*\d{1,4}\b.*$", "", base, flags=re.I)
+        base = re.sub(r"\s*[-–—]\s*Seizoen\s+\d{1,3}.*$", "", base, flags=re.I)
+        base = re.sub(r"\bCrFX\b", "", base, flags=re.I)
+        base = re.sub(r"\s{2,}", " ", base).strip(" -–—:|")
+        if not base or base.lower() == "download":
+            base = url_title or title
+        elif is_vrtmax_page(page_url) and url_title:
+            # keep user/meta title when it already looks like the show name; otherwise use slug
+            if re.sub(r"[^a-z0-9]+", "", base.lower()) != re.sub(r"[^a-z0-9]+", "", url_title.lower()):
+                # prefer cleaned meta title, but fall back to url title when meta title is noisy/episode-like
+                if len(base) < 3:
+                    base = url_title
+        return f"{base} {episode_code}".strip()
     normalized = normalize_series_name(title)
     if normalized:
         return normalized
@@ -985,6 +990,42 @@ def is_series_title(name):
     return bool(SERIES_TITLE_PATTERN.search(str(name or "")))
 
 
+def canonical_episode_code(season, episode):
+    try:
+        season = int(season)
+        episode = int(episode)
+    except (TypeError, ValueError):
+        return ""
+    if season < 1 or episode < 1:
+        return ""
+    return f"S{season:02d}E{episode:02d}"
+
+
+def normalize_episode_code(code):
+    value = str(code or "").strip().upper()
+    match = re.fullmatch(r"S(\d{1,3})[EA](\d{1,4})", value)
+    if not match:
+        return ""
+    return canonical_episode_code(match.group(1), match.group(2))
+
+
+def episode_code_from_page_url(page_url):
+    try:
+        parts = [part for part in urlparse(str(page_url or "")).path.split("/") if part]
+    except ValueError:
+        return "", "", ""
+    if not parts:
+        return "", "", ""
+    slug = parts[-1]
+    match = VRTMAX_SLUG_EP_RE.match(slug)
+    if not match:
+        return "", "", ""
+    season = str(int(match.group("season")))
+    episode = str(int(match.group("episode")))
+    title = slug_to_title(match.group("title")) or ""
+    return season, episode, title
+
+
 def normalize_series_name(value):
     if not value:
         return None
@@ -994,19 +1035,20 @@ def normalize_series_name(value):
     name = VRT_NOISE_RE.sub("", name)
     name = VRT_YEAR_RE.sub("", name)
     if is_series_title(name):
-        return name
+        return re.sub(r"(?<!\S)S(\d{1,3})A(\d{1,4})(?!\S)", lambda m: canonical_episode_code(m.group(1), m.group(2)), name, flags=re.I)
     code_match = SERIES_CODE_PATTERN.search(name)
     if code_match:
-        code = code_match.group(1).upper()
-        title = name[: code_match.start()]
-        title = EPISODE_NOISE_RE.sub("", title)
-        title = re.sub(r"\s+-\s*$", "", title).strip(" -–—:|")
-        title = re.sub(r"\s{2,}", " ", title)
-        suffix = name[code_match.end():]
-        suffix = _strip_source_labels(suffix).strip(" )-–—:|")
-        parts = [part for part in (title, code, suffix) if part]
-        if parts and parts[0] != "download":
-            return " ".join(parts)
+        code = normalize_episode_code(code_match.group(1))
+        if code:
+            title = name[: code_match.start()]
+            title = EPISODE_NOISE_RE.sub("", title)
+            title = re.sub(r"\s+-\s*$", "", title).strip(" -:|")
+            title = re.sub(r"\s{2,}", " ", title)
+            suffix = name[code_match.end():]
+            suffix = _strip_source_labels(suffix).strip(" )-:|")
+            parts = [part for part in (title, code, suffix) if part]
+            if parts and parts[0] != "download":
+                return " ".join(parts)
     for pattern in SERIES_NAME_PATTERNS:
         match = pattern.match(name)
         if not match:
@@ -6517,6 +6559,23 @@ class Job:
             with _jobs_lock:
                 if self.status != "cancelled":
                     if probe and (self.returncode == 0 or any(self.streams.info().values())):
+                        if not self.streams.audio:
+                            sole = [item for item in (self.streams.available.get("audio") or []) if isinstance(item, dict) and str(item.get("track") or "").strip()]
+                            selectors = dict(stream_selectors(self.argv))
+                            audio_selector = str(selectors.get("audio") or "").strip().lower()
+                            if len(sole) == 1 and (not audio_selector or audio_selector in ("for=all", "all")):
+                                track = str(sole[0].get("track") or "").strip()
+                                if track:
+                                    selectors["audio"] = selector_for_tracks([track])
+                                    self._apply_selected_streams(selectors)
+                                    try:
+                                        command = rewrite_stream_selectors(self.command, selectors)
+                                        argv = parse_command(command, title_override=self.title_override)
+                                        self.command = command
+                                        self.argv = argv
+                                        self.detail = "Enige beschikbare audiotrack automatisch geselecteerd."
+                                    except ValueError:
+                                        pass
                         self.status = "needs_selection"
                     else:
                         if missing_audio_selection:
