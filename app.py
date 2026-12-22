@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.123-dev"
-APP_DISPLAY_VERSION = "2.0.123-dev"
+APP_VERSION = "2.0.124-dev"
+APP_DISPLAY_VERSION = "2.0.124-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -938,7 +938,13 @@ def title_from_meta(meta):
     title = _clean_series_label(meta.get("title"))
     if not title or title == "download":
         return None
-    page_url = str(meta.get("pageUrl") or meta.get("url") or "")
+    page_url = str(
+        meta.get("pageUrl")
+        or meta.get("page_url")
+        or meta.get("url")
+        or meta.get("webpage_url")
+        or ""
+    )
     url_season, url_episode, url_title = episode_code_from_page_url(page_url)
     provider = str(meta.get("provider") or "")
     year_match = re.search(r"(?:19|20)\d{2}", str(meta.get("year") or ""))
@@ -5853,7 +5859,8 @@ def parse_command(raw, title_override=None):
         safe_name(save_name_raw) if save_name_raw is not None else None
     )
     if base_name:
-        base_name = normalize_series_name(base_name) or base_name
+        cleaned = _clean_series_label(base_name)
+        base_name = normalize_series_name(cleaned) or cleaned or base_name
     settings = load_settings()
     uploader = clean_tag(settings.get("uploader_tag"))
     file_tags = [uploader] if uploader else []
