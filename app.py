@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.119-dev"
-APP_DISPLAY_VERSION = "2.0.119-dev"
+APP_VERSION = "2.0.121-dev"
+APP_DISPLAY_VERSION = "2.0.121-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7882,11 +7882,35 @@ def enqueue_job(
     return job
 
 
+def sole_available_selector(job, kind):
+    tracks = [
+        str(item.get("track") or "").strip()
+        for item in (getattr(job.streams, "available", {}).get(kind) or [])
+        if isinstance(item, dict) and str(item.get("track") or "").strip()
+    ]
+    tracks = [value for value in dict.fromkeys(tracks) if value]
+    if len(tracks) == 1:
+        return selector_for_tracks(tracks)
+    return None
+
+
 def requeue_without_stream_selectors(job):
     if getattr(job, "auto_selection_retry", False) or not stream_selectors(job.argv):
         return None
+    selectors = {}
+    audio_selector = str(stream_selectors(job.argv).get("audio") or "").strip()
+    missing_audio = bool(
+        getattr(job, "selected_streams_seen", False)
+        and audio_selector
+        and audio_selector.lower() != "all"
+        and not getattr(job.streams, "audio", [])
+    )
+    if missing_audio:
+        sole = sole_available_selector(job, "audio")
+        if sole:
+            selectors["audio"] = sole
     try:
-        command = rewrite_stream_selectors(job.command, {})
+        command = rewrite_stream_selectors(job.command, selectors)
         argv = parse_command(command, title_override=job.title_override)
     except ValueError:
         return None
@@ -7895,12 +7919,15 @@ def requeue_without_stream_selectors(job):
         argv,
         queue=True,
         title_override=job.title_override,
-        probe_now=True,
+        probe_now=not selectors,
         license_auth=getattr(job, "license_auth", None),
     )
     if retried is not None:
         retried.auto_selection_retry = True
-        retried.detail = "Geen match voor de gekozen streams; kies streams in de wachtrij."
+        if selectors:
+            retried.detail = "Geen audiomatch; enige beschikbare audiotrack automatisch geselecteerd."
+        else:
+            retried.detail = "Geen match voor de gekozen streams; kies streams in de wachtrij."
     return retried
 
 
@@ -8427,6 +8454,8 @@ def job_stream(job_id):
             archived = ArchivedJob({"id": job_id, "status": "unknown", "archived": True})
         else:
             abort(404)
+    elif job.status in ("done", "failed", "cancelled"):
+        archived = ArchivedJob(job.info())
 
     def generate():
         if archived is not None:
