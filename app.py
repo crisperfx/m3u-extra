@@ -6340,7 +6340,7 @@ class Job:
             return
         try:
             if self.log_file is None:
-                self.log_file = log_file_path(self.id).open("w", encoding="utf-8")
+                self.log_file = log_file_path(self.id).open("a", encoding="utf-8")
             self.log_file.write(text)
             self.log_file.flush()
         except OSError:
@@ -8388,7 +8388,16 @@ def job_detail(job_id):
 
 @app.get("/api/jobs/<job_id>/log")
 def job_log_text(job_id):
-    job = get_job(job_id)
+    if not valid_job_id(job_id):
+        abort(404)
+    job = _jobs.get(job_id)
+    info = None
+    if job is not None:
+        info = job.info()
+    else:
+        archived = read_archived_info(job_id)
+        if archived is not None:
+            info = ArchivedJob(archived).info()
     text = ""
     path = log_file_path(job_id)
     if path.is_file():
@@ -8397,15 +8406,30 @@ def job_log_text(job_id):
                 text = handle.read()
         except OSError:
             text = ""
-    return jsonify({"log": text, "info": job.info()})
+    if info is None and not text:
+        abort(404)
+    if info is None:
+        info = {"id": job_id, "status": "unknown", "archived": True}
+    return jsonify({"log": text, "info": info})
 
 
 @app.get("/api/jobs/<job_id>/stream")
 def job_stream(job_id):
-    job = get_job(job_id)
+    if not valid_job_id(job_id):
+        abort(404)
+    job = _jobs.get(job_id)
+    archived = None
+    if job is None:
+        archived_info = read_archived_info(job_id)
+        if archived_info is not None:
+            archived = ArchivedJob(archived_info)
+        elif log_file_path(job_id).is_file():
+            archived = ArchivedJob({"id": job_id, "status": "unknown", "archived": True})
+        else:
+            abort(404)
 
     def generate():
-        if isinstance(job, ArchivedJob):
+        if archived is not None:
             path = log_file_path(job_id)
             if path.is_file():
                 try:
@@ -8414,8 +8438,8 @@ def job_stream(job_id):
                             yield "data: " + json.dumps({"line": line}, ensure_ascii=False) + "\n\n"
                 except OSError:
                     pass
-            yield "event: status\ndata: " + json.dumps(job.info(), ensure_ascii=False) + "\n\n"
-            yield "event: end\ndata: " + json.dumps(job.info(), ensure_ascii=False) + "\n\n"
+            yield "event: status\ndata: " + json.dumps(archived.info(), ensure_ascii=False) + "\n\n"
+            yield "event: end\ndata: " + json.dumps(archived.info(), ensure_ascii=False) + "\n\n"
             return
         while True:
             try:
