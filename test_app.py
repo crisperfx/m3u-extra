@@ -2524,7 +2524,7 @@ class TitleMetadataTests(unittest.TestCase):
             app_module.title_from_meta(
                 {"title": "Apollo Has Fallen S2 A1 Episode 1 S02E01 CrFX"}
             ),
-            "Apollo Has Fallen S02E01 CrFX",
+            "Apollo Has Fallen S02E01",
         )
         self.assertEqual(
             app_module.title_from_meta(

@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.122-dev"
-APP_DISPLAY_VERSION = "2.0.122-dev"
+APP_VERSION = "2.0.123-dev"
+APP_DISPLAY_VERSION = "2.0.123-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -828,8 +828,9 @@ def _strip_source_labels(value):
 def _clean_series_label(value):
     name = _strip_source_labels(safe_name(value, limit=120))
     name = VRT_NOISE_RE.sub("", name)
+    name = re.sub(r"\bCrFX\b", "", name, flags=re.I)
     name = re.sub(
-        r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+(?=\s*(?:[-–—]\s*)?S\d{1,3}E\d{1,4}\b|$)",
+        r"\s*[-��]\s*(?:Seizoen|Season)\s*\d+(?=\s*(?:[-��]\s*)?S\d{1,3}[EA]\d{1,4}\b|$)",
         "",
         name,
         flags=re.I,
@@ -939,6 +940,7 @@ def title_from_meta(meta):
         return None
     page_url = str(meta.get("pageUrl") or meta.get("url") or "")
     url_season, url_episode, url_title = episode_code_from_page_url(page_url)
+    provider = str(meta.get("provider") or "")
     year_match = re.search(r"(?:19|20)\d{2}", str(meta.get("year") or ""))
     try:
         season = int(meta.get("season"))
@@ -972,12 +974,6 @@ def title_from_meta(meta):
         base = re.sub(r"\s{2,}", " ", base).strip(" -–—:|")
         if not base or base.lower() == "download":
             base = url_title or title
-        elif is_vrtmax_page(page_url) and url_title:
-            # keep user/meta title when it already looks like the show name; otherwise use slug
-            if re.sub(r"[^a-z0-9]+", "", base.lower()) != re.sub(r"[^a-z0-9]+", "", url_title.lower()):
-                # prefer cleaned meta title, but fall back to url title when meta title is noisy/episode-like
-                if len(base) < 3:
-                    base = url_title
         return f"{base} {episode_code}".strip()
     normalized = normalize_series_name(title)
     if normalized:
@@ -1035,7 +1031,7 @@ def normalize_series_name(value):
     name = VRT_NOISE_RE.sub("", name)
     name = VRT_YEAR_RE.sub("", name)
     if is_series_title(name):
-        return re.sub(r"(?<!\S)S(\d{1,3})A(\d{1,4})(?!\S)", lambda m: canonical_episode_code(m.group(1), m.group(2)), name, flags=re.I)
+        return re.sub(r"(?<!\S)S(\d{1,3})[Aa](\d{1,4})(?!\S)", lambda m: canonical_episode_code(m.group(1), m.group(2)), name, flags=re.I)
     code_match = SERIES_CODE_PATTERN.search(name)
     if code_match:
         code = normalize_episode_code(code_match.group(1))
@@ -1046,6 +1042,7 @@ def normalize_series_name(value):
             title = re.sub(r"\s{2,}", " ", title)
             suffix = name[code_match.end():]
             suffix = _strip_source_labels(suffix).strip(" )-:|")
+            suffix = re.sub(r"\bCrFX\b", "", suffix, flags=re.I).strip(" -:|")
             parts = [part for part in (title, code, suffix) if part]
             if parts and parts[0] != "download":
                 return " ".join(parts)
@@ -6562,8 +6559,7 @@ class Job:
                         if not self.streams.audio:
                             sole = [item for item in (self.streams.available.get("audio") or []) if isinstance(item, dict) and str(item.get("track") or "").strip()]
                             selectors = dict(stream_selectors(self.argv))
-                            audio_selector = str(selectors.get("audio") or "").strip().lower()
-                            if len(sole) == 1 and (not audio_selector or audio_selector in ("for=all", "all")):
+                            if len(sole) == 1:
                                 track = str(sole[0].get("track") or "").strip()
                                 if track:
                                     selectors["audio"] = selector_for_tracks([track])
