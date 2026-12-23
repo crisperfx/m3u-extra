@@ -2628,6 +2628,18 @@ class TitleMetadataTests(unittest.TestCase):
             "F.C. De Kampioenen S21E01",
         )
 
+    def test_vrtmax_datetime_title_uses_slug_episode(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Thuis - dinsdag 22 december 2026 om 06:00 CrFX",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/thuis/32/thuis-s32a6191/",
+                    "is_episodic": True,
+                }
+            ),
+            "Thuis S32E6191",
+        )
+
     def test_vrtmax_movie_uses_url_title(self):
         self.assertEqual(
             app_module.title_from_meta(
@@ -6483,7 +6495,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.44")
+        self.assertEqual(manifest["version"], "2.0.45")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (

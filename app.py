@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.124-dev"
-APP_DISPLAY_VERSION = "2.0.124-dev"
+APP_VERSION = "2.0.125-dev"
+APP_DISPLAY_VERSION = "2.0.125-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -154,6 +154,12 @@ VRT_NOISE_RE = re.compile(
     r"\s*[-–—]\s*\d+\s*\(\d+\)\s*(?:CrFX)?", re.I
 )
 VRT_YEAR_RE = re.compile(r"\s*\(\d{4}\)", re.I)
+VRT_DATETIME_RE = re.compile(
+    r"\s*[-??]\s*(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\s+"
+    r"\d{1,2}\s+(?:januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december)\s+"
+    r"\d{4}(?:\s+om\s+\d{1,2}:\d{2}(?:\s*uur)?)?\b",
+    re.I,
+)
 SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}[EA]\d{1,4})\b", re.I)
 VRTMAX_SLUG_EP_RE = re.compile(r"^(?P<title>.+)-s(?P<season>\d{1,3})a(?P<episode>\d{1,4})$", re.I)
 MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
@@ -827,6 +833,7 @@ def _strip_source_labels(value):
 
 def _clean_series_label(value):
     name = _strip_source_labels(safe_name(value, limit=120))
+    name = VRT_DATETIME_RE.sub("", name)
     name = VRT_NOISE_RE.sub("", name)
     name = re.sub(r"\bCrFX\b", "", name, flags=re.I)
     name = re.sub(
@@ -971,6 +978,7 @@ def title_from_meta(meta):
         return _title_year(title, movie_year, meta)
     if episode_code and meta.get("is_episodic") is not False:
         base = EPISODE_NOISE_RE.sub("", title)
+        base = VRT_DATETIME_RE.sub("", base)
         base = VRT_NOISE_RE.sub("", base)
         base = VRT_YEAR_RE.sub("", base)
         base = SERIES_TITLE_PATTERN.sub("", base)
@@ -1034,6 +1042,7 @@ def normalize_series_name(value):
     name = _clean_series_label(value)
     if not name or name == "download":
         return None
+    name = VRT_DATETIME_RE.sub("", name)
     name = VRT_NOISE_RE.sub("", name)
     name = VRT_YEAR_RE.sub("", name)
     if is_series_title(name):
