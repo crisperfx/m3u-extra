@@ -28,6 +28,10 @@ const keyDbList = document.getElementById('keyDbList');
 const keyDbError = document.getElementById('keyDbError');
 const keyDbProvidersEl = document.getElementById('keyDbProviders');
 const refreshKeyDbBtn = document.getElementById('refreshKeyDb');
+const keyDbSearchEl = document.getElementById('keyDbSearch');
+const keyDbSortEl = document.getElementById('keyDbSort');
+const taskListsEl = document.getElementById('taskLists');
+const filesPanelEl = document.getElementById('filesPanel');
 const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
   youtube: document.getElementById('panel-youtube'),
@@ -60,6 +64,8 @@ let lastJobs = [];
 let lastFiles = [];
 let keyDbData = null;
 let keyDbProviderFilter = 'all';
+let keyDbSearch = '';
+let keyDbSort = 'title-asc';
 let activeTab = 'ndl';
 let terminalLoaded = false;
 let editingJobId = null;
@@ -1052,24 +1058,58 @@ function providerMatches(item, provider) {
 }
 
 function sortKeyDbTitles(entries, provider) {
-  const sorted = entries.slice();
-  if (provider === 'all') {
-    sorted.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
-    return sorted;
+  const needle = String(keyDbSearch || '').trim().toLowerCase();
+  let sorted = entries.slice().map(entry => {
+    const keys = (entry && entry.keys) || [];
+    return { ...entry, keys: keys.slice() };
+  });
+
+  if (provider !== 'all') {
+    sorted = sorted
+      .filter(entry => (entry.keys || []).some(item => providerMatches(item, provider)))
+      .map(entry => ({
+        ...entry,
+        keys: (entry.keys || []).filter(item => providerMatches(item, provider)),
+      }));
   }
-  const filtered = sorted
-    .filter(entry => (entry.keys || []).some(item => providerMatches(item, provider)))
-    .map(entry => ({
-      ...entry,
-      keys: (entry.keys || []).filter(item => providerMatches(item, provider)),
-    }));
-  filtered.sort((a, b) => {
+
+  if (needle) {
+    sorted = sorted
+      .map(entry => {
+        const title = String((entry && entry.title) || '');
+        const titleMatch = title.toLowerCase().includes(needle);
+        const keys = (entry.keys || []).filter(item => {
+          if (titleMatch) return true;
+          const hay = [
+            item && item.kid,
+            item && item.key,
+            item && item.manifest,
+            item && item.provider,
+            providerLabel(String((item && item.provider) || 'other')),
+          ].map(value => String(value || '').toLowerCase()).join(' ');
+          return hay.includes(needle);
+        });
+        return { ...entry, keys };
+      })
+      .filter(entry => (entry.keys || []).length > 0 || String((entry && entry.title) || '').toLowerCase().includes(needle));
+  }
+
+  const byTitle = (a, b) => String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' });
+  const byProvider = (a, b) => {
     const pa = providerOrderIndex(String((a.keys[0] && a.keys[0].provider) || 'other'));
     const pb = providerOrderIndex(String((b.keys[0] && b.keys[0].provider) || 'other'));
     if (pa !== pb) return pa - pb;
-    return String(a.title || '').localeCompare(String(b.title || ''));
-  });
-  return filtered;
+    return byTitle(a, b);
+  };
+  const byKeys = (a, b) => ((a.keys || []).length - (b.keys || []).length) || byTitle(a, b);
+
+  if (keyDbSort === 'title-desc') sorted.sort((a, b) => byTitle(b, a));
+  else if (keyDbSort === 'keys-desc') sorted.sort((a, b) => byKeys(b, a));
+  else if (keyDbSort === 'keys-asc') sorted.sort((a, b) => byKeys(a, b));
+  else if (keyDbSort === 'provider') sorted.sort(byProvider);
+  else sorted.sort(byTitle);
+
+  return sorted;
 }
 
 function renderKeyDbProviders(data) {
@@ -1235,6 +1275,9 @@ function switchTab(name) {
   Object.entries(tabPanels).forEach(([key, panel]) => {
     if (panel) panel.hidden = key !== target;
   });
+  const showTasks = target !== 'keys';
+  if (taskListsEl) taskListsEl.hidden = !showTasks;
+  if (filesPanelEl) filesPanelEl.hidden = !showTasks;
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
   if (target === 'terminal') ensureTerminal();
   if (target === 'keys') refreshKeyDb();
@@ -1302,6 +1345,18 @@ tabButtons.forEach(button => {
 });
 if (keyDbBtn) keyDbBtn.onclick = () => switchTab('keys');
 if (refreshKeyDbBtn) refreshKeyDbBtn.onclick = () => refreshKeyDb();
+if (keyDbSearchEl) {
+  keyDbSearchEl.addEventListener('input', () => {
+    keyDbSearch = keyDbSearchEl.value || '';
+    renderKeyDb(keyDbData);
+  });
+}
+if (keyDbSortEl) {
+  keyDbSortEl.addEventListener('change', () => {
+    keyDbSort = keyDbSortEl.value || 'title-asc';
+    renderKeyDb(keyDbData);
+  });
+}
 youtubeStartBtn.onclick = () => submitYoutube(false);
 youtubeQueueBtn.onclick = () => submitYoutube(true);
 youtubeSubtitlesEl.addEventListener('change', syncYoutubeSubtitleLangs);

@@ -141,11 +141,23 @@
 
     <section class="panel command-panel tab-panel" id="panel-keys" role="tabpanel" aria-labelledby="keyDb" hidden>
       <div class="panel-head">
-        <div>
+        <div class="key-db-title-wrap">
           <span class="eyebrow" data-i18n="panel.keyDbHint">Opgeslagen sleutels</span>
-          <h2 data-i18n="panel.keyDb">Sleuteldatabase</h2>
+          <div class="key-db-title-row">
+            <h2 data-i18n="panel.keyDb">Sleuteldatabase</h2>
+            <input id="keyDbSearch" class="key-db-search" type="search" placeholder="Zoek titel of key..." data-i18n-placeholder="keyDb.searchPlaceholder" autocomplete="off" spellcheck="false">
+          </div>
         </div>
-        <button id="refreshKeyDb" class="btn subtle" data-i18n="action.refresh">Vernieuwen</button>
+        <div class="key-db-actions">
+          <select id="keyDbSort" class="key-db-sort">
+            <option value="title-asc" data-i18n="keyDb.sortTitleAsc">Titel A-Z</option>
+            <option value="title-desc" data-i18n="keyDb.sortTitleDesc">Titel Z-A</option>
+            <option value="keys-desc" data-i18n="keyDb.sortKeysDesc">Meeste keys</option>
+            <option value="keys-asc" data-i18n="keyDb.sortKeysAsc">Minste keys</option>
+            <option value="provider" data-i18n="keyDb.sortProvider">Provider</option>
+          </select>
+          <button id="refreshKeyDb" class="btn subtle" data-i18n="action.refresh">Vernieuwen</button>
+        </div>
       </div>
       <div id="keyDbProviders" class="key-db-providers" aria-label="Sorteer op provider"></div>
       <p id="keyDbError" class="error"></p>
@@ -175,7 +187,7 @@
       <ul id="youtube-queue" class="list compact-list"></ul>
     </section>
 
-    <div class="task-lists">
+    <div class="task-lists" id="taskLists">
       <div class="task-grid">
         <section class="panel">
           <div class="panel-head">
@@ -198,7 +210,7 @@
           <div id="finished-jobs-pager" class="pager"></div>
         </section>
       </div>
-      <section class="panel files-panel">
+      <section class="panel files-panel" id="filesPanel">
         <div class="panel-head">
           <div>
             <span class="eyebrow" data-i18n="panel.storage">Opslag</span>
