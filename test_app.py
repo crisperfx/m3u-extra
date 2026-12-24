@@ -6611,6 +6611,15 @@ class UnshackleJobTests(unittest.TestCase):
             ],
         )
 
+    def test_build_unshackle_argv_accepts_original_audio_lang(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF", "81446288", audio_langs="orig,en"
+            )
+        self.assertEqual(argv[argv.index("-al") + 1], "orig,en")
+
     def test_build_unshackle_argv_rejects_unsafe_option(self):
         with self.assertRaises(ValueError):
             app_module.build_unshackle_argv("NF", "81446288", wanted="S01E01; rm -rf /")
@@ -6661,7 +6670,13 @@ class UnshackleJobTests(unittest.TestCase):
         netflix = root.joinpath("ui/netflix.js").read_text(encoding="utf-8")
         popup = root.joinpath("ui/popup.html").read_text(encoding="utf-8")
         i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
+        options_js = root.joinpath("ui/options.js").read_text(encoding="utf-8")
+        options_html = root.joinpath("ui/options.html").read_text(encoding="utf-8")
         manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+        self.assertIn('id="select_audio_lang_orig"', options_html)
+        self.assertIn('orig: ["orig"], ...LANG_CODES', options_js)
+        self.assertIn('if (/^orig$/i.test(raw)) return "orig";', netflix)
+        self.assertIn('"options.original":', i18n)
         self.assertIn('kind: "unshackle"', netflix)
         self.assertIn("titleIdFromUrl(tab && tab.url)", netflix)
         self.assertIn("episodeLabel", netflix)
@@ -6681,7 +6696,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.45")
+        self.assertEqual(manifest["version"], "2.0.46")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (

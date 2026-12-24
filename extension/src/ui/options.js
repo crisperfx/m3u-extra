@@ -29,7 +29,10 @@ const LANG_KEYS = Object.freeze(["select_audio", "select_subtitle"]);
 const KEYS = Object.keys(DEFAULTS);
 const FILTER_KEYS = new Set(["id", "lang", "name", "codecs", "res", "frame", "channel", "range", "url", "segsmin", "segsmax", "plistdurmin", "plistdurmax", "bwmin", "bwmax", "role", "for"]);
 const LANG_CODES = Object.freeze({ nl: ["nl", "nld"], nl_be: ["nl-BE"], en: ["en", "eng"] });
+const AUDIO_LANG_CODES = Object.freeze({ orig: ["orig"], ...LANG_CODES });
+const langCodesFor = (key) => (key === "select_audio" ? AUDIO_LANG_CODES : LANG_CODES);
 const LANG_ALIASES = Object.freeze({
+    orig: "orig",
     nl: "nl", nld: "nl", dut: "nl", "nl-nl": "nl",
     "nl-be": "nl-be", vlaams: "nl-be", flemish: "nl-be",
     en: "en", eng: "en",
@@ -46,6 +49,7 @@ const LANG_ALIASES = Object.freeze({
     hi: "hi", hin: "hi"
 });
 const LANG_PATTERNS = Object.freeze({
+    orig: ["^orig$"],
     nl: ["^nl$", "^nld$", "^dut$", "^nl-NL$"],
     "nl-be": ["^nl-BE$"],
     en: ["^en(-[A-Za-z0-9]+)?$", "^eng$"],
@@ -146,7 +150,7 @@ function decodeLangSelector(selector) {
             canonical.add(known);
             return;
         }
-        if (!/^\^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?\$$/.test(pattern)) {
+        if (!/^\^(?:orig|[A-Za-z]{2,3}(-[A-Za-z0-9]+)?)\$$/.test(pattern)) {
             simple = false;
             return;
         }
@@ -166,21 +170,22 @@ function normalizeCustomLangSelection(value) {
     const key = unquoted.split("=")[0].trim().toLowerCase();
     if (key === "lang") {
         const codes = unquoted.slice(5).split("|").map(cleanCode).filter(Boolean);
-        if (!codes.length || !codes.every((code) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?$/.test(code))) return raw;
+        if (!codes.length || !codes.every((code) => /^(?:orig|[A-Za-z]{2,3}(-[A-Za-z0-9]+)?)$/.test(code))) return raw;
         const normalized = langSelector(codes);
         return modifier ? normalized + modifier : normalized;
     }
     if (FILTER_KEYS.has(key)) return raw;
     const codes = unquoted.split("|").map(cleanCode).filter(Boolean);
-    if (!codes.length || !codes.every((code) => /^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?$/.test(code))) return raw;
+    if (!codes.length || !codes.every((code) => /^(?:orig|[A-Za-z]{2,3}(-[A-Za-z0-9]+)?)$/.test(code))) return raw;
     const normalized = langSelector(codes);
     return modifier ? normalized + modifier : normalized;
 }
 
 function getLangCodes(key) {
     const codes = [];
-    Object.keys(LANG_CODES).forEach((lang) => {
-        if (byId(key + "_lang_" + lang).checked) codes.push(...LANG_CODES[lang]);
+    const codesFor = langCodesFor(key);
+    Object.keys(codesFor).forEach((lang) => {
+        if (byId(key + "_lang_" + lang).checked) codes.push(...codesFor[lang]);
     });
     const extra = byId(key + "_lang_extra").value.trim().split(/\s*\|\s*/).filter(Boolean);
     codes.push(...extra);
@@ -277,13 +282,14 @@ function setLangSelection(key, stored) {
             mode = "custom";
             byId(key).value = base;
         } else {
-            Object.keys(LANG_CODES).forEach((lang) => {
-                byId(key + "_lang_" + lang).checked = LANG_CODES[lang]
+            const codesFor = langCodesFor(key);
+            Object.keys(codesFor).forEach((lang) => {
+                byId(key + "_lang_" + lang).checked = codesFor[lang]
                     .map(canonicalLangCode)
                     .some((code) => decoded.canonical.has(code));
             });
             const checkboxCodes = new Set(
-                Object.values(LANG_CODES).flat().map(canonicalLangCode)
+                Object.values(codesFor).flat().map(canonicalLangCode)
             );
             const extraCodes = Array.from(decoded.canonical).filter(
                 (code) => !checkboxCodes.has(code)

@@ -389,6 +389,7 @@
       .replace(/^\^/, "")
       .replace(/\$$/, "");
     if (!raw) return "";
+    if (/^orig$/i.test(raw)) return "orig";
     const exact = raw.match(/^([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)$/);
     const prefix = exact || raw.match(/^([A-Za-z]{2,3})/);
     if (!prefix) return "";
