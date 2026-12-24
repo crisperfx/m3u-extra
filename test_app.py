@@ -97,6 +97,15 @@ class StreamParsingTests(unittest.TestCase):
         self.assertEqual(parsed["language_code"], "nld")
         self.assertIn("stpp", parsed["details"])
 
+    def test_segment_suffix_is_removed_from_progress_label(self):
+        parsed = app_module.parse_progress_line(
+            "Vid 1920x1080 | 5971 Kbps | 23.976 (1/14) Downloading "
+            + "━" * 30
+            + " 171/198 86.36% 1015.41MB/1.15GB 30.57MBps 00:00:02"
+        )
+        self.assertEqual(parsed["label"], "1920x1080 | 5971 Kbps | 23.976")
+        self.assertNotIn("(1/14)", parsed["text"])
+
     def test_parse_flemish_audio_line(self):
         parsed = app_module.parse_stream_line("Aud eac-3 | Flemish | nl-BE | 6CH")
         self.assertEqual(parsed["language"], "Vlaams")
@@ -207,6 +216,26 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(job.info()["progress"], 25)
         job.observe("Aud 640 Kbps | Surround | eng | F801CH --- 50/100 50.00%\n")
         self.assertEqual(job.info()["progress"], 37)
+
+    def test_segmented_progress_updates_one_track_row(self):
+        job = app_module.Job("x", ["N_m3u8DL-RE"])
+        first = (
+            "Vid 1920x1080 | 5971 Kbps | 23.976 (1/14) Downloading "
+            + "━" * 30
+            + " 171/198 86.36% 1015.41MB/1.15GB 30.57MBps 00:00:02"
+        )
+        last = (
+            "Vid 1920x1080 | 5971 Kbps | 23.976 (14/14) Downloading "
+            + "━" * 30
+            + " 197/198 99.52% 1017.37MB/1.02GB 678.09KBps 00:00:00"
+        )
+        job.observe(first + "\n")
+        job.observe(last + "\n")
+        video = job.info()["progress_streams"]["video"]
+        self.assertEqual(len(video), 1)
+        self.assertEqual(video[0]["percent"], 100.0)
+        self.assertNotIn("(1/14)", video[0]["text"])
+        self.assertNotIn("(14/14)", video[0]["text"])
 
     def test_merging_lines_are_ignored(self):
         self.assertIsNone(app_module.parse_progress_line(MERGING_LOG.splitlines()[1]))
@@ -369,6 +398,12 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(log_file.exists())
         self.assertFalse(metadata_file.exists())
 
+    def test_append_log_removes_ansi_sequences(self):
+        job = app_module.Job("N_m3u8DL-RE ansi", ["N_m3u8DL-RE"])
+        job.append_log("\x1b[97mHallo\x1b[0m\n")
+        job.close_log()
+        self.assertEqual(app_module.log_file_path(job.id).read_text(encoding="utf-8"), "Hallo\n")
+
     def test_finished_live_job_uses_saved_log(self):
         job = app_module.Job("N_m3u8DL-RE live", ["N_m3u8DL-RE"])
         job.append_log("INFO : Saved live line\n")
@@ -399,6 +434,77 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("Polled line", data["log"])
         self.assertEqual(data["info"]["id"], job.id)
         self.assertEqual(data["info"]["status"], "running")
+
+    def test_tagged_archived_log_and_metadata_remain_readable(self):
+        job_id = "abc123def456"
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            app_module, "LOG_DIR", Path(directory)
+        ):
+            logs = Path(directory)
+            (logs / f"{job_id} CrFX.log").write_text(
+                "INFO : Tagged line\n", encoding="utf-8"
+            )
+            (logs / f"{job_id} CrFX.json").write_text(
+                json.dumps({"id": job_id, "status": "done", "archived": True}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                app_module.find_log_file(job_id).name, f"{job_id} CrFX.log"
+            )
+            self.assertEqual(
+                app_module.find_metadata_file(job_id).name, f"{job_id} CrFX.json"
+            )
+            self.assertEqual(
+                [path.name for path in app_module.job_log_paths(job_id)],
+                [f"{job_id}.log", f"{job_id} CrFX.log"],
+            )
+            self.assertEqual(app_module.read_archived_info(job_id)["id"], job_id)
+            self.assertIn(job_id, [item["id"] for item in app_module.all_job_infos()])
+            with app_module.app.test_client() as client:
+                self.assertIn(
+                    "Tagged line",
+                    client.get(f"/api/jobs/{job_id}/log").get_json()["log"],
+                )
+                self.assertIn(
+                    "Tagged line",
+                    client.get(f"/api/jobs/{job_id}/stream").get_data(as_text=True),
+                )
+                self.assertEqual(client.get(f"/log/{job_id}").status_code, 200)
+                self.assertEqual(client.delete("/api/jobs").status_code, 200)
+            self.assertFalse((logs / f"{job_id} CrFX.log").exists())
+            self.assertFalse((logs / f"{job_id} CrFX.json").exists())
+
+    def test_unshackle_tags_leave_hidden_log_dir_untouched(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            logs = root / ".logs"
+            logs.mkdir()
+            job_id = "abc123def456"
+            log_file = logs / f"{job_id}.log"
+            meta_file = logs / f"{job_id}.json"
+            log_file.write_text("INFO : Keep me\n", encoding="utf-8")
+            meta_file.write_text(json.dumps({"id": job_id}), encoding="utf-8")
+            output = root / "Film.mkv"
+            output.write_bytes(b"x")
+            job = app_module.UnshackleJob(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+                "test",
+                "Film",
+                None,
+                None,
+            )
+            with (
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", logs),
+                mock.patch.object(
+                    app_module, "load_settings", return_value={"uploader_tag": "CrFX"}
+                ),
+            ):
+                job.apply_unshackle_tags()
+            self.assertTrue(log_file.is_file())
+            self.assertEqual(log_file.read_text(encoding="utf-8"), "INFO : Keep me\n")
+            self.assertTrue(meta_file.is_file())
+            self.assertTrue((root / "Film CrFX.mkv").is_file())
 
     def test_clear_history_preserves_probe_job_logs(self):
         job = app_module.Job("N_m3u8DL-RE probe", ["N_m3u8DL-RE"], probe_streams=True)
@@ -644,6 +750,175 @@ class DecryptionKeyTests(unittest.TestCase):
             {self.KID_TWO},
         )
         self.assertEqual(result["video"], "id=^(3)$:for=all")
+
+
+class KeyDatabaseTests(unittest.TestCase):
+    KID = "e315a0db6aae3454b95b8de43f650393"
+    KEY = "0123456789abcdef0123456789abcdef"
+    KID_TWO = "d2de49accc243ea79af5ba0213cf7608"
+    KEY_TWO = "fedcba9876543210fedcba9876543210"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "keys.json"
+        patcher = mock.patch.object(app_module, "KEY_DB_FILE", self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_save_key_pair_only_stores_coupled_values(self):
+        app_module.save_key_pair("Film", self.KID, self.KEY)
+        app_module.save_key_pair("Film", self.KID_TWO, "")
+        app_module.save_key_pair("   ", self.KID, self.KEY)
+        db = app_module.load_key_db()
+        self.assertEqual(list(db["titles"]), ["Film"])
+        item = db["titles"]["Film"][0]
+        self.assertEqual(item["kid"], self.KID)
+        self.assertEqual(item["key"], self.KEY)
+
+    def test_pre_manifest_pairs_are_saved_as_coupled_values(self):
+        command = (
+            'N_m3u8DL-RE.exe "https://example.com/index.mpd" --save-name "Film" '
+            f"--key {self.KID}:{self.KEY} --key {self.KID_TWO}:{self.KEY_TWO}"
+        )
+        app_module.save_command_key_pairs(command, "Film")
+        db = app_module.load_key_db()
+        self.assertEqual(
+            {item["kid"]: item["key"] for item in db["titles"]["Film"]},
+            {self.KID: self.KEY, self.KID_TWO: self.KEY_TWO},
+        )
+
+    def test_runtime_discovered_pair_is_saved(self):
+        command = 'N_m3u8DL-RE.exe "https://example.com/index.mpd" --save-name "Film"'
+        job = app_module.Job(command, shlex.split(command), title_override="Film")
+        job.add_decryption_key(self.KID.upper(), self.KEY.upper())
+        db = app_module.load_key_db()
+        self.assertEqual(db["titles"]["Film"][0]["kid"], self.KID)
+        self.assertEqual(db["titles"]["Film"][0]["key"], self.KEY)
+
+    def test_duplicate_kid_key_pair_is_not_stored_twice(self):
+        app_module.save_key_pair("Film A", self.KID, self.KEY)
+        app_module.save_key_pair("Film B", self.KID.upper(), self.KEY.upper())
+        db = app_module.load_key_db()
+        self.assertEqual(list(db["titles"]), ["Film A"])
+        self.assertEqual(len(db["titles"]["Film A"]), 1)
+
+    def test_stale_title_is_cleaned_on_read(self):
+        self.path.write_text(
+            json.dumps(
+                {
+                    "titles": {
+                        "Blue Beetle - Netflix S01E01": [
+                            {
+                                "kid": self.KID,
+                                "key": self.KEY,
+                                "source": "runtime",
+                                "updated_at": 1,
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        db = app_module.load_key_db()
+        self.assertEqual(list(db["titles"]), ["Blue Beetle"])
+        self.assertEqual(db["titles"]["Blue Beetle"][0]["key"], self.KEY)
+        stored = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(list(stored["titles"]), ["Blue Beetle"])
+
+    def test_key_db_api_includes_provider(self):
+        app_module.save_key_pair("Film", self.KID, self.KEY)
+        app_module.save_key_pair("Serie", self.KID_TWO, self.KEY_TWO, provider="netflix")
+        client = app_module.app.test_client()
+        response = client.get("/api/keys")
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["titles"][0]["title"], "Film")
+        self.assertEqual(payload["titles"][0]["keys"][0]["key"], self.KEY)
+        self.assertEqual(payload["titles"][0]["keys"][0]["provider"], "other")
+        self.assertEqual(payload["titles"][1]["title"], "Serie")
+        self.assertEqual(payload["titles"][1]["keys"][0]["provider"], "netflix")
+        self.assertEqual(client.get("/api/keys/vcard?title=Film").status_code, 404)
+
+    def test_extract_manifest_url_from_dash_hls_and_command(self):
+        mpd = "https://cdn.example.com/vod/manifest.mpd?token=abc"
+        m3u8 = "https://dssott.com/abc/master.m3u8?a=1&r=2&v=3&hash=4&e=5"
+        self.assertEqual(
+            app_module.extract_manifest_url(
+                f'N_m3u8DL-RE.exe "{mpd}" --key {self.KID}:{self.KEY}'
+            ),
+            mpd,
+        )
+        self.assertEqual(
+            app_module.extract_manifest_url(
+                [
+                    "N_m3u8DL-RE.exe",
+                    "--header",
+                    "Authorization: Bearer xxx",
+                    m3u8,
+                ]
+            ),
+            "https://dssott.com/abc/master.m3u8?e=5",
+        )
+        self.assertEqual(
+            app_module.extract_manifest_url(
+                'N_m3u8DL-RE.exe "https://example.com/api/GetPlaybackResources?title=x" '
+                f'--key {self.KID}:{self.KEY}'
+            ),
+            "",
+        )
+        self.assertEqual(app_module.extract_manifest_url(""), "")
+        self.assertEqual(app_module.extract_manifest_url('N_m3u8DL-RE.exe "https://example.com/a.mpd\x00"'), "")
+
+    def test_key_db_stores_manifest_and_exposes_it_in_api(self):
+        mpd = "https://cdn.example.com/vod/manifest.mpd?token=abc"
+        command = (
+            f'N_m3u8DL-RE.exe "{mpd}" --save-name "Film" '
+            f"--key {self.KID}:{self.KEY} --key {self.KID_TWO}:{self.KEY_TWO}"
+        )
+        app_module.save_command_key_pairs(command, "Film")
+        db = app_module.load_key_db()
+        self.assertEqual(
+            [item["manifest"] for item in db["titles"]["Film"]],
+            [mpd, mpd],
+        )
+        payload = app_module.app.test_client().get("/api/keys").get_json()
+        self.assertEqual(
+            [item["manifest"] for item in payload["titles"][0]["keys"]],
+            [mpd, mpd],
+        )
+
+    def test_manifest_is_backfilled_on_existing_pair_and_runtime_key(self):
+        app_module.save_key_pair("Film", self.KID, self.KEY)
+        self.assertEqual(app_module.load_key_db()["titles"]["Film"][0]["manifest"], "")
+        m3u8 = "https://cdn.example.com/hls/master.m3u8?token=xyz"
+        command = (
+            f'N_m3u8DL-RE.exe "{m3u8}" --save-name "Film" '
+            f"--key {self.KID}:{self.KEY}"
+        )
+        app_module.save_command_key_pairs(command, "Film")
+        self.assertEqual(
+            app_module.load_key_db()["titles"]["Film"][0]["manifest"], m3u8
+        )
+        job = app_module.Job(command, shlex.split(command), title_override="Runtime Film")
+        job.add_decryption_key(self.KID_TWO.upper(), self.KEY_TWO.upper())
+        item = app_module.load_key_db()["titles"]["Runtime Film"][0]
+        self.assertEqual(item["kid"], self.KID_TWO)
+        self.assertEqual(item["manifest"], m3u8)
+
+    def test_key_db_keys_for_job_matches_title_or_manifest(self):
+        mpd = "https://cdn.example.com/vod/manifest.mpd"
+        app_module.save_key_pair("VRT Film", self.KID, self.KEY, manifest=mpd)
+        app_module.save_key_pair("Andere Film", self.KID_TWO, self.KEY_TWO)
+        self.assertEqual(
+            app_module.key_db_keys_for_job("VRT Film"), {self.KID: self.KEY}
+        )
+        self.assertEqual(
+            app_module.key_db_keys_for_job("Andere Titel", manifest=mpd),
+            {self.KID: self.KEY},
+        )
+        self.assertEqual(app_module.key_db_keys_for_job("Onbekend", manifest=""), {})
 
 
 class PlayReadyResolverTests(unittest.TestCase):
@@ -2378,6 +2653,183 @@ class TitleMetadataTests(unittest.TestCase):
             "Fallout S01E01",
         )
 
+    def test_provider_labels_and_bogus_episode_codes_are_cleaned(self):
+        self.assertEqual(
+            app_module.title_from_meta({"title": "Titanic | Disney+ (1997)"}),
+            "Titanic (1997)",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Percy Jackson and the Olympians Disney+ S03E03"}
+            ),
+            "Percy Jackson and the Olympians S03E03",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Spuiten en Slikken S1 A1 Ward Lemmelijn S01E01"}
+            ),
+            "Spuiten en Slikken Ward Lemmelijn S01E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Apollo Has Fallen S2 A1 Episode 1 S02E01 CrFX"}
+            ),
+            "Apollo Has Fallen S02E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "De Slimste Mens ter Wereld - S24 - Aflevering 1"}
+            ),
+            "De Slimste Mens ter Wereld S24E01",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Wonka S24E03", "year": "2023", "provider": "play-tv"}
+            ),
+            "Wonka 2023",
+        )
+        self.assertEqual(app_module.title_from_meta({"title": "Wonka S24E03"}), "Wonka 2023")
+
+    def test_netflix_movie_meta_is_not_treated_as_episode(self):
+        self.assertEqual(
+            app_module.title_from_meta({"title": "Blue Beetle - Netflix"}),
+            "Blue Beetle 2023",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {"title": "Blue Beetle", "year": "2023", "provider": "netflix"}
+            ),
+            "Blue Beetle 2023",
+        )
+        self.assertEqual(
+            app_module.display_title_from_meta(
+                {
+                    "title": "Blue Beetle - Netflix",
+                    "show_title": "Blue Beetle - Netflix",
+                    "season": "01",
+                    "episode": "01",
+                    "wanted": "S01E01",
+                    "is_episodic": False,
+                    "provider": "netflix",
+                }
+            ),
+            "Blue Beetle",
+        )
+
+    def test_vrtmax_movie_strips_page_suffix(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Kunnen Harry en Sally vrienden zijn? - Kijk gratis online (1989)",
+                    "year": "1989",
+                    "provider": "vrt-max",
+                }
+            ),
+            "Kunnen Harry en Sally vrienden zijn? (1989)",
+        )
+
+    def test_vrtmax_series_code_is_converted(self):
+        self.assertEqual(
+            app_module.normalize_series_name("Altijd welkom - 1 (1) CrFX (S01E01)"),
+            "Altijd welkom S01E01",
+        )
+        self.assertEqual(
+            app_module.normalize_series_name("Altijd welkom - Seizoen 1 - S01E02"),
+            "Altijd welkom S01E02",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Altijd welkom - 1 (1) CrFX",
+                    "season": "1",
+                    "episode": "1",
+                    "is_episodic": True,
+                }
+            ),
+            "Altijd welkom S01E01",
+        )
+
+    def test_vrtmax_series_never_gets_year(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Altijd welkom - Seizoen 1 - S01E02",
+                    "season": "1",
+                    "episode": "2",
+                    "is_episodic": True,
+                }
+            ),
+            "Altijd welkom S01E02",
+        )
+        self.assertEqual(
+            app_module.normalize_series_name("Altijd welkom (1962) S01E01"),
+            "Altijd welkom S01E01",
+        )
+
+    def test_vrtmax_slug_s21a1_maps_to_s21e01(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "F.C. De Kampioenen",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/fc-de-kampioenen/21/f-c--de-kampioenen-s21a1/",
+                    "is_episodic": True,
+                }
+            ),
+            "F.C. De Kampioenen S21E01",
+        )
+
+    def test_vrtmax_datetime_title_uses_slug_episode(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Thuis - dinsdag 22 december 2026 om 06:00 CrFX",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/thuis/32/thuis-s32a6191/",
+                    "is_episodic": True,
+                }
+            ),
+            "Thuis S32E6191",
+        )
+
+    def test_vrtmax_movie_uses_url_title(self):
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Cleopatra speelt een spel van macht, verraad en passie (1962)",
+                    "year": "1962",
+                    "provider": "vrt-max",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/cleopatra/1962/cleopatra/",
+                }
+            ),
+            "Cleopatra (1962)",
+        )
+        self.assertEqual(
+            app_module.title_from_meta(
+                {
+                    "title": "Kunnen Harry en Sally vrienden zijn?",
+                    "year": "1989",
+                    "provider": "vrt-max",
+                    "pageUrl": "https://www.vrt.be/vrtmax/a-z/when-harry-met-sally/1989/when-harry-met-sally/",
+                }
+            ),
+            "When Harry met Sally (1989)",
+        )
+        self.assertEqual(
+            app_module.slug_to_title("when-harry-met-sally"),
+            "When Harry met Sally",
+        )
+        self.assertEqual(
+            app_module.slug_to_title("cleopatra"),
+            "Cleopatra",
+        )
+
+    def test_vrtmax_provider_is_detected(self):
+        self.assertEqual(app_module.detect_provider(service="VRTMAX"), "vrt-max")
+        self.assertEqual(
+            app_module.detect_provider(command="https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a1/"),
+            "vrt-max",
+        )
+        self.assertEqual(app_module.normalize_provider("VRT MAX"), "vrt-max")
+
     def test_amazon_subtitle_entries_and_language_selector(self):
         payload = {
             "timedTextUrls": {
@@ -2464,6 +2916,103 @@ class TitleMetadataTests(unittest.TestCase):
         self.assertIn("lang=nl", imports[0])
         self.assertNotIn("narrative", imports[0])
         self.assertIn("1 TTML", note)
+
+    def test_amazon_playback_api_url_uses_requested_codec(self):
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/cdp/catalog/"
+                "GetPlaybackResources?asin=B0TEST&deviceID=device"
+                "&deviceTypeID=type&marketplaceID=market"
+            )
+        }
+        url = app_module._amazon_playback_api_url(auth, "H265", "CVBR")
+        query = dict(app_module.parse_qsl(app_module.urlsplit(url).query))
+        self.assertEqual(query["deviceVideoCodecOverride"], "H265")
+        self.assertEqual(query["deviceBitrateAdaptationsOverride"], "CVBR")
+
+    def test_prefer_amazon_h265_manifest_replaces_input(self):
+        payload = {
+            "vodPlaylistedPlaybackUrls": {
+                "result": {
+                    "playbackUrls": {
+                        "intraTitlePlaylist": [
+                            {
+                                "type": "Main",
+                                "manifestMetadata": {"codec": "H265"},
+                                "urls": [{"url": "https://cdn.example/new.mpd"}],
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+            )
+        }
+        with mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_http_get_json", return_value=payload
+        ):
+            args, note = app_module._prefer_amazon_h265_manifest(
+                ["https://cdn.example/old.mpd", "-M", "format=mkv"], auth
+            )
+        self.assertEqual(args[0], "https://cdn.example/new.mpd")
+        self.assertIn("H265", note)
+
+    def test_amazon_playback_post_body_requests_h265_cvbr(self):
+        body = app_module._amazon_playback_post_body(
+            {"playbackEnvelope": "envelope"}, "amzn1.dv.gti.test", "H265", "CVBR"
+        )
+        dash = body["vodPlaylistedPlaybackUrlsRequest"]["device"][
+            "streamingTechnologies"
+        ]["DASH"]
+        self.assertEqual(dash["codecs"], ["H265"])
+        self.assertEqual(dash["bitrateAdaptations"], ["CVBR"])
+        self.assertEqual(
+            body["globalParameters"]["playbackEnvelope"], "envelope"
+        )
+
+    def test_prefer_amazon_h265_manifest_uses_webplayer_post(self):
+        payload = {
+            "vodPlaylistedPlaybackUrls": {
+                "result": {
+                    "playbackUrls": {
+                        "intraTitlePlaylist": [
+                            {
+                                "type": "Main",
+                                "manifestMetadata": {"codec": "H265"},
+                                "urls": [{"url": "https://cdn.example/post.mpd"}],
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        auth = {
+            "url": (
+                "https://atv-ps-eu.primevideo.com/playback/drm-vod/"
+                "GetWidevineLicense?titleId=amzn1.dv.gti.test"
+            ),
+            "playbackEnvelope": "envelope",
+        }
+        with mock.patch.object(
+            app_module, "_playready_license_headers", return_value={}
+        ), mock.patch.object(
+            app_module, "_amazon_playback_post_payload", return_value=payload
+        ) as post_mock, mock.patch.object(
+            app_module, "_amazon_http_get_json"
+        ) as get_mock:
+            args, note = app_module._prefer_amazon_h265_manifest(
+                ["https://cdn.example/old.mpd", "-M", "format=mkv"], auth
+            )
+        self.assertEqual(args[0], "https://cdn.example/post.mpd")
+        self.assertIn("H265", note)
+        post_mock.assert_called_once()
+        get_mock.assert_not_called()
 
     def test_series_title_from_meta_normalizes_raw_site_name(self):
         self.assertEqual(
@@ -3557,6 +4106,34 @@ class JobStreamEditTests(unittest.TestCase):
         self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
         self.assertIn("--mux-import", job.argv)
 
+    def test_enqueue_job_attaches_stored_key_db_keys_to_command_and_argv(self):
+        kid = "e315a0db6aae3454b95b8de43f650393"
+        key = "0123456789abcdef0123456789abcdef"
+        mpd = "https://cdn.example.com/vod/manifest.mpd"
+        command = f'N_m3u8DL-RE "{mpd}" --save-name "VRT Film"'
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(
+                app_module, "KEY_DB_FILE", Path(directory) / "keys.json"
+            ):
+                app_module.save_key_pair("VRT Film", kid, key, manifest=mpd)
+                with (
+                    mock.patch.object(app_module, "_jobs", {}),
+                    mock.patch.object(
+                        app_module,
+                        "augment_command_with_playready_keys",
+                        return_value=(command, [], []),
+                    ),
+                    mock.patch.object(app_module, "write_archived_info"),
+                ):
+                    job = app_module.enqueue_job(
+                        command, app_module.parse_command(command), queue=True
+                    )
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        self.assertIn(f'--key "{kid}:{key}"', job.command)
+        self.assertIn(f"{kid}:{key}", job.argv)
+        self.assertEqual(job.decryption_keys.get(kid), key)
+
     def test_probe_argv_adds_skip_download_and_selects_all_without_filters(self):
         argv = ["N_m3u8DL-RE", "https://example.com/index.mpd"]
         expected = argv + [
@@ -4285,6 +4862,150 @@ class StaticAssetTests(unittest.TestCase):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         self.assertIn(f">{app_module.APP_DISPLAY_VERSION}<", html)
 
+    def test_index_has_terminal_tab(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn('data-tab="terminal"', html)
+        self.assertIn('id="panel-terminal"', html)
+        self.assertIn('id="terminal-frame"', html)
+        self.assertIn("terminal: document.getElementById('panel-terminal')", js)
+        self.assertIn("['youtube', 'terminal', 'keys'].includes(name)", js)
+        self.assertIn("'tab.terminal'", i18n)
+        self.assertIn("'terminal.disabled'", i18n)
+
+    def test_index_has_key_database_button(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
+        self.assertIn('id="keyDb"', html)
+        self.assertIn('id="panel-keys"', html)
+        self.assertIn("keys: document.getElementById('panel-keys')", js)
+        self.assertIn("'/api/keys'", js)
+        self.assertIn("'/api/keys'", js)
+        self.assertIn("T('keyDb.empty')", js)
+        self.assertNotIn("TR('keyDb.download')", js)
+        self.assertNotIn("TR('keyDb.empty')", js)
+        self.assertNotIn("/api/keys/vcard", js)
+        self.assertNotIn("key-vcard", js)
+        self.assertNotIn(".download = ''", js)
+        self.assertNotIn("'keyDb.download'", i18n)
+        self.assertIn("'keyDb.all'", i18n)
+        self.assertIn("document.createElement('details')", js)
+        self.assertIn("card.className = 'key-db-card'", js)
+        self.assertIn("value.textContent = `${kid}:${key}`", js)
+        self.assertIn("key-db-card", js)
+        self.assertIn("key-db-head", js)
+        self.assertIn("key-db-body", js)
+        self.assertIn("key-db-row", js)
+        self.assertIn("key-db-provider", js)
+        self.assertIn("keyDbProviders", js)
+        self.assertIn("key-db-filter", js)
+        self.assertIn("function providerBadge(job)", js)
+        self.assertNotIn("card.open = true", js)
+        self.assertNotIn("setAttribute('open'", js)
+        self.assertIn("'action.keyDb'", i18n)
+        self.assertIn("provider-netflix", css)
+        self.assertIn("KEY_DB_COPY_ICON", js)
+        self.assertIn("keyDbCopyButton(manifest, T('keyDb.copyManifest'))", js)
+        self.assertIn("keyDbCopyButton(pair, T('keyDb.copyKey'))", js)
+        self.assertIn("'keyDb.manifest':", i18n)
+        self.assertIn("'keyDb.copyKey':", i18n)
+        self.assertIn("'keyDb.copyManifest':", i18n)
+        self.assertIn(".key-db-manifest-row", css)
+        self.assertIn(".key-db-copy", css)
+
+    def test_provider_detection_and_badge_markers(self):
+        self.assertEqual(app_module.detect_provider(service="NF"), "netflix")
+        self.assertEqual(app_module.detect_provider(service="STREAMZ"), "streamz")
+        self.assertEqual(
+            app_module.detect_provider(command="N_m3u8DL-RE https://www.netflix.com/watch/1"),
+            "netflix",
+        )
+        self.assertEqual(
+            app_module.detect_provider(
+                command="N_m3u8DL-RE https://www.streamz.be/video/1"
+            ),
+            "streamz",
+        )
+        job = app_module.UnshackleJob(
+            ["unshackle", "dl", "NF", "80057281"],
+            "NF",
+            "80057281",
+            True,
+            True,
+            display_title="Stranger Things S01E01",
+        )
+        self.assertEqual(job.info()["provider"], "netflix")
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
+        self.assertIn("function providerBadge(job)", js)
+        self.assertIn("provider-netflix", css)
+
+    def test_terminal_config_requires_web_credentials(self):
+        with mock.patch.multiple(
+            app_module,
+            WEB_USER="",
+            WEB_PASSWORD="",
+            TERMINAL_PORT="7681",
+            TERMINAL_PUBLIC_URL="",
+        ):
+            response = app_module.app.test_client().get("/api/terminal/config")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()["enabled"])
+
+        token = base64.b64encode(b"debug:secret").decode("ascii")
+        with mock.patch.multiple(
+            app_module,
+            WEB_USER="debug",
+            WEB_PASSWORD="secret",
+            TERMINAL_PORT="7681",
+            TERMINAL_PUBLIC_URL="",
+        ):
+            response = app_module.app.test_client().get(
+                "/api/terminal/config",
+                headers={"Authorization": f"Basic {token}"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.get_json(), {"enabled": True, "port": "7681", "url": ""}
+        )
+
+    def test_docker_has_unshackle_terminal_stack(self):
+        root = Path(app_module.__file__).resolve().parent
+        dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
+        compose = root.joinpath("docker-compose.yml").read_text(encoding="utf-8")
+        script = root.joinpath("start-app.sh").read_text(encoding="utf-8")
+        self.assertIn("ARG TTYD_VERSION=1.7.7", dockerfile)
+        self.assertIn("ARG SHAKA_PACKAGER_VERSION=2.6.1", dockerfile)
+        self.assertIn("ca-certificates curl git unzip xz-utils", dockerfile)
+        self.assertIn("ttyd.${ttydarch}", dockerfile)
+        self.assertIn("packager-linux-${shakaarch}", dockerfile)
+        self.assertIn(
+            'RUN case "${TARGETARCH:-amd64}" in amd64) shakaarch=x64 ;; '
+            "arm64) shakaarch=arm64 ;;",
+            dockerfile,
+        )
+        self.assertIn("/opt/unshackle", dockerfile)
+        self.assertIn("unshackle/archive/refs/heads/${UNSHACKLE_REF}.tar.gz", dockerfile)
+        self.assertIn("COPY patches/patch_unshackle.py /tmp/patch_unshackle.py", dockerfile)
+        self.assertIn("/opt/unshackle/bin/python /tmp/patch_unshackle.py", dockerfile)
+        patch = root.joinpath("patches/patch_unshackle.py").read_text(encoding="utf-8")
+        self.assertIn('headers={"Range": "bytes=0-1"}, stream=True', patch)
+        self.assertIn('have_keys = bool(getattr(drm, "content_keys", None))', patch)
+        self.assertIn('READ_TIMEOUT = 120', patch)
+        self.assertIn('config.network.get("read_timeout")', patch)
+        self.assertIn('"Range": "bytes=0-1"', patch)
+        self.assertIn('rest["timeout"] = (10, 10)', patch)
+        self.assertIn("EXPOSE 8000 7681", dockerfile)
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/start-app.sh"]', dockerfile)
+        self.assertIn('"${TERMINAL_PORT:-7681}:${TERMINAL_PORT:-7681}"', compose)
+        self.assertIn('"${UNSHACKLE_DIR:-./unshackle}:/unshackle"', compose)
+        self.assertIn("WEB_USER}:${WEB_PASSWORD}", script)
+        self.assertIn("-w /unshackle", script)
+        self.assertIn("/root/.config/unshackle", script)
+
     def test_mobile_bottom_nav_css_present(self):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         self.assertIn("position: fixed", css)
@@ -4319,6 +5040,12 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("metaName=e&&e.meta?wp2Name(e)", popup)
         self.assertIn('"manifest"!==titleName.toLowerCase()', history)
         self.assertIn('"manifest"!==titleName.toLowerCase()', popup)
+        self.assertIn("function wp2CleanTitle", history)
+        self.assertIn("function wp2CleanTitle", popup)
+        self.assertIn("VTM\\s*GO|VRT\\s*MAX|Streamz|Netflix|Play\\.tv|Disney\\+", history)
+        self.assertIn("VTM\\s*GO|VRT\\s*MAX|Streamz|Netflix|Play\\.tv|Disney\\+", popup)
+        self.assertIn("^(?:blue beetle|wonka)$/i", history)
+        self.assertIn("^(?:blue beetle|wonka)$/i", popup)
 
     def test_extension_extracts_disney_episode_metadata(self):
         root = Path(app_module.__file__).resolve().parent
@@ -4328,11 +5055,15 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn("function wp2DisneyMetaFrom", bundle)
         self.assertIn("function wp2CaptureDisney", bundle)
         self.assertIn("function wp2InspectDisneyText", bundle)
+        self.assertIn("function wp2InspectYearText", bundle)
         self.assertIn("__wp2DisneyJsonHook", bundle)
         self.assertIn("seasonSequenceNumber", bundle)
         self.assertIn("episodeSequenceNumber", bundle)
         self.assertIn("internalTitle", bundle)
         self.assertIn("Seizoen|Season", bundle)
+        self.assertIn('"Wonka":"2023"', bundle)
+        self.assertIn("wp2InspectYearText(e,t);const n=u.getManifestType(e)", bundle)
+        self.assertIn("u.host===v.host&&u.pathname===v.pathname", bundle)
 
     def test_extension_version_labels_show_scripts_version(self):
         root = Path(app_module.__file__).resolve().parent
@@ -4390,9 +5121,9 @@ class StaticAssetTests(unittest.TestCase):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         self.assertIn("let activeTab = 'ndl';", js)
         self.assertIn("activeTab = target;", js)
-        self.assertIn("panel.hidden = activeTab !== kind", js)
+        self.assertIn("panel.hidden = activeTab !== kind || waiting.length === 0;", js)
         self.assertIn("panel.hidden = key !== target", js)
-        self.assertIn("const visible = files.filter(file => (file.kind || 'ndl') === activeTab);", js)
+        self.assertIn("const fileKind = activeTab === 'youtube' ? 'youtube' : 'ndl';", js)
         self.assertIn("renderFiles(lastFiles);", js)
 
     def test_task_lists_are_split_by_kind(self):
@@ -4527,7 +5258,8 @@ class StaticAssetTests(unittest.TestCase):
     def test_docker_uses_ffmpeg9_for_dovi(self):
         root = Path(app_module.__file__).resolve().parent
         dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("ARG FFMPEG_BUILD=ffmpeg-n9.1-7-gb19b76de55", dockerfile)
+        self.assertIn("ARG FFMPEG_RELEASE=autobuild-2026-12-18-12-47", dockerfile)
+        self.assertIn("ARG FFMPEG_BUILD=ffmpeg-n9.1-55-g7b14643730", dockerfile)
         self.assertIn(
             "${FFMPEG_BUILD}-${ffarch}-${FFMPEG_VARIANT}.tar.xz", dockerfile
         )
@@ -4877,8 +5609,9 @@ class ManifestFetchTests(unittest.TestCase):
             self.body = body
             self.headers = headers or {}
 
-        def read(self, _size):
-            return self.body
+        def read(self, size):
+            self.last_read_size = size
+            return self.body[:size]
 
         def __enter__(self):
             return self
@@ -4907,6 +5640,17 @@ class ManifestFetchTests(unittest.TestCase):
         headers = {key.lower(): value for key, value in request.header_items()}
         self.assertEqual(headers["accept-encoding"], "identity")
         self.assertEqual(headers["cookie"], "a=b")
+
+    def test_reads_manifest_up_to_large_limit(self):
+        response = self.Response(b"<MPD/>")
+        with mock.patch.object(
+            app_module.urllib.request, "urlopen", return_value=response
+        ):
+            text = app_module.fetch_manifest_text(
+                "https://example.com/large.mpd", {}
+            )
+        self.assertEqual(text, "<MPD/>")
+        self.assertEqual(response.last_read_size, app_module.MANIFEST_MAX_BYTES)
 
     def test_decodes_gzip_response(self):
         manifest = "<MPD><Period/></MPD>"
@@ -4997,6 +5741,1235 @@ class ManifestUrlNormalizationTests(unittest.TestCase):
         self.assertNotIn("hash=78ff5ab1", cleaned)
         self.assertIn('una-ctr-all-id.m3u8"', cleaned)
         self.assertIn("Referer: https://www.disneyplus.com/", cleaned)
+
+
+class NetflixResolverTests(unittest.TestCase):
+    KID = "2d4a8b6c9f0e4d7b8a1c3e5f60718293"
+    KEY = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    TITLE = "81234567"
+
+    def test_dockerfile_copies_netflix_module(self):
+        from pathlib import Path
+
+        dockerfile = Path(__file__).with_name("Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("COPY netflix_drm.py ./", dockerfile)
+        self.assertIn("COPY netflix_esn.py ./", dockerfile)
+        self.assertIn("COPY netflix_otp.py ./", dockerfile)
+
+    def test_bundle_does_not_register_netflix_eme_scripts(self):
+        from pathlib import Path
+
+        root = Path(__file__).parent / "extension" / "src"
+        bundle = (root / "library" / "background" / "bundle.min.js").read_text(
+            encoding="utf-8"
+        )
+        capture = (root / "library" / "background" / "license-capture.js").read_text(
+            encoding="utf-8"
+        )
+        auth = (root / "ui" / "license-auth.js").read_text(encoding="utf-8")
+        self.assertNotIn('id:"WVP2_NETFLIX_MAIN"', bundle)
+        self.assertNotIn('id:"WVP2_NETFLIX_ISOLATED"', bundle)
+        self.assertIn("*://*.netflix.com/*playapi*", capture)
+        self.assertIn("chrome.tabs.onUpdated", capture)
+        self.assertIn("wp2NetflixEntry", capture)
+        self.assertIn("isNetflixPageUrl", auth)
+
+    def test_detect_title_id_and_pssh_builders(self):
+        import netflix_drm
+
+        from pyplayready.system.pssh import PSSH as PlayReadyPSSH
+        from pywidevine.pssh import PSSH as WidevinePSSH
+
+        self.assertEqual(
+            netflix_drm.detect_title_id("https://www.netflix.com/watch/81234567?jbv=81234567"),
+            self.TITLE,
+        )
+        self.assertEqual(
+            netflix_drm.detect_title_id(
+                "https://www.netflix.com/watch/81989718?trackId=1&tctx=Video%3A81983578%2C"
+            ),
+            "81983578",
+        )
+        self.assertTrue(
+            netflix_drm.is_netflix_license_url(
+                "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1"
+            )
+        )
+        widevine = WidevinePSSH(netflix_drm._make_wv_pssh(self.KID))
+        playready = PlayReadyPSSH(netflix_drm._make_pr_pssh(self.KID))
+        self.assertEqual(widevine.init_data, bytes.fromhex("1210") + uuid.UUID(hex=self.KID).bytes)
+        self.assertEqual(len(playready.wrm_headers), 1)
+
+    def test_phone_esn_generation_uses_device_certificate(self):
+        import hashlib
+        import hmac
+        import netflix_esn
+
+        def varint(value):
+            out = bytearray()
+            while value > 0x7F:
+                out.append((value & 0x7F) | 0x80)
+                value >>= 7
+            out.append(value)
+            return bytes(out)
+
+        def field(number, wire, value):
+            tag = varint((number << 3) | wire)
+            if wire == 0:
+                return tag + varint(value)
+            return tag + varint(len(value)) + value
+
+        serial = b"\x01\x23\x45\x67"
+        certificate = field(2, 2, serial) + field(5, 0, 123)
+        token = field(1, 2, certificate)
+        company = field(1, 2, b"company_name") + field(2, 2, b"Acme Electronics")
+        blob = field(2, 2, token) + field(3, 2, company)
+        esn = netflix_esn.generate_esn(blob)
+        spoid = hashlib.sha256(serial.hex().upper().encode() + b"com.netflix.samurai").digest()
+        suffix = hmac.new(b"20MNetflix2010", spoid, hashlib.sha256).hexdigest().upper()
+        self.assertEqual(esn, f"NFANDROID1-PRV-P-ACME-DEVICE-123-{suffix}")
+
+    def test_license_error_extracts_display_and_code(self):
+        import netflix_drm
+
+        payload = [{
+            "error": {"display": "Nope", "detail": "Bad (E3-123)", "code": "E3"},
+            "errorParams": {"code": "X"},
+        }]
+        self.assertEqual(netflix_drm._license_error(payload), "Nope [E3]")
+
+    def test_service_certificate_prefers_netflix_value(self):
+        import netflix_drm
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "NETFLIX_SERVICE_CERTIFICATE": "a2V5",
+                "WIDEVINE_SERVICE_CERTIFICATE": "b3RoZXI=",
+            },
+        ):
+            self.assertEqual(netflix_drm._service_cert(), b"key")
+        with mock.patch.dict(
+            os.environ,
+            {
+                "NETFLIX_SERVICE_CERTIFICATE": "",
+                "WIDEVINE_SERVICE_CERTIFICATE": "",
+            },
+        ):
+            self.assertEqual(
+                netflix_drm._service_cert({"certificate": "a2V5"}), b"key"
+            )
+
+    def test_otp_cache_roundtrip_and_expiry(self):
+        import pathlib
+        import time
+        import netflix_drm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "netflix_otp_cache.json"
+            future = int((time.time() + 3600) * 1000)
+            cookies = {
+                "NetflixId": "a",
+                "SecureNetflixId": f"v%3D3%26dt%3D{future}",
+                "nfvdid": "device",
+            }
+            netflix_drm._otp_cache_save(path, "esn-1", cookies)
+            loaded = netflix_drm._otp_cache_load(path, "esn-1")
+            self.assertEqual(loaded.get("NetflixId"), "a")
+            self.assertEqual(loaded.get("nfvdid"), "device")
+            self.assertEqual(netflix_drm._otp_cache_load(path, "esn-2"), {})
+            expired = int((time.time() - 3600) * 1000)
+            netflix_drm._otp_cache_save(
+                path,
+                "esn-1",
+                {
+                    "NetflixId": "a",
+                    "SecureNetflixId": f"v%3D3%26dt%3D{expired}",
+                },
+            )
+            self.assertEqual(
+                netflix_drm._otp_cache_load(path, "esn-1").get("NetflixId"), "a"
+            )
+
+    def test_decode_license_response_finds_nested_blob(self):
+        import netflix_drm
+
+        payload = {"result": [{"nested": {"licenseResponseBase64": "a2V5"}}]}
+        self.assertEqual(netflix_drm._decode_license_response(payload), b"key")
+        nested = {"result": ['{"licenseResponseBase64":"a2V5"}']}
+        self.assertEqual(netflix_drm._decode_license_response(nested), b"key")
+
+    def test_phone_find_key_falls_back_to_matching_kid(self):
+        import netflix_drm
+
+        class Key:
+            kid = uuid.UUID(hex="00112233445566778899aabbccddeeff")
+            type = "OPERATOR_SESSION"
+            permissions = []
+            key = b"k" * 16
+
+        found = netflix_drm._phone_find_key(
+            [Key()], Key.kid.bytes, ["AllowEncrypt", "AllowDecrypt"]
+        )
+        self.assertEqual(found, b"k" * 16)
+
+    def test_select_esn_prefers_captured_header(self):
+        import netflix_drm
+
+        with mock.patch.dict(os.environ, {"NETFLIX_ESN": ""}):
+            self.assertEqual(
+                netflix_drm._select_esn(
+                    "widevine",
+                    {},
+                    {"x-netflix-client-ftl-esn": "NFCDIE-03-CAPTURED"},
+                ),
+                "NFCDIE-03-CAPTURED",
+            )
+
+    def test_merge_cookie_text_preserves_extra_cookies(self):
+        self.assertEqual(
+            app_module._merge_cookie_text(
+                "NetflixId=old; nfvdid=abc; gsid=def",
+                "NetflixId=new; SecureNetflixId=secure",
+            ),
+            "NetflixId=new; nfvdid=abc; gsid=def; SecureNetflixId=secure",
+        )
+
+    def test_phone_user_auth_prefers_credentials(self):
+        import netflix_drm
+
+        cookies = {"NetflixId": "a", "SecureNetflixId": "b"}
+        with mock.patch.dict(
+            os.environ, {"NETFLIX_EMAIL": "user@example.com", "NETFLIX_PASSWORD": "pw"}
+        ):
+            auth = netflix_drm._phone_user_auth(cookies, {})
+        self.assertEqual(auth, {"email": "user@example.com", "password": "pw"})
+        with mock.patch.dict(
+            os.environ, {"NETFLIX_EMAIL": "", "NETFLIX_PASSWORD": ""}
+        ):
+            auth = netflix_drm._phone_user_auth(cookies, {})
+        self.assertEqual(auth, cookies)
+
+    def test_msl_client_can_use_email_password_auth(self):
+        import base64
+        import json
+        import netflix_drm
+
+        token = base64.b64encode(b'{"sequencenumber":1}').decode()
+        client = netflix_drm.MSLClient(
+            None,
+            "https://example.invalid",
+            "NFANDROID1-PRV-P-TEST",
+            None,
+            {"tokendata": token},
+            b"k" * 16,
+            b"s" * 32,
+            user_auth={"email": "user@example.com", "password": "pw"},
+        )
+        header = json.loads(client._header(False))
+        self.assertEqual(header["userauthdata"]["scheme"], "EMAIL_PASSWORD")
+        self.assertEqual(
+            header["userauthdata"]["authdata"],
+            {"email": "user@example.com", "password": "pw"},
+        )
+
+    def test_resolve_netflix_defaults_to_browser_without_credentials(self):
+        import netflix_drm
+
+        class Auth:
+            headers = {"cookie": "NetflixId=a; SecureNetflixId=b"}
+
+        with mock.patch.object(
+            netflix_drm, "_load_config", return_value={}
+        ), mock.patch.dict(
+            os.environ,
+            {
+                "NETFLIX_FLOW": "auto",
+                "NETFLIX_EMAIL": "",
+                "NETFLIX_PASSWORD": "",
+                "NETFLIX_BROWSER": "chrome",
+            },
+        ), mock.patch.object(
+            netflix_drm, "_resolve_phone_keys"
+        ) as phone, mock.patch.object(
+            netflix_drm, "_handshake", side_effect=RuntimeError("stop")
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                netflix_drm.resolve_netflix_keys(
+                    "https://www.netflix.com/watch/81234567",
+                    Auth(),
+                    "device.wvd",
+                    None,
+                )
+        phone.assert_not_called()
+        self.assertIn("Netflix MSL handshake failed", str(raised.exception))
+        self.assertTrue(netflix_drm._random_esn("widevine").startswith("NFCDIE-03-"))
+
+    def test_phone_esn_prefers_captured_browser_identity(self):
+        import netflix_drm
+
+        self.assertEqual(
+            netflix_drm._phone_esn(
+                None, {"x-netflix-client-ftl-esn": "NFCDCH-02-ABC123"}
+            ),
+            "NFCDCH-02-ABC123",
+        )
+        self.assertEqual(netflix_drm._esn_prefix("NFCDCH-02-ABC123"), "NFCDCH-02-")
+        self.assertEqual(
+            netflix_drm._esn_prefix("NFANDROID1-PRV-P-ACME-DEVICE-123-SUFFIX"),
+            "NFANDROID1-PRV-P-",
+        )
+
+    def test_phone_find_key_uses_permissions_when_kid_differs(self):
+        import netflix_drm
+
+        class Key:
+            def __init__(self, kid, permissions, value):
+                self.kid = uuid.UUID(hex=kid)
+                self.type = "OPERATOR_SESSION"
+                self.permissions = permissions
+                self.key = value
+
+        encrypt = Key(
+            "00000000111122223333444455556666",
+            ["allow_encrypt", "allow_decrypt"],
+            b"e" * 16,
+        )
+        sign = Key(
+            "00000000aaaabbbbccccddddeeeeffff",
+            ["allow_sign", "allow_signature_verify"],
+            b"s" * 16,
+        )
+        unknown = bytes.fromhex("ffeeddccbbaa99887766554433221100")
+        self.assertEqual(
+            netflix_drm._phone_find_key(
+                [sign, encrypt], unknown, ["AllowEncrypt", "AllowDecrypt"]
+            ),
+            b"e" * 16,
+        )
+        self.assertEqual(
+            netflix_drm._phone_find_key(
+                [encrypt, sign], unknown, ["AllowSign", "AllowSignatureVerify"]
+            ),
+            b"s" * 16,
+        )
+
+    def test_parse_cookies_reads_dict_headers(self):
+        import netflix_drm
+
+        cookies = netflix_drm._parse_cookies(
+            {"headers": {"cookie": "NetflixId=a; SecureNetflixId=b"}}
+        )
+        self.assertEqual(cookies.get("NetflixId"), "a")
+        self.assertEqual(cookies.get("SecureNetflixId"), "b")
+
+    def test_phone_headers_and_manifest_payload(self):
+        import netflix_drm
+
+        esn = "NFANDROID1-PRV-P-TEST"
+        headers = netflix_drm._phone_headers("licensedManifest", esn, self.TITLE)
+        self.assertEqual(headers["x-netflix.esn"], esn)
+        self.assertEqual(headers["x-netflix.client.ftl.esn"], esn)
+        self.assertEqual(headers["x-netflix.playback.main-content-viewable-id"], self.TITLE)
+        self.assertEqual(headers["Content-Encoding"], "msl_v1")
+        with mock.patch.dict(os.environ, {"NETFLIX_PHONE_MODE": "android"}, clear=False):
+            payload = netflix_drm._phone_manifest_payload(self.TITLE, esn, {})
+        self.assertEqual(payload["url"], "/licensedManifest")
+        self.assertEqual(payload["params"]["manifestVersion"], "v4")
+        self.assertEqual(payload["params"]["viewableId"], self.TITLE)
+        self.assertEqual(payload["params"]["drmType"], "widevine")
+        self.assertIn("hevc-main10-L30-dash-cenc", payload["params"]["profiles"])
+        self.assertIn("playready-h264bpl30-dash", payload["params"]["profiles"])
+
+        with mock.patch.dict(os.environ, {"NETFLIX_PHONE_MODE": "cadmium"}, clear=False):
+            cadmium = netflix_drm._phone_manifest_payload(self.TITLE, esn, {})
+        self.assertEqual(cadmium["url"], "/manifest")
+        self.assertEqual(cadmium["params"]["manifestVersion"], "v2")
+        self.assertEqual(cadmium["params"]["viewableId"], self.TITLE)
+        self.assertTrue(cadmium["params"]["showAllSubDubTracks"])
+        self.assertIn("ddplus-5.1hq-dash", cadmium["params"]["profiles"])
+
+    def test_browser_manifest_defaults_to_unshackle_profile(self):
+        import netflix_drm
+
+        with mock.patch.dict(
+            os.environ,
+            {"NETFLIX_BROWSER_MODE": "", "NETFLIX_MANIFEST_MODE": ""},
+            clear=False,
+        ):
+            self.assertEqual(netflix_drm._browser_manifest_mode(), "unshackle")
+        with mock.patch.dict(os.environ, {"NETFLIX_BROWSER_MODE": "legacy"}, clear=False):
+            self.assertEqual(netflix_drm._browser_manifest_mode(), "legacy")
+
+        data = netflix_drm._unshackle_manifest_application_data(
+            self.TITLE, "NFCDIE-03-ABC", "widevine", {}, "challenge-value"
+        )
+        self.assertEqual(data["url"], "manifest")
+        self.assertEqual(data["esn"], "NFCDIE-03-ABC")
+        self.assertEqual(data["params"]["manifestVersion"], "v2")
+        self.assertEqual(data["params"]["challenge"], "challenge-value")
+        self.assertEqual(data["params"]["challanges"]["default"], "challenge-value")
+        self.assertEqual(data["params"]["profilesGroups"][0]["name"], "default")
+        self.assertFalse(data["params"]["titleSpecificData"][self.TITLE]["unletterboxed"])
+        self.assertEqual(
+            netflix_drm._unshackle_manifest_query(),
+            {"reqAttempt": 1, "reqPriority": 10, "reqName": "manifest"},
+        )
+
+    def test_browser_manifest_endpoint_matches_unshackle(self):
+        import netflix_drm
+
+        config = netflix_drm._merge_defaults({})
+        self.assertEqual(
+            config["endpoints"]["manifest"],
+            "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+        )
+
+    def test_fetch_manifest_uses_unshackle_query_by_default(self):
+        import netflix_drm
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def send(self, endpoint, params, application_data):
+                self.calls.append((endpoint, params, application_data))
+                return {}, {"ok": True}
+
+        client = FakeClient()
+        with mock.patch.dict(
+            os.environ,
+            {"NETFLIX_BROWSER_MODE": "", "NETFLIX_MANIFEST_MODE": ""},
+            clear=False,
+        ):
+            result = netflix_drm._fetch_manifest(
+                client, self.TITLE, "NFCDIE-03-ABC", "widevine", {}, ""
+            )
+        self.assertEqual(result, {"ok": True})
+        endpoint, params, application_data = client.calls[0]
+        self.assertEqual(
+            endpoint,
+            "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+        )
+        self.assertEqual(params, {"reqAttempt": 1, "reqPriority": 10, "reqName": "manifest"})
+        self.assertEqual(application_data["url"], "manifest")
+
+    def test_phone_track_kid_comes_from_widevine_pssh(self):
+        import netflix_drm
+
+        manifest = {
+            "videoTracks": [{
+                "streams": [{
+                    "urls": [{"url": "https://cdn.example.com/video.mpd"}],
+                    "drmHeaderId": "00000000000000000000000000000000",
+                    "drmHeader": {"bytes": netflix_drm._make_wv_pssh(self.KID)},
+                }],
+            }],
+        }
+        tracks = netflix_drm._extract_tracks(manifest, "widevine", require_kid=False)
+        self.assertEqual(tracks[0]["kid"], self.KID)
+
+    def test_phone_tracks_allow_missing_drm_header_id(self):
+        import base64
+        import netflix_drm
+
+        pssh = base64.b64encode(b"\x08\x01").decode()
+        manifest = {
+            "videoTracks": [{
+                "streams": [{
+                    "urls": [{"url": "https://cdn.example.com/video.mpd"}],
+                    "drmHeader": {"bytes": pssh},
+                    "resH": 1080,
+                    "bitrate": 5000000,
+                }],
+            }],
+        }
+        tracks = netflix_drm._extract_tracks(manifest, "widevine", require_kid=False)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["kid"], "")
+        self.assertEqual(tracks[0]["pssh"], pssh)
+        self.assertEqual(tracks[0]["resH"], 1080)
+        self.assertEqual(netflix_drm._extract_tracks(manifest, "widevine"), [])
+
+    def test_msl_client_adds_netflix_auth_only_to_normal_requests(self):
+        import base64
+        import json
+        import netflix_drm
+
+        token = base64.b64encode(b'{"sequencenumber":1}').decode()
+        client = netflix_drm.MSLClient(
+            None,
+            "https://example.invalid",
+            "NFANDROID1-PRV-P-TEST",
+            None,
+            {"tokendata": token},
+            b"k" * 16,
+            b"s" * 32,
+            user_auth={"NetflixId": "a", "SecureNetflixId": "b"},
+        )
+        normal = json.loads(client._header(False))
+        handshake = json.loads(client._header(True))
+        self.assertEqual(normal["userauthdata"]["scheme"], "NETFLIXID")
+        self.assertEqual(normal["userauthdata"]["authdata"]["netflixid"], "a")
+        self.assertEqual(normal["userauthdata"]["authdata"]["securenetflixid"], "b")
+        self.assertNotIn("userauthdata", handshake)
+
+    def test_resolve_netflix_uses_phone_flow_by_default(self):
+        import netflix_drm
+
+        class Auth:
+            headers = {"cookie": "NetflixId=a; SecureNetflixId=b"}
+
+        with mock.patch.object(
+            netflix_drm, "_load_config", return_value={}
+        ), mock.patch.dict(os.environ, {"NETFLIX_FLOW": "phone"}), mock.patch.object(
+            netflix_drm, "_resolve_phone_keys", return_value={"ok": True}
+        ) as phone:
+            result = netflix_drm.resolve_netflix_keys(
+                "https://www.netflix.com/watch/81234567",
+                Auth(),
+                "device.wvd",
+                None,
+            )
+        self.assertEqual(result, {"ok": True})
+        phone.assert_called_once()
+        self.assertEqual(phone.call_args.args[0], self.TITLE)
+        self.assertEqual(phone.call_args.args[1], "device.wvd")
+
+    def test_netflix_requested_detects_page_and_license_auth(self):
+        self.assertTrue(
+            app_module.netflix_requested(
+                'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
+            )
+        )
+        self.assertTrue(
+            app_module.netflix_requested(
+                "N_m3u8DL-RE placeholder",
+                {
+                    "url": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+                    "headers": {"cookie": "NetflixId=a; SecureNetflixId=b"},
+                },
+            )
+        )
+        self.assertFalse(
+            app_module.netflix_requested('N_m3u8DL-RE "https://example.com/a.mpd"')
+        )
+
+    def test_normalize_license_auth_keeps_netflix_fields(self):
+        result = app_module.normalize_license_auth(
+            {
+                "url": "https://www.netflix.com/msl/playapi/router",
+                "headers": {"cookie": "NetflixId=a"},
+                "pageUrl": " https://www.netflix.com/watch/81234567 ",
+                "titleId": " 81234567 ",
+                "drmSystem": "playready",
+            }
+        )
+        self.assertEqual(result["pageUrl"], "https://www.netflix.com/watch/81234567")
+        self.assertEqual(result["titleId"], "81234567")
+        self.assertEqual(result["drmSystem"], "playready")
+
+    def test_augment_rewrites_netflix_input_and_adds_keys(self):
+        command = (
+            'N_m3u8DL-RE "https://www.netflix.com/title/81234567" '
+            '-H "Cookie: NetflixId=a; SecureNetflixId=b"'
+        )
+        license_auth = {
+            "url": "https://www.netflix.com/msl/playapi/cadmium/licensedmanifest/1",
+            "headers": {"cookie": "NetflixId=a; SecureNetflixId=b"},
+            "pageUrl": "https://www.netflix.com/title/81234567",
+        }
+        resolution = {
+            "failures": [],
+            "tracks": [{"kid": self.KID}],
+            "video_url": "https://cdn.example.com/manifest.mpd",
+            "drm": "widevine",
+            "title_id": self.TITLE,
+            "keys": [{"kid": self.KID, "key": self.KEY}],
+        }
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="/settings/device.wvd"
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ), mock.patch.object(
+            app_module, "resolve_netflix_keys", return_value=resolution
+        ) as resolve:
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                command, license_auth
+            )
+        self.assertEqual(added, [self.KID])
+        self.assertIn("https://cdn.example.com/manifest.mpd", result)
+        self.assertIn(f'--key "{self.KID}:{self.KEY}"', result)
+        self.assertNotIn("netflix.com/title", result)
+        self.assertEqual(resolve.call_args.args[2], "/settings/device.wvd")
+        self.assertTrue(any("Netflix: title=" in note for note in notes))
+
+    def test_augment_netflix_uses_cookie_from_command_headers(self):
+        command = (
+            'N_m3u8DL-RE "https://www.netflix.com/title/81234567" '
+            '-H "Cookie: NetflixId=a; SecureNetflixId=b"'
+        )
+        license_auth = {
+            "url": "https://www.netflix.com/watch/81234567",
+            "headers": {"user-agent": "UA"},
+            "pageUrl": "https://www.netflix.com/title/81234567",
+        }
+        resolution = {
+            "failures": [],
+            "tracks": [{"kid": self.KID}],
+            "video_url": "https://cdn.example.com/manifest.mpd",
+            "drm": "widevine",
+            "title_id": self.TITLE,
+            "keys": [{"kid": self.KID, "key": self.KEY}],
+        }
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value="/settings/device.wvd"
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ), mock.patch.object(
+            app_module, "resolve_netflix_keys", return_value=resolution
+        ) as resolve:
+            app_module.augment_command_with_playready_keys(command, license_auth)
+        auth = resolve.call_args.args[1]
+        cookie = next(
+            value for name, value in auth["headers"].items() if name.lower() == "cookie"
+        )
+        self.assertEqual(cookie, "NetflixId=a; SecureNetflixId=b")
+
+    def test_augment_netflix_reports_missing_device(self):
+        with mock.patch.object(
+            app_module, "widevine_device_path", return_value=None
+        ), mock.patch.object(
+            app_module, "playready_device_path", return_value=None
+        ):
+            result, added, notes = app_module.augment_command_with_playready_keys(
+                'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
+            )
+        self.assertEqual(added, [])
+        self.assertEqual(
+            result, 'N_m3u8DL-RE "https://www.netflix.com/title/81234567"'
+        )
+        self.assertTrue(any("geen device gevonden" in note for note in notes))
+
+
+class UnshackleJobTests(unittest.TestCase):
+    def test_build_unshackle_argv_uses_remote_and_local_proxy(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv("NF", "81446288")
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "dl",
+                "--skip-subtitle-errors",
+                "--remote",
+                "--local-proxy",
+                "--output",
+                "/downloads",
+                "NF",
+                "81446288",
+            ],
+        )
+
+    def test_build_unshackle_argv_adds_no_folder_for_series(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF", "81446288", wanted="S02E05"
+            )
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "dl",
+                "-w",
+                "S02E05",
+                "--no-folder",
+                "--skip-subtitle-errors",
+                "--remote",
+                "--local-proxy",
+                "--output",
+                "/downloads",
+                "NF",
+                "81446288",
+            ],
+        )
+
+    def test_build_unshackle_argv_local_proxy_forces_remote(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF", "81446288", remote=False, local_proxy=True
+            )
+        self.assertIn("--remote", argv)
+        self.assertIn("--local-proxy", argv)
+
+    def test_build_unshackle_argv_rejects_unsafe_title(self):
+        with self.assertRaises(ValueError):
+            app_module.build_unshackle_argv("NF", "--help")
+        with self.assertRaises(ValueError):
+            app_module.build_unshackle_argv("NF", "81446288; rm -rf /")
+
+    def test_unshackle_job_endpoint_queues_local_proxy_task(self):
+        with mock.patch.object(app_module, "_jobs", {}), mock.patch.object(
+            app_module, "load_settings", return_value={"auto_start": True}
+        ):
+            response = app_module.app.test_client().post(
+                "/api/unshackle/jobs",
+                json={
+                    "service": "NF",
+                    "title": "81446288",
+                    "remote": True,
+                    "local_proxy": True,
+                    "queue": True,
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        info = response.get_json()
+        self.assertEqual(info["kind"], "ndl")
+        self.assertEqual(info["engine"], "unshackle")
+        self.assertIn("--local-proxy", info["command"])
+        self.assertEqual(info["unshackle"]["service"], "NF")
+
+    def test_index_has_no_separate_unshackle_tab(self):
+        html = app_module.app.test_client().get("/").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertNotIn('data-tab="unshackle"', html)
+        self.assertNotIn('id="panel-unshackle"', html)
+        self.assertNotIn("panel-unshackle", js)
+        self.assertNotIn("submitUnshackle", js)
+        self.assertNotIn("'tab.unshackle'", i18n)
+        self.assertNotIn("'unshackle.localProxy'", i18n)
+        self.assertIn("unshackle dl", html)
+        self.assertIn("unshackle dl", i18n)
+        self.assertIn("await api('/api/jobs'", js)
+
+    def test_parse_unshackle_command_from_streamhub(self):
+        options = app_module.parse_unshackle_command(
+            'unshackle dl -q 720p -al nl -sl en,nl,fr --skip-subtitle-errors --remote --local-proxy -w S02E05 --display-name "Percy Jackson S01E01 The Lightning Thief" NF 80218003'
+        )
+        self.assertEqual(
+            options,
+            {
+                "service": "NF",
+                "title": "80218003",
+                "remote": True,
+                "local_proxy": True,
+                "wanted": "S02E05",
+                "audio_langs": "nl",
+                "subtitle_langs": "en,nl,fr",
+                "quality": "720p",
+                "display_title": "Percy Jackson S01E01 The Lightning Thief",
+            },
+        )
+
+    def test_parse_unshackle_command_rejects_unknown_option(self):
+        with self.assertRaises(ValueError):
+            app_module.parse_unshackle_command("unshackle dl --dangerous NF 80218003")
+
+    def test_display_title_from_netflix_meta(self):
+        title = app_module.display_title_from_meta(
+            {
+                "title": "Percy Jackson and the Olympians: The Lightning Thief | Netflix",
+                "show_title": "Percy Jackson and the Olympians",
+                "episode_title": "The Lightning Thief",
+                "season": "01",
+                "episode": "01",
+            }
+        )
+        self.assertEqual(title, "Percy Jackson and the Olympians S01E01 The Lightning Thief")
+        self.assertEqual(app_module.display_title_from_meta(None), "")
+
+    def test_streamhub_jobs_endpoint_routes_unshackle_command(self):
+        with (
+            mock.patch.object(app_module, "_jobs", {}),
+            mock.patch.object(app_module, "load_settings", return_value={"auto_start": True}),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.info.return_value = {
+                "id": "abc",
+                "kind": "ndl",
+                "engine": "unshackle",
+            }
+            response = app_module.app.test_client().post(
+                "/api/jobs",
+                json={
+                    "command": "unshackle dl -q 720p -al nl -sl en,nl,fr --remote --local-proxy -w S02E05 NF 80218003"
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        enqueue.assert_called_once_with(
+            queue=None,
+            service="NF",
+            title="80218003",
+            remote=True,
+            local_proxy=True,
+            wanted="S02E05",
+            audio_langs="nl",
+            subtitle_langs="en,nl,fr",
+            quality="720p",
+            display_title=None,
+        )
+
+    def test_unshackle_job_exposes_active_stream(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003", wanted="S02E05")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True, wanted="S02E05")
+        job.observe_unshackle("Downloading 47% of video")
+        self.assertEqual(job.info()["active_stream"]["percent"], 47)
+        self.assertEqual(job.info()["active_stream"]["kind"], "video")
+        self.assertEqual(job.title, "NF 80218003 S02E05")
+
+    def test_unshackle_ignores_standalone_percent_lines(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        job.observe_unshackle("100%")
+        self.assertEqual(job.info()["progress_streams"]["video"], [])
+        self.assertIsNone(job.info()["active_stream"])
+
+    def test_unshackle_discovered_kid_key_pairs_are_exposed(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        pair = "000000000577bf950000000000000000:219bf8464c0a1320d02d43bd776781e1"
+        job.observe_unshackle(pair + "\n")
+        keys = job.info()["keys"]
+        self.assertEqual(len(keys), 1)
+        self.assertEqual(keys[0], {"kid": "000000000577bf950000000000000000", "key": "219bf8464c0a1320d02d43bd776781e1"})
+        job.observe_unshackle(pair + "\n")
+        self.assertEqual(len(job.info()["keys"]), 1)
+
+    def test_unshackle_chapters_and_attachments_are_not_collected(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        for line in (
+            "Chapters",
+            "00:00:00.000",
+            "Attachments",
+            "thumbnail · image/jpeg · 81181056",
+        ):
+            job.observe_unshackle(line)
+        info = job.info()
+        self.assertEqual(info["streams"]["chapter"], [])
+        self.assertEqual(info["streams"]["attachment"], [])
+        self.assertIsNone(info["active_stream"])
+
+    def test_build_unshackle_argv_with_netflix_flags(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF",
+                "81446288",
+                remote=True,
+                local_proxy=True,
+                wanted="S02E05",
+                audio_langs="en,nl",
+                subtitle_langs="en,nl,fr",
+                quality="720p",
+            )
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "dl",
+                "-w",
+                "S02E05",
+                "--no-folder",
+                "-al",
+                "en,nl",
+                "-sl",
+                "en,nl,fr",
+                "-q",
+                "720p",
+                "--skip-subtitle-errors",
+                "--remote",
+                "--local-proxy",
+                "--output",
+                "/downloads",
+                "NF",
+                "81446288",
+            ],
+        )
+
+    def test_build_unshackle_argv_accepts_original_audio_lang(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "NF", "81446288", audio_langs="orig,en"
+            )
+        self.assertEqual(argv[argv.index("-al") + 1], "orig,en")
+
+    def test_build_unshackle_argv_rejects_unsafe_option(self):
+        with self.assertRaises(ValueError):
+            app_module.build_unshackle_argv("NF", "81446288", wanted="S01E01; rm -rf /")
+
+    def test_extension_submit_unshackle(self):
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "abc"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "NF",
+                        "title": "80218003",
+                        "wanted": "S02E05",
+                        "audio_langs": "en,nl",
+                        "subtitle_langs": "en,nl,fr",
+                        "quality": "720p",
+                        "remote": True,
+                        "local_proxy": True,
+                    },
+                    "queue": True,
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.get_json(), {"ok": True, "id": "abc", "kind": "unshackle"}
+        )
+        enqueue.assert_called_once_with(
+            "NF",
+            "80218003",
+            remote=True,
+            local_proxy=True,
+            queue=True,
+            wanted="S02E05",
+            audio_langs="en,nl",
+            subtitle_langs="en,nl,fr",
+            quality="720p",
+            display_title="",
+        )
+
+    def test_netflix_extension_submits_page_details(self):
+        root = Path(app_module.__file__).resolve().parent / "extension" / "src"
+        netflix = root.joinpath("ui/netflix.js").read_text(encoding="utf-8")
+        popup = root.joinpath("ui/popup.html").read_text(encoding="utf-8")
+        i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
+        options_js = root.joinpath("ui/options.js").read_text(encoding="utf-8")
+        options_html = root.joinpath("ui/options.html").read_text(encoding="utf-8")
+        manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
+        self.assertIn('id="select_audio_lang_orig"', options_html)
+        self.assertIn('orig: ["orig"], ...LANG_CODES', options_js)
+        self.assertIn('if (/^orig$/i.test(raw)) return "orig";', netflix)
+        self.assertIn('"options.original":', i18n)
+        self.assertIn('kind: "unshackle"', netflix)
+        self.assertIn("titleIdFromUrl(tab && tab.url)", netflix)
+        self.assertIn("episodeLabel", netflix)
+        self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', netflix)
+        self.assertIn('subtitle_langs: langCodes(cfg.select_subtitle).join(",")', netflix)
+        self.assertIn("quality: qualityFromSelection(cfg.select_video)", netflix)
+        self.assertIn("display_title: meta.displayTitle || \"\"", netflix)
+        self.assertIn("getVideoMetadataByVideoId", netflix)
+        self.assertIn('[data-uia="video-title"]', netflix)
+        self.assertIn('[data-uia="episode-pane-item-now-playing"]', netflix)
+        self.assertIn('[data-uia="selector-episode-header"]', netflix)
+        self.assertIn('"nl-be": "nl"', netflix)
+        self.assertIn('LANG_ALIASES[base] || base', netflix)
+        self.assertIn('id="netflix-unshackle"', popup)
+        self.assertIn('<script src="netflix.js"></script>', popup)
+        self.assertIn('"netflix.action":', i18n)
+        self.assertIn("getReleaseYear", netflix)
+        self.assertIn("validYear(pageTitle)", netflix)
+        self.assertIn('year: meta.year || ""', netflix)
+        self.assertEqual(manifest["version"], "2.0.3")
+
+    def test_extension_submit_uses_meta_display_title(self):
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "abc"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "NF",
+                        "title": "83164625",
+                        "wanted": "S01E01",
+                    },
+                    "meta": {
+                        "title": "Percy Jackson and the Olympians: The Lightning Thief | Netflix",
+                        "show_title": "Percy Jackson and the Olympians",
+                        "episode_title": "The Lightning Thief",
+                        "season": "01",
+                        "episode": "01",
+                    },
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        enqueue.assert_called_once_with(
+            "NF",
+            "83164625",
+            remote=None,
+            local_proxy=None,
+            queue=None,
+            wanted="S01E01",
+            audio_langs=None,
+            subtitle_langs=None,
+            quality=None,
+            display_title="Percy Jackson and the Olympians S01E01 The Lightning Thief",
+        )
+
+    def test_parse_unshackle_stream_line(self):
+        parsed = app_module.parse_unshackle_stream_line(
+            "├── [DD+] | nl | 5.1 | 640 kb/s | Dutch", "audio"
+        )
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["kind"], "audio")
+        self.assertEqual(parsed["language_code"], "nl")
+        self.assertEqual(parsed["language"], "Nederlands")
+        self.assertIn("[DD+]", parsed["details"])
+        self.assertIn("640 kb/s", parsed["details"])
+
+    def test_ansi_bar_percent_uses_styled_fill(self):
+        raw = (
+            "\x1b[31m" + "━" * 20 + "\x1b[90m" + "━" * 20 + "\x1b[0m"
+            " • 00:10 • 1.2 MB/s"
+        )
+        self.assertEqual(app_module.ansi_bar_percent(raw), 50.0)
+        plain = "━" * 20 + " " * 20 + " • 00:10 • 1.2 MB/s"
+        self.assertEqual(app_module.ansi_bar_percent(plain), 50.0)
+
+    def test_unshackle_job_tracks_each_download_part(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003", wanted="S02E05")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True, wanted="S02E05")
+        job.observe_unshackle("1 Video")
+        job.observe_unshackle(
+            "└── [H.264, SDR] | en | 1280x720 @ 1452 kb/s, 23.976 FPS | playready-h264mpl31-dash"
+        )
+        job.observe_unshackle(
+            "\x1b[31m" + "━" * 20 + "\x1b[90m" + "━" * 20 + "\x1b[0m"
+            " • 00:10 • 1.2 MB/s"
+        )
+        job.observe_unshackle("2 Audio")
+        job.observe_unshackle("├── [DD+] | nl | 5.1 | 640 kb/s | Dutch")
+        job.observe_unshackle("7 Subtitles")
+        job.observe_unshackle("├── [VTT] | nl | Dutch (Dubbing)")
+        job.observe_unshackle("2 Chapters")
+        job.observe_unshackle("└── 00:56:54.000 | Credits")
+        job.observe_unshackle("1 Attachment")
+        job.observe_unshackle("└── thumbnail | image/jpeg | 81677446")
+        info = job.info()
+        self.assertEqual(info["streams"]["video"][0]["resolution"], "1280x720")
+        self.assertEqual(info["streams"]["audio"][0]["language_code"], "nl")
+        self.assertEqual(len(info["streams"]["subtitle"]), 1)
+        self.assertEqual(info["streams"]["chapter"], [])
+        self.assertEqual(info["streams"]["attachment"], [])
+        self.assertEqual(info["progress_streams"]["video"][0]["percent"], 50.0)
+        self.assertEqual(info["active_stream"]["tail"], "1.2 MB/s")
+        self.assertEqual(info["phase"], "downloaden")
+
+    def test_unshackle_job_applies_uploader_tag_after_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            folder = root / "WHISKY BUSINESS [NF]"
+            folder.mkdir()
+            (folder / "WHISKY BUSINESS [NF].mkv").write_bytes(b"video")
+            with (
+                mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(
+                    app_module, "load_settings", return_value={"uploader_tag": "YTS"}
+                ),
+            ):
+                argv = app_module.build_unshackle_argv("NF", "80218003")
+                job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+                job._before_paths = set()
+                job.apply_unshackle_tags()
+            tagged = root / "WHISKY BUSINESS [NF] YTS"
+            self.assertTrue((tagged / "WHISKY BUSINESS [NF] YTS.mkv").exists())
+            self.assertEqual(job.title, "NF 80218003 YTS")
+            self.assertEqual(job.save_dir, tagged)
+            self.assertEqual(job.folder_name, tagged.name)
+
+    def test_progress_blocks_are_rendered_for_every_provider(self):
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        streams = app_module.STATIC_DIR.joinpath("streams.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn("window.renderStreamProgress(job)", js)
+        self.assertNotIn("job.kind === 'youtube' || job.engine === 'unshackle'", js)
+        self.assertNotIn("['chapter', 'stream.chapter']", streams)
+        self.assertNotIn("['attachment', 'stream.attachment']", streams)
+        self.assertIn("'stream.chapter':", i18n)
+        self.assertIn("'stream.attachment':", i18n)
+
+    def test_unshackle_live_lines_are_detected(self):
+        self.assertTrue(app_module.is_unshackle_live_line("1 Video"))
+        self.assertTrue(app_module.is_unshackle_live_line("└── [DD+] | nl | 5.1 | 640 kb/s | Dutch"))
+        self.assertTrue(app_module.is_unshackle_live_line("━" * 40 + " • 00:35 • Downloaded"))
+        self.assertFalse(app_module.is_unshackle_live_line("Using server CDM (PlayReady); no local CDM required"))
+
+    def test_unshackle_status_lines_are_detected(self):
+        self.assertTrue(app_module.is_unshackle_status_line("⠋ Loading Service Config..."))
+        self.assertTrue(app_module.is_unshackle_status_line("\x1b[97mPreparing Remote Service Session..."))
+        self.assertTrue(app_module.is_unshackle_status_line("ESN: NFCDIE-03-TEST"))
+        self.assertTrue(app_module.is_unshackle_status_line("Using server CDM (PlayReady); no local CDM required"))
+        self.assertTrue(app_module.is_unshackle_status_line("playready-h264mpl31-dash from Local SQLite"))
+        self.assertTrue(app_module.is_unshackle_status_line("playready-h264mpl31-dash"))
+        self.assertTrue(app_module.is_unshackle_status_line("from vault API"))
+        self.assertTrue(app_module.is_unshackle_status_line("from Local SQLite"))
+        self.assertTrue(app_module.is_unshackle_status_line("using vault API"))
+        self.assertFalse(app_module.is_unshackle_live_line("playready-h264mpl31-dash"))
+        self.assertFalse(app_module.is_unshackle_live_line("from vault API"))
+
+    def test_unshackle_job_uses_pty_for_live_progress(self):
+        source = Path(app_module.__file__).read_text(encoding="utf-8")
+        self.assertIn("pty.openpty()", source)
+        self.assertIn("is_unshackle_live_line(line)", source)
+        self.assertIn("parts.pop() if parts else combined", source)
+        self.assertIn("self.append_log(cleaned + \"\\n\")", source)
+        self.assertIn("nonlocal last_logged", source)
+
+    def test_unshackle_live_output_is_saved_to_job_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            read_fd, write_fd = os.pipe()
+            os.write(
+                write_fd,
+                (
+                    "\r⠋ Loading Service Config...\r"
+                    "\r⠙ Loading Service Config...\r"
+                    "ESN: NFCDIE-03-TEST\n"
+                    "Using server CDM (PlayReady); no local CDM required\n"
+                    "1 Video\n"
+                    "└── [H.264, SDR] | en | 1280x720 @ 1452 kb/s\n"
+                    + "━" * 30 + " • 00:10 • 1.2 MB/s\r"
+                    + "━" * 40 + " • 00:10 • Downloaded\r"
+                    "Multiplexing to output.mkv\n"
+                    "Processed all titles\n"
+                ).encode("utf-8"),
+            )
+            os.close(write_fd)
+
+            class FakeProc:
+                def __init__(self, fd):
+                    self.stdout = mock.Mock()
+                    self.stdout.fileno.return_value = fd
+
+                def wait(self):
+                    return 0
+
+            with (
+                mock.patch.object(app_module, "pty", None),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(
+                    app_module.subprocess, "Popen", side_effect=lambda *a, **kw: FakeProc(read_fd)
+                ),
+            ):
+                job = app_module.UnshackleJob(
+                    ["/usr/local/bin/unshackle", "dl", "NF", "80218003"], "NF", "80218003", True, True
+                )
+                job._run()
+            os.close(read_fd)
+            text = (root / f"{job.id}.log").read_text(encoding="utf-8")
+            self.assertIn("Loading Service Config...\n", text)
+            self.assertIn("Using server CDM (PlayReady); no local CDM required\n", text)
+            self.assertIn("1 Video\n", text)
+            self.assertIn("└── [H.264, SDR] | en | 1280x720 @ 1452 kb/s\n", text)
+            self.assertIn("00:10 • Downloaded\n", text)
+            self.assertIn("Multiplexing to output.mkv\n", text)
+            self.assertIn("Processed all titles\n", text)
+            self.assertEqual(text.count("Loading Service Config..."), 1)
+            self.assertNotIn("ESN:", text)
+            self.assertNotIn("1.2 MB/s", text)
+
+    def test_unshackle_spinner_frames_and_repeated_status_blocks_are_not_logged(self):
+        block = (
+            "from vault API\n"
+            "1 Video\n"
+            "└── [H.264, SDR] | it | 1280x720 @ 1824 kb/s | playready-h264mpl31-dash\n"
+            + "━" * 30 + " • 00:00 • Downloaded\n"
+            "2 Audio\n"
+            "├── [DD+] | it | 5.1, Atmos, JOC 16 | 768 kb/s | Italian\n"
+            + "━" * 30 + " • 00:58 • Downloaded\n"
+            "7 Subtitles\n"
+            "├── [VTT] | nl | Dutch\n"
+            + "━" * 30 + " • 01:08 • Downloaded\n"
+            "2 Chapters\n"
+            "├── 00:00:00.000\n"
+            "└── 01:40:33.000 | Credits\n"
+            "1 Attachment\n"
+            "└── thumbnail | image/jpeg | 81978595\n"
+            "└── 000000000a6c63450000000000000000:7c9250bbc12f4d0365d0b984b48dbb46\n"
+        )
+        spin = "".join(
+            f"Multiplexing... {ch} {'━' * 40} • {eta} •\r"
+            for ch, eta in (
+                ("⠋", "--:--"), ("⠙", "--:--"), ("⠹", "00:12"),
+                ("⠸", "00:10"), ("⠼", "00:10"), ("⠴", "00:10"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            read_fd, write_fd = os.pipe()
+            os.write(write_fd, (block * 3 + spin + "Multiplexing to output.mkv\nProcessed all titles\n").encode("utf-8"))
+            os.close(write_fd)
+
+            class FakeProc:
+                def __init__(self, fd):
+                    self.stdout = mock.Mock()
+                    self.stdout.fileno.return_value = fd
+
+                def wait(self):
+                    return 0
+
+            with (
+                mock.patch.object(app_module, "pty", None),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(
+                    app_module.subprocess, "Popen", side_effect=lambda *a, **kw: FakeProc(read_fd)
+                ),
+            ):
+                job = app_module.UnshackleJob(
+                    ["/usr/local/bin/unshackle", "dl", "NF", "80218003"], "NF", "80218003", True, True
+                )
+                job._run()
+            os.close(read_fd)
+            text = (root / f"{job.id}.log").read_text(encoding="utf-8")
+            self.assertEqual(text.count("from vault API"), 1)
+            self.assertEqual(text.count("1 Video"), 1)
+            self.assertEqual(text.count("01:08 • Downloaded"), 1)
+            self.assertEqual(text.count("└── thumbnail | image/jpeg | 81978595"), 1)
+            self.assertNotIn("Multiplexing...", text)
+            self.assertNotIn("00:12", text)
+            self.assertNotIn("--:--", text)
+            self.assertIn("Multiplexing to output.mkv\n", text)
+            self.assertIn("Processed all titles\n", text)
 
 
 if __name__ == "__main__":

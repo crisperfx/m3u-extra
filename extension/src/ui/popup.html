@@ -84,6 +84,27 @@
         </div>
     </section>
 
+    <!-- Netflix -->
+    <section class="section" id="netflix-section" hidden>
+        <h2 data-i18n="popup.netflix">Netflix</h2>
+        <div class="youtube-form">
+            <div class="field-split">
+                <label class="field-col">
+                    <span class="minilabel" data-i18n="netflix.titleId">Netflix ID</span>
+                    <input type="text" class="text-box" id="netflix-title" readonly>
+                </label>
+                <label class="field-col">
+                    <span class="minilabel" data-i18n="netflix.episode">Aflevering (-w)</span>
+                    <input type="text" class="text-box" id="netflix-episode" placeholder="S02E05" spellcheck="false" autocomplete="off">
+                </label>
+            </div>
+            <div class="opt-row">
+                <button type="button" id="netflix-unshackle" class="kv-copy" data-i18n="netflix.action">Unshackle Netflix</button>
+            </div>
+            <p class="minilabel" id="netflix-status"></p>
+        </div>
+    </section>
+
     <!-- Settings (collapsed, bottom) -->
     <section class="section collapsible collapsed" id="settings-section">
         <h2 class="collapse-head"><span data-i18n="popup.settings">Settings</span><span class="collapse-caret">▾</span></h2>
@@ -198,5 +219,6 @@
 <script src="popup-settings.js"></script>
 <script src="popup.min.js"></script>
 <script src="youtube.js"></script>
+<script src="netflix.js"></script>
 </body>
 </html>

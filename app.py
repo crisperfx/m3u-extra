@@ -1,6 +1,10 @@
 import base64
 import gzip
 import json
+try:
+    import pty
+except ImportError:
+    pty = None
 import os
 import queue
 import re
@@ -17,14 +21,21 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
+from netflix_drm import (
+    detect_title_id,
+    is_netflix_license_url,
+    is_netflix_url,
+    resolve_netflix_keys,
+)
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.2"
-APP_DISPLAY_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
+APP_DISPLAY_VERSION = "2.0.3"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -44,10 +55,28 @@ FFPROBE_BINARY = (
     or str(Path(FFMPEG_BINARY).with_name("ffprobe"))
 )
 MP4DECRYPT_BINARY = os.environ.get("MP4DECRYPT_BINARY", "/usr/local/bin/mp4decrypt")
+UNSHACKLE_BINARY = os.environ.get("UNSHACKLE_BINARY", "/usr/local/bin/unshackle")
+SHAKA_PACKAGER_BINARY = os.environ.get(
+    "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
+)
+UNSHACKLE_REMOTE = os.environ.get("UNSHACKLE_REMOTE", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
+UNSHACKLE_LOCAL_PROXY = os.environ.get("UNSHACKLE_LOCAL_PROXY", "true").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 PORT = int(os.environ.get("PORT", "8000"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "3"))
 WEB_USER = os.environ.get("WEB_USER")
 WEB_PASSWORD = os.environ.get("WEB_PASSWORD")
+TERMINAL_PORT = os.environ.get("TERMINAL_PORT", "7681").strip()
+TERMINAL_PUBLIC_URL = os.environ.get("TERMINAL_PUBLIC_URL", "").strip()
 EXT_TOKEN = os.environ.get("EXT_TOKEN", "")
 
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -59,6 +88,7 @@ try:
 except OSError:
     pass
 SETTINGS_FILE = Path(os.environ.get("SETTINGS_FILE", str(SETTINGS_DIR / "settings.json")))
+KEY_DB_FILE = Path(os.environ.get("KEY_DB_FILE", str(SETTINGS_DIR / "keys.json")))
 LEGACY_SETTINGS_FILE = DOWNLOAD_DIR / ".settings.json"
 PLAYREADY_DEVICE = os.environ.get(
     "PLAYREADY_DEVICE", str(SETTINGS_DIR / "playready.prd")
@@ -103,8 +133,46 @@ DEFAULT_SETTINGS = {
 KID_OUTPUT_PATTERN = re.compile(r"\bKID:\s*([0-9a-fA-F]{32})")
 JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{12}$")
 SUBTITLE_FILTER_ZZZ = re.compile(r"^subtitle_language\s*:\s*zzz$", re.I)
+MANIFEST_MAX_BYTES = 64 * 1024 * 1024
 RESOLUTION_TAG_PATTERN = re.compile(r"(?<!\S)\d{3,4}p(?!\S)", re.I)
-SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}E\d{1,4}(?!\S)", re.I)
+SERIES_TITLE_PATTERN = re.compile(r"(?<!\S)S\d{1,3}[EA]\d{1,4}(?!\S)", re.I)
+SOURCE_LABEL_PATTERN = (
+    r"(?:VTM\s*GO|VRT\s*MAX|Streamz|Netflix|Play\.tv|Disney\+|"
+    r"Amazon\s+Prime\s+Video|Prime\s+Video|HBO\s+Max|Videoland|Pickx|Telenet|VideoHub)"
+)
+SOURCE_LABEL_RE = re.compile(
+    r"\s*(?:[-–—|:]\s*)?" + SOURCE_LABEL_PATTERN + r"(?!\w)"
+    r"(?=\s*(?:\(|S\d{1,3}E\d{1,4}|(?:19|20)\d{2}|$))",
+    re.I,
+)
+EPISODE_NOISE_RE = re.compile(
+    r"\bS\d{1,3}\s*[:\-]?\s*A\d{1,4}\b"
+    r"(?:\s+(?:Episode|Aflevering|Afl\.?|Ep\.?)\s*\d{1,4}\b)?",
+    re.I,
+)
+VRT_NOISE_RE = re.compile(
+    r"\s*[-–—]\s*\d+\s*\(\d+\)\s*(?:CrFX)?", re.I
+)
+VRT_YEAR_RE = re.compile(r"\s*\(\d{4}\)", re.I)
+VRT_DATETIME_RE = re.compile(
+    r"\s*[-??]\s*(?:maandag|dinsdag|woensdag|donderdag|vrijdag|zaterdag|zondag)\s+"
+    r"\d{1,2}\s+(?:januari|februari|maart|april|mei|juni|juli|augustus|september|oktober|november|december)\s+"
+    r"\d{4}(?:\s+om\s+\d{1,2}:\d{2}(?:\s*uur)?)?\b",
+    re.I,
+)
+SERIES_CODE_PATTERN = re.compile(r"(?:^|[\s(])(S\d{1,3}[EA]\d{1,4})\b", re.I)
+VRTMAX_SLUG_EP_RE = re.compile(r"^(?P<title>.+)-s(?P<season>\d{1,3})a(?P<episode>\d{1,4})$", re.I)
+MOVIE_CODE_RE = re.compile(r"\s+S\d{1,3}E\d{1,4}\b", re.I)
+MOVIE_YEAR_FALLBACKS = {
+    "blue beetle": "2023",
+    "titanic": "1997",
+    "wonka": "2023",
+}
+MOVIE_PLAIN_YEAR_TITLES = {"blue beetle", "wonka"}
+VRTMAX_URL_TITLE_LOWER_WORDS = {
+    "met", "en", "van", "de", "het", "een", "a", "the", "and", "of", "or",
+    "for", "to", "in", "op", "bij", "over",
+}
 SERIES_NAME_PATTERNS = (
     re.compile(
         r"^(?P<title>.+?)\s+-\s+S(?P<season>\d{1,3})\s*[-:]\s*"
@@ -200,15 +268,53 @@ def metadata_file_path(job_id):
     return LOG_DIR / f"{job_id}.json"
 
 
+def find_job_file(job_id, suffix):
+    canonical = LOG_DIR / f"{job_id}{suffix}"
+    if canonical.is_file():
+        return canonical
+    if not valid_job_id(job_id):
+        return canonical
+    candidates = [
+        path
+        for path in LOG_DIR.glob(f"{job_id} *{suffix}")
+        if path.is_file()
+    ]
+    if not candidates:
+        return canonical
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def find_log_file(job_id):
+    return find_job_file(job_id, ".log")
+
+
+def find_metadata_file(job_id):
+    return find_job_file(job_id, ".json")
+
+
+def job_log_paths(job_id):
+    canonical = log_file_path(job_id)
+    if not valid_job_id(job_id):
+        return [canonical]
+    return [canonical] + sorted(
+        (path for path in LOG_DIR.glob(f"{job_id} *.log") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+    )
+
+
 def valid_job_id(job_id):
     return bool(JOB_ID_PATTERN.match(job_id or ""))
+
+
+def job_id_from_log_name(name):
+    return Path(str(name or "").split(" ", 1)[0]).stem
 
 
 def read_archived_info(job_id):
     if not valid_job_id(job_id):
         return None
     try:
-        return json.loads(metadata_file_path(job_id).read_text(encoding="utf-8"))
+        return json.loads(find_metadata_file(job_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -314,8 +420,265 @@ def inject_static_version():
 _jobs = {}
 _jobs_lock = threading.Lock()
 _settings_lock = threading.Lock()
+_key_db_lock = threading.Lock()
 _queue_pump_lock = threading.Lock()
 _queue_pump_active = {"ndl": False, "youtube": False}
+
+_KEY_DB_HEX_RE = re.compile(r"[0-9a-f]{32}")
+_KEY_DB_MANIFEST_OPTIONS = {
+    "--key", "--save-dir", "--save-name", "--save-title", "--sub-file",
+    "--header", "--log-file-path", "--ffmpeg-binary-path", "--decryption-binary-path",
+    "--referer", "--user-agent",
+}
+
+
+def clean_key_db_manifest(value):
+    manifest = " ".join(str(value or "").split())[:2000]
+    if any(ord(ch) < 32 for ch in manifest):
+        return ""
+    return manifest
+
+
+def extract_manifest_url(command_or_argv):
+    if isinstance(command_or_argv, (list, tuple)):
+        tokens = [str(token) for token in command_or_argv]
+    else:
+        try:
+            tokens = shlex.split(str(command_or_argv or ""), posix=True)
+        except ValueError:
+            tokens = []
+    start = 1 if tokens and Path(tokens[0]).name in BINARY_NAMES else 0
+    index = start
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token.startswith("-"):
+            if token in _KEY_DB_MANIFEST_OPTIONS:
+                index += 1
+            continue
+        candidate = token.strip()
+        if _MANIFEST_URL_RE.fullmatch(candidate):
+            lowered = candidate.lower()
+            if any(marker in lowered for marker in (".asmx", "getplaybackresources", "/license", "/licence")):
+                continue
+            return clean_key_db_manifest(_clean_manifest_url(candidate))
+        if candidate.lower().endswith((".mpd", ".m3u8", ".ism")):
+            return clean_key_db_manifest(candidate)
+    return ""
+
+
+def clean_key_db_title(value):
+    title = " ".join(str(value or "").split())[:200].strip()
+    title = re.sub(
+        r"\s*[-–—|•]\s*(?:Amazon\s+Prime\s+Video|Prime\s+Video|Netflix|VideoHub|"
+        r"VTM\s*GO|Play\.tv|Disney\+)(?:\s+S\d{1,4}E\d{1,4})?\s*$",
+        "",
+        title,
+        flags=re.I,
+    )
+    return title.strip(" -–—|•")[:200].strip()
+
+
+def _read_key_db():
+    try:
+        payload = json.loads(KEY_DB_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"titles": {}}
+    titles = payload.get("titles") if isinstance(payload, dict) else None
+    if not isinstance(titles, dict):
+        return {"titles": {}}
+    result = {}
+    seen_pairs = set()
+    for raw_title, entries in titles.items():
+        title = clean_key_db_title(raw_title)
+        if not title or not isinstance(entries, list):
+            continue
+        items = []
+        seen_kids = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            kid = normalize_kid(entry.get("kid"))
+            key = str(entry.get("key") or "").strip().lower()
+            if not _KEY_DB_HEX_RE.fullmatch(kid) or not _KEY_DB_HEX_RE.fullmatch(key):
+                continue
+            pair = (kid, key)
+            if pair in seen_pairs or kid in seen_kids:
+                continue
+            seen_pairs.add(pair)
+            seen_kids.add(kid)
+            try:
+                updated_at = float(entry.get("updated_at") or time.time())
+            except (TypeError, ValueError):
+                updated_at = time.time()
+            items.append(
+                {
+                    "kid": kid,
+                    "key": key,
+                    "source": clean_key_db_title(entry.get("source")) or "onbekend",
+                    "provider": normalize_provider(entry.get("provider")) or "other",
+                    "manifest": clean_key_db_manifest(entry.get("manifest")),
+                    "updated_at": updated_at,
+                }
+            )
+        if items:
+            result.setdefault(title, []).extend(items)
+    return {"titles": result}
+
+
+def _write_key_db(db):
+    try:
+        KEY_DB_FILE.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            dir=str(KEY_DB_FILE.parent), prefix=".keys-", suffix=".tmp"
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(db, handle, ensure_ascii=False, indent=2, sort_keys=True)
+            os.replace(temporary, KEY_DB_FILE)
+        except OSError:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def save_key_pairs(title, pairs, source="onbekend", provider=None, manifest=None):
+    title = clean_key_db_title(title)
+    if not title or not isinstance(pairs, dict):
+        return False
+    source = clean_key_db_title(source) or "onbekend"
+    provider = normalize_provider(provider) or "other"
+    manifest = clean_key_db_manifest(manifest)
+    updates = {}
+    for raw_kid, raw_key in pairs.items():
+        kid = normalize_kid(raw_kid)
+        key = str(raw_key or "").strip().lower()
+        if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
+            update = {"key": key, "source": source, "provider": provider, "updated_at": time.time()}
+            if manifest:
+                update["manifest"] = manifest
+            updates[kid] = update
+    if not updates:
+        return False
+    with _key_db_lock:
+        db = _read_key_db()
+        pairs = {
+            (item["kid"], item["key"])
+            for items in db["titles"].values()
+            for item in items
+        }
+        kid_index = {
+            item["kid"]: (stored_title, item)
+            for stored_title, items in db["titles"].items()
+            for item in items
+        }
+        changed = False
+        for kid, update in updates.items():
+            pair = (kid, update["key"])
+            existing = kid_index.get(kid)
+            if pair in pairs:
+                if manifest and existing and existing[1].get("manifest") != manifest:
+                    existing[1]["manifest"] = manifest
+                    changed = True
+                continue
+            if existing:
+                stored_title, item = existing
+                pairs.discard((kid, item["key"]))
+                if stored_title != title:
+                    db["titles"][stored_title] = [
+                        entry for entry in db["titles"][stored_title] if entry["kid"] != kid
+                    ]
+                    if not db["titles"][stored_title]:
+                        db["titles"].pop(stored_title, None)
+                    item.update(update)
+                    db["titles"].setdefault(title, []).append(item)
+                    kid_index[kid] = (title, item)
+                else:
+                    item.update(update)
+                changed = True
+            else:
+                item = {"kid": kid}
+                item.update(update)
+                db["titles"].setdefault(title, []).append(item)
+                kid_index[kid] = (title, item)
+                changed = True
+            pairs.add(pair)
+        if changed:
+            _write_key_db(db)
+        return changed
+
+
+def save_key_pair(title, kid, key, source="onbekend", provider=None, manifest=None):
+    return save_key_pairs(title, {kid: key}, source, provider, manifest)
+
+
+def save_command_key_pairs(command, title=None, source="onbekend", provider=None, manifest=None):
+    try:
+        tokens = shlex.split(str(command or ""), posix=True)
+    except ValueError:
+        return False
+    if len(tokens) < 2:
+        return False
+    title = clean_key_db_title(title) or clean_key_db_title(extract_title(tokens[1:]))
+    if provider is None:
+        provider = detect_provider(command=command, argv=tokens[1:]) or "other"
+    manifest = clean_key_db_manifest(manifest) or extract_manifest_url(tokens)
+    return save_key_pairs(title, decryption_key_map(tokens[1:]), source, provider, manifest)
+
+
+def load_key_db():
+    with _key_db_lock:
+        db = _read_key_db()
+        try:
+            raw = json.loads(KEY_DB_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return db
+        raw_titles = raw.get("titles") if isinstance(raw, dict) else None
+        if not isinstance(raw_titles, dict):
+            return db
+        raw_keys = []
+        for raw_title, entries in raw_titles.items():
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                kid = normalize_kid(entry.get("kid"))
+                key = str(entry.get("key") or "").strip().lower()
+                if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
+                    raw_keys.append((str(raw_title), kid, key))
+        clean_keys = [
+            (title, item["kid"], item["key"])
+            for title, items in db["titles"].items()
+            for item in items
+        ]
+        if len(raw_keys) != len(clean_keys) or set(raw_keys) != set(clean_keys):
+            _write_key_db(db)
+        return db
+
+
+def key_db_keys_for_job(title, manifest=None):
+    wanted_title = clean_key_db_title(title)
+    wanted_manifest = clean_key_db_manifest(manifest)
+    db = load_key_db()
+    pairs = {}
+    for stored_title, items in db["titles"].items():
+        title_match = bool(wanted_title) and clean_key_db_title(stored_title) == wanted_title
+        for item in items:
+            if not title_match and not (
+                wanted_manifest
+                and clean_key_db_manifest(item.get("manifest")) == wanted_manifest
+            ):
+                continue
+            kid = normalize_kid(item.get("kid"))
+            key = str(item.get("key") or "").strip().lower()
+            if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
+                pairs[kid] = key
+    return pairs
+
 
 BINARY_NAMES = {"N_m3u8DL-RE", "N_m3u8DL-RE.exe"}
 PHASE_PATTERNS = (
@@ -327,6 +690,18 @@ PHASE_PATTERNS = (
 TERMINAL_PHASES = {"muxing", "klaar", "gefaald", "geannuleerd"}
 PROGRESS_PATTERN = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%")
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ANSI_TOKEN_PATTERN = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|.", re.S)
+UNSHACKLE_GROUP_PATTERN = re.compile(
+    r"^\s*\d+\s+(Video|Audio|Subtitles?|Closed Captions?|Chapters?|Attachments?)\s*$", re.I
+)
+UNSHACKLE_BRANCH_PATTERN = re.compile(r"^\s*(?:[│┃\s]*[├└][─═-]{1,}\s*)(.+)$")
+UNSHACKLE_TRACK_PROGRESS_PATTERN = re.compile(
+    r"([━╸╺\-─]{6,})\s*•\s*([^•]+?)\s*•\s*(.+)$"
+)
+UNSHACKLE_SPINNER_FRAME_PATTERN = re.compile(
+    r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|[━╸╺─]{4,}|•\s*(?:\d{2}:\d{2}|--:--)\s*•"
+)
+UNSHACKLE_TERMINAL_STATES = {"Downloaded", "Decrypted", "SKIPPED", "Merging", "LICENSED"}
 TIMESTAMP_PATTERN = re.compile(r"(?=\d{2}:\d{2}:\d{2}\.\d{3}\s)")
 HIDDEN_DIRS = {"@eaDir", "#recycle", "#snapshot", "@tmp", "$RECYCLE.BIN"}
 LANGUAGE_LABELS = {
@@ -468,6 +843,13 @@ PROGRESS_LINE_PATTERN = re.compile(
     r"^(Vid|Aud|Sub|Text)\s+(.+?)\s*(?:-{3,}\s*)?(\d+)\s*/\s*(\d+)\s+(\d+(?:\.\d+)?)\s*%\s*(.*)$",
     re.I,
 )
+SEGMENT_PART_PATTERN = re.compile(r"\s*[\(\[]\s*\d+\s*/\s*\d+\s*[\)\]]", re.I)
+PROGRESS_STATUS_WORD_PATTERN = re.compile(
+    r"\s*(?:Downloading|Decrypting|Merging|Extracting|Downloaded|Decrypted|SKIPPED)\b.*$",
+    re.I,
+)
+STANDALONE_PERCENT_PATTERN = re.compile(r"^\d{1,3}(?:\.\d+)?\s*%$")
+KEY_PAIR_PATTERN = re.compile(r"\b([0-9a-fA-F]{32})\s*:\s*([0-9a-fA-F]{32})\b")
 STREAM_STATUS_BAR_PATTERN = re.compile(
     r"^(?:\d{2}:\d{2}:\d{2}\.\d{3}\s+\w+\s*:\s*)?"
     r"(Vid|Aud|Sub|Text)\b.*"
@@ -549,13 +931,26 @@ def safe_name(value, limit=120):
     return name or "download"
 
 
+def _strip_source_labels(value):
+    name = re.sub(
+        r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", str(value or ""), flags=re.I
+    )
+    name = SOURCE_LABEL_RE.sub("", name).strip()
+    name = re.sub(r"\s*[-–—]\s*Kijk\s+gratis\s+online\b", "", name, flags=re.I)
+    name = re.sub(r"\s{2,}", " ", name).strip()
+    return name
+
+
 def _clean_series_label(value):
-    name = safe_name(str(value or ""), limit=120)
+    name = _strip_source_labels(safe_name(value, limit=120))
+    name = VRT_DATETIME_RE.sub("", name)
+    name = VRT_NOISE_RE.sub("", name)
+    name = re.sub(r"\bCrFX\b", "", name, flags=re.I)
     name = re.sub(
-        r"^(?:Amazon\s+)?Prime\s+Video[\s_\-–—:|]+", "", name, flags=re.I
-    ).strip()
-    name = re.sub(
-        r"\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s*$", "", name, flags=re.I
+        r"\s*[-��]\s*(?:Seizoen|Season)\s*\d+(?=\s*(?:[-��]\s*)?S\d{1,3}[EA]\d{1,4}\b|$)",
+        "",
+        name,
+        flags=re.I,
     ).strip()
     match = re.match(
         r"^(?P<title>.+?)\s*[-–—]\s*(?:Seizoen|Season)\s*\d+\s+"
@@ -566,7 +961,92 @@ def _clean_series_label(value):
     if match:
         title = match.group("title").strip(" -–—:|")
         return f"{title} {match.group('code').upper()}"
+    code_match = SERIES_CODE_PATTERN.search(name)
+    if code_match:
+        code = code_match.group(1).upper()
+        prefix = name[: code_match.start()]
+        prefix = EPISODE_NOISE_RE.sub("", prefix)
+        prefix = re.sub(r"\s+-\s*$", "", prefix).strip(" -–—:|")
+        prefix = re.sub(r"\s{2,}", " ", prefix)
+        suffix = name[code_match.end():]
+        suffix = _strip_source_labels(suffix).strip(" )-–—:|")
+        parts = [part for part in (prefix, code, suffix) if part]
+        if parts and parts[0] != "download":
+            return " ".join(parts)
+    if SERIES_TITLE_PATTERN.search(name):
+        prefix = name[: SERIES_TITLE_PATTERN.search(name).start()]
+        code = SERIES_TITLE_PATTERN.search(name).group(0)
+        suffix = name[SERIES_TITLE_PATTERN.search(name).end() :]
+        prefix = EPISODE_NOISE_RE.sub("", prefix)
+        prefix = re.sub(r"\s+-\s*$", "", prefix).strip(" -–—:|")
+        prefix = re.sub(r"\s{2,}", " ", prefix)
+        suffix = _strip_source_labels(suffix).strip(" )-–—:|")
+        return " ".join(part for part in (prefix, code.upper(), suffix) if part)
     return name
+
+
+def slug_to_title(slug):
+    parts = re.split(r"[-_]+", str(slug or ""))
+    out = []
+    for index, part in enumerate(parts):
+        lower = part.lower()
+        if index == 0 or lower not in VRTMAX_URL_TITLE_LOWER_WORDS:
+            out.append(lower.capitalize())
+        else:
+            out.append(lower)
+    return " ".join(out)
+
+
+def is_vrtmax_page(page_url):
+    return bool(re.search(r"vrt\.be/vrtmax|vrtmax", str(page_url or ""), re.I))
+
+
+def vrtmax_url_title(page_url):
+    try:
+        parts = [part for part in urlparse(str(page_url or "")).path.split("/") if part]
+    except ValueError:
+        return ""
+    ignore = {
+        "vrtmax", "a-z", "films", "series", "seizoen", "season",
+        "aflevering", "episode", "film", "films",
+    }
+    candidates = [
+        part for part in parts
+        if part.lower() not in ignore and not re.fullmatch(r"\d{1,4}[a-z]?", part)
+    ]
+    if not candidates:
+        return ""
+    return slug_to_title(candidates[-1])
+
+
+def _title_year(title, year, meta=None):
+    year_match = re.search(r"(?:19|20)\d{2}", str(year or ""))
+    if not year_match:
+        return title
+    value = year_match.group(0)
+    number = int(value)
+    if number < 1900 or number > datetime.now().year + 2:
+        return title
+    if isinstance(meta, dict) and meta.get("is_episodic") is True:
+        return title
+    page_url = ""
+    provider = ""
+    if isinstance(meta, dict):
+        page_url = str(meta.get("pageUrl") or meta.get("url") or "")
+        provider = str(meta.get("provider") or "")
+    if is_vrtmax_page(page_url):
+        url_title = vrtmax_url_title(page_url)
+        if url_title:
+            title = url_title
+    if re.search(rf"\b{re.escape(value)}\b", title):
+        return title
+    title_key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+    plain_year = (
+        provider in {"netflix", "play-tv", "streamz"}
+        or title_key in MOVIE_PLAIN_YEAR_TITLES
+        or re.search(r"netflix\.com|play\.tv|streamz\.be", page_url, re.I)
+    )
+    return f"{title} {value}" if plain_year else f"{title} ({value})"
 
 
 def title_from_meta(meta):
@@ -575,28 +1055,95 @@ def title_from_meta(meta):
     title = _clean_series_label(meta.get("title"))
     if not title or title == "download":
         return None
+    page_url = str(
+        meta.get("pageUrl")
+        or meta.get("page_url")
+        or meta.get("url")
+        or meta.get("webpage_url")
+        or ""
+    )
+    url_season, url_episode, url_title = episode_code_from_page_url(page_url)
+    provider = str(meta.get("provider") or "")
     year_match = re.search(r"(?:19|20)\d{2}", str(meta.get("year") or ""))
     try:
         season = int(meta.get("season"))
         episode = int(meta.get("episode"))
     except (TypeError, ValueError):
         season = episode = None
-    if season and episode:
-        base = re.sub(
-            r"\s*S\d{1,3}E\d{1,4}\b.*$", "", title, flags=re.I
-        ).strip()
-        return f"{base or title} S{season:02d}E{episode:02d}"
+    if (not season or not episode) and url_season and url_episode:
+        season, episode = int(url_season), int(url_episode)
+    episode_code = canonical_episode_code(season, episode)
+    fallback_key = re.sub(
+        r"[^a-z0-9]+", " ", MOVIE_CODE_RE.sub("", title).lower()
+    ).strip()
+    movie_year = (
+        year_match.group(0)
+        if year_match
+        else MOVIE_YEAR_FALLBACKS.get(fallback_key, "")
+        if not episode_code
+        else ""
+    )
+    if movie_year and meta.get("is_episodic") is not True:
+        title = MOVIE_CODE_RE.sub("", title).strip()
+        return _title_year(title, movie_year, meta)
+    if episode_code and meta.get("is_episodic") is not False:
+        base = EPISODE_NOISE_RE.sub("", title)
+        base = VRT_DATETIME_RE.sub("", base)
+        base = VRT_NOISE_RE.sub("", base)
+        base = VRT_YEAR_RE.sub("", base)
+        base = SERIES_TITLE_PATTERN.sub("", base)
+        base = re.sub(r"\s+-\s+S\d{1,3}\s*[-:]\s*(?:Aflevering|Afl\.?|Episode|Ep\.?)\s*\d{1,4}\b.*$", "", base, flags=re.I)
+        base = re.sub(r"\s*[-–—]\s*Seizoen\s+\d{1,3}.*$", "", base, flags=re.I)
+        base = re.sub(r"\bCrFX\b", "", base, flags=re.I)
+        base = re.sub(r"\s{2,}", " ", base).strip(" -–—:|")
+        if not base or base.lower() == "download":
+            base = url_title or title
+        return f"{base} {episode_code}".strip()
     normalized = normalize_series_name(title)
     if normalized:
         return normalized
-    year = year_match.group(0) if year_match else ""
-    if year and not re.search(rf"\b{re.escape(year)}\b", title):
-        return f"{title} ({year})"
-    return title
+    title = MOVIE_CODE_RE.sub("", title).strip()
+    return _title_year(title, meta.get("year"), meta)
 
 
 def is_series_title(name):
     return bool(SERIES_TITLE_PATTERN.search(str(name or "")))
+
+
+def canonical_episode_code(season, episode):
+    try:
+        season = int(season)
+        episode = int(episode)
+    except (TypeError, ValueError):
+        return ""
+    if season < 1 or episode < 1:
+        return ""
+    return f"S{season:02d}E{episode:02d}"
+
+
+def normalize_episode_code(code):
+    value = str(code or "").strip().upper()
+    match = re.fullmatch(r"S(\d{1,3})[EA](\d{1,4})", value)
+    if not match:
+        return ""
+    return canonical_episode_code(match.group(1), match.group(2))
+
+
+def episode_code_from_page_url(page_url):
+    try:
+        parts = [part for part in urlparse(str(page_url or "")).path.split("/") if part]
+    except ValueError:
+        return "", "", ""
+    if not parts:
+        return "", "", ""
+    slug = parts[-1]
+    match = VRTMAX_SLUG_EP_RE.match(slug)
+    if not match:
+        return "", "", ""
+    season = str(int(match.group("season")))
+    episode = str(int(match.group("episode")))
+    title = slug_to_title(match.group("title")) or ""
+    return season, episode, title
 
 
 def normalize_series_name(value):
@@ -605,8 +1152,25 @@ def normalize_series_name(value):
     name = _clean_series_label(value)
     if not name or name == "download":
         return None
+    name = VRT_DATETIME_RE.sub("", name)
+    name = VRT_NOISE_RE.sub("", name)
+    name = VRT_YEAR_RE.sub("", name)
     if is_series_title(name):
-        return name
+        return re.sub(r"(?<!\S)S(\d{1,3})[Aa](\d{1,4})(?!\S)", lambda m: canonical_episode_code(m.group(1), m.group(2)), name, flags=re.I)
+    code_match = SERIES_CODE_PATTERN.search(name)
+    if code_match:
+        code = normalize_episode_code(code_match.group(1))
+        if code:
+            title = name[: code_match.start()]
+            title = EPISODE_NOISE_RE.sub("", title)
+            title = re.sub(r"\s+-\s*$", "", title).strip(" -:|")
+            title = re.sub(r"\s{2,}", " ", title)
+            suffix = name[code_match.end():]
+            suffix = _strip_source_labels(suffix).strip(" )-:|")
+            suffix = re.sub(r"\bCrFX\b", "", suffix, flags=re.I).strip(" -:|")
+            parts = [part for part in (title, code, suffix) if part]
+            if parts and parts[0] != "download":
+                return " ".join(parts)
     for pattern in SERIES_NAME_PATTERNS:
         match = pattern.match(name)
         if not match:
@@ -1248,6 +1812,106 @@ def clean_log_line(raw):
     return text.strip()
 
 
+def ansi_bar_percent(raw):
+    chars = []
+    style = ""
+    for match in ANSI_TOKEN_PATTERN.finditer(raw or ""):
+        token = match.group(0)
+        if token.startswith("\x1b["):
+            style = token
+        else:
+            chars.append((token, style))
+    text = "".join(char for char, _ in chars)
+    match = re.search(r"[━╸╺\-─][━╸╺\-─ ]{5,}", text)
+    if not match:
+        return None
+    values = chars[match.start(): match.end()]
+    if values and values[-1][0] == " ":
+        values.pop()
+    if any(char == " " for char, _ in values):
+        score = sum(1.0 if char in ("━", "─", "-") else 0.5 for char, _ in values if char != " ")
+        return min(100.0, max(0.0, score * 100 / len(values)))
+    background = values[-1][1]
+    trailing = 0
+    while trailing < len(values) and values[-1 - trailing][1] == background:
+        trailing += 1
+    if trailing >= len(values):
+        return None
+    filled = values[: len(values) - trailing]
+    score = sum(1.0 if char in ("━", "─", "-") else 0.5 for char, _ in filled)
+    return min(100.0, max(0.0, score * 100 / len(values)))
+
+
+def parse_unshackle_stream_line(raw, kind):
+    line = clean_log_line(raw)
+    match = UNSHACKLE_BRANCH_PATTERN.match(line)
+    if not match:
+        return None
+    text = match.group(1).strip()
+    parts = [part.strip() for part in text.split("|") if part.strip()]
+    code, language = stream_language(text)
+    resolution_match = RESOLUTION_PATTERN.search(text)
+    resolution = resolution_match.group(1) if resolution_match else None
+    aliases = {alias.lower() for alias, label in LANGUAGE_LABELS.items() if label == language}
+    details = []
+    for part in parts:
+        if code and part.lower() == code:
+            continue
+        if language and (part.lower() == language.lower() or part.lower() in aliases):
+            continue
+        details.append(part)
+    name = resolution or language or (parts[0] if parts else text)
+    return {
+        "kind": kind,
+        "label": STREAM_LABELS.get(kind, kind.title()),
+        "name": name,
+        "resolution": resolution,
+        "language": language,
+        "language_code": code,
+        "track": None,
+        "details": " · ".join(details),
+        "raw": line,
+    }
+
+
+SPINNER_CHAR_PATTERN = re.compile(r"^[\s⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+")
+UNSHACKLE_STATUS_PATTERN = re.compile(
+    r"^(?:Loading|Preparing|Fetching|Getting|Sorting|Selecting|Retrieving|Subscribing to)\b",
+    re.I,
+)
+UNSHACKLE_CDM_PATTERN = re.compile(
+    r"^(?:Using server CDM \([^)]*\); no local CDM required"
+    r"|playready-[A-Za-z0-9_-]+ from Local SQLite)\s*$",
+    re.I,
+)
+UNSHACKLE_KEY_SOURCE_PATTERN = re.compile(
+    r"^(?:playready-[A-Za-z0-9_-]+|from\s+(?:vault\s+API|local\s+SQLite)|using\s+(?:vault\s+API|local\s+SQLite))\s*$",
+    re.I,
+)
+UNSHACKLE_SENSITIVE_PATTERN = re.compile(
+    r"^(?:PlayReady\(x|ESN:|Session: Using cached|MSL: Using cached)", re.I
+)
+
+
+def is_unshackle_live_line(raw):
+    line = clean_log_line(raw)
+    return bool(
+        UNSHACKLE_GROUP_PATTERN.match(line)
+        or UNSHACKLE_BRANCH_PATTERN.match(line)
+        or UNSHACKLE_TRACK_PROGRESS_PATTERN.search(line)
+    )
+
+
+def is_unshackle_status_line(raw):
+    line = SPINNER_CHAR_PATTERN.sub("", clean_log_line(raw)).strip()
+    return bool(
+        UNSHACKLE_STATUS_PATTERN.match(line)
+        or UNSHACKLE_SENSITIVE_PATTERN.match(line)
+        or UNSHACKLE_CDM_PATTERN.match(line)
+        or UNSHACKLE_KEY_SOURCE_PATTERN.match(line)
+    )
+
+
 def stream_language(text):
     match = LANGUAGE_REGION_PATTERN.search(text) or LANGUAGE_CODE_PATTERN.search(text) or LANGUAGE_NAME_PATTERN.search(text)
     if not match:
@@ -1322,6 +1986,13 @@ def parse_stream_line(raw):
     }
 
 
+def normalize_progress_label(value):
+    label = SEGMENT_PART_PATTERN.sub("", value)
+    label = PROGRESS_STATUS_WORD_PATTERN.sub("", label)
+    label = re.sub(r"[\s━─—-]+$", "", label).strip()
+    return re.sub(r"\s+", " ", label)
+
+
 def parse_progress_line(raw):
     line = clean_log_line(raw)
     match = PROGRESS_LINE_PATTERN.match(line)
@@ -1330,12 +2001,12 @@ def parse_progress_line(raw):
     kind = STREAM_KIND_MAP[match.group(1).lower()]
     return {
         "kind": kind,
-        "label": match.group(2).strip(),
+        "label": normalize_progress_label(match.group(2)),
         "current": int(match.group(3)),
         "total": int(match.group(4)),
         "percent": float(match.group(5)),
         "tail": match.group(6).strip(),
-        "text": line,
+        "text": SEGMENT_PART_PATTERN.sub("", line).strip(),
     }
 
 
@@ -1348,8 +2019,7 @@ def normalize_progress_item(item):
 
 
 def progress_key(item):
-    label = re.sub(r"[\s━─—-]+$", "", item.get("label", "")).strip()
-    return (item.get("kind"), re.sub(r"\s+", " ", label).lower())
+    return (item.get("kind"), normalize_progress_label(item.get("label", "")).lower())
 
 
 def stream_progress_percent(item):
@@ -1407,12 +2077,26 @@ class StreamCollector:
         self.video = []
         self.audio = []
         self.subtitle = []
-        self.available = {"video": [], "audio": [], "subtitle": []}
+        self.chapter = []
+        self.attachment = []
+        self.available = {
+            "video": [],
+            "audio": [],
+            "subtitle": [],
+            "chapter": [],
+            "attachment": [],
+        }
         self.collecting = False
         self.residue = ""
 
     def buckets(self):
-        return {"video": self.video, "audio": self.audio, "subtitle": self.subtitle}
+        return {
+            "video": self.video,
+            "audio": self.audio,
+            "subtitle": self.subtitle,
+            "chapter": self.chapter,
+            "attachment": self.attachment,
+        }
 
     def feed(self, text):
         if not text:
@@ -1461,6 +2145,8 @@ class StreamCollector:
             "video": list(self.video),
             "audio": list(self.audio),
             "subtitle": list(self.subtitle),
+            "chapter": list(self.chapter),
+            "attachment": list(self.attachment),
             "available_streams": {
                 kind: [dict(item) for item in items]
                 for kind, items in self.available.items()
@@ -1612,7 +2298,7 @@ def fetch_manifest_text(url, headers, fresh=False):
     try:
         request = urllib.request.Request(url, headers=request_headers)
         with urllib.request.urlopen(request, timeout=10) as response:
-            body = response.read(2_000_000)
+            body = response.read(MANIFEST_MAX_BYTES)
             content_encoding = (
                 response.headers.get("Content-Encoding") or ""
             ).strip().lower()
@@ -1879,7 +2565,11 @@ def decryption_key_kids(tokens):
 
 
 def decryption_key_value_kids(tokens):
-    result = set()
+    return set(decryption_key_map(tokens).keys())
+
+
+def decryption_key_map(tokens):
+    result = {}
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -1896,8 +2586,9 @@ def decryption_key_value_kids(tokens):
             continue
         kid, key_value = value.split(":", 1)
         kid = normalize_kid(kid)
-        if key_value.strip() and re.fullmatch(r"[0-9a-f]{32}", kid):
-            result.add(kid)
+        key_value = str(key_value or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{32}", kid) and key_value:
+            result[kid] = key_value
     return result
 
 
@@ -2772,7 +3463,7 @@ def _amazon_http_get_json(url, headers):
         return None
 
 
-def _amazon_playback_api_url(license_auth):
+def _amazon_playback_api_url(license_auth, codec="H264", bitrate="CBR"):
     auth_url = str((license_auth or {}).get("url") or "").strip()
     if not auth_url:
         return ""
@@ -2818,8 +3509,8 @@ def _amazon_playback_api_url(license_auth):
         "deviceDrmOverride": "CENC",
         "deviceStreamingTechnologyOverride": "DASH",
         "deviceProtocolOverride": "Https",
-        "deviceVideoCodecOverride": "H264",
-        "deviceBitrateAdaptationsOverride": "CBR",
+        "deviceVideoCodecOverride": codec,
+        "deviceBitrateAdaptationsOverride": bitrate,
         "deviceVideoQualityOverride": query.get("deviceVideoQualityOverride", "SD"),
         "deviceHdrFormatsOverride": "None",
         "supportedDRMKeyScheme": "DUAL_KEY",
@@ -3925,6 +4616,87 @@ def acquire_playready_keys(tracks, manifest_headers, license_auth=None):
     return PlayReadyResolution(resolved, failures=failures, kids=kids_found)
 
 
+PROVIDER_PATTERNS = (
+    ("vrt-max", re.compile(r"vrt\.be|vrtmax|vrt\s*max", re.I)),
+    ("netflix", re.compile(r"netflix|nflx", re.I)),
+    ("streamz", re.compile(r"streamz\.be|streamz", re.I)),
+    ("vtm-go", re.compile(r"vtm\.be|vtmgo|vtm\s*go", re.I)),
+    ("play-tv", re.compile(r"play\.tv|playtv|play4|play5|play6", re.I)),
+    ("prime-video", re.compile(r"primevideo|amazon", re.I)),
+    ("disney-plus", re.compile(r"disneyplus|dssott", re.I)),
+    ("youtube", re.compile(r"youtube|youtu\.be|yt-dlp", re.I)),
+)
+PROVIDER_ALIASES = {
+    "vrt": "vrt-max",
+    "vrtmax": "vrt-max",
+    "nf": "netflix",
+    "netflix": "netflix",
+    "nflx": "netflix",
+    "vtm": "vtm-go",
+    "vtmgo": "vtm-go",
+    "streamz": "streamz",
+    "ptv": "play-tv",
+    "play": "play-tv",
+    "playtv": "play-tv",
+    "prime": "prime-video",
+    "primevideo": "prime-video",
+    "amazon": "prime-video",
+    "amazonprime": "prime-video",
+    "amzn": "prime-video",
+    "dsnp": "disney-plus",
+    "disney": "disney-plus",
+    "disneyplus": "disney-plus",
+    "youtube": "youtube",
+    "yt": "youtube",
+}
+UNSHACKLE_SERVICE_PROVIDERS = {
+    "VRTMAX": "vrt-max",
+    "VRT": "vrt-max",
+    "NF": "netflix",
+    "VTM": "vtm-go",
+    "VTMGO": "vtm-go",
+    "STREAMZ": "streamz",
+    "PTV": "play-tv",
+    "PLAY": "play-tv",
+    "PRIME": "prime-video",
+    "AMZN": "prime-video",
+    "AMAZON": "prime-video",
+    "DSNP": "disney-plus",
+    "DISNEY": "disney-plus",
+}
+
+
+def normalize_provider(value):
+    key = re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+    return PROVIDER_ALIASES.get(key, "")
+
+
+def detect_provider(provider=None, service=None, command="", argv=None, license_auth=None, meta=None, kind=None):
+    explicit = normalize_provider(provider)
+    if not explicit and isinstance(meta, dict):
+        explicit = normalize_provider(meta.get("provider"))
+    if not explicit:
+        explicit = normalize_provider(UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()))
+    if explicit:
+        return explicit
+    if kind == "youtube":
+        return "youtube"
+    parts = [str(command or "")]
+    if argv:
+        parts.extend(str(item) for item in argv if item is not None)
+    for source in (license_auth, meta):
+        if isinstance(source, dict):
+            for key, value in source.items():
+                if any(token in str(key).lower() for token in ("url", "provider", "service", "title")):
+                    parts.append(str(value or ""))
+    blob = " ".join(parts)
+    urls = [urlsplit(url).hostname or "" for url in _MANIFEST_URL_RE.findall(blob)]
+    for name, pattern in PROVIDER_PATTERNS:
+        if any(pattern.search(host) for host in urls) or pattern.search(blob):
+            return name
+    return "other"
+
+
 def normalize_license_auth(value):
     if not isinstance(value, dict):
         return None
@@ -3944,6 +4716,9 @@ def normalize_license_auth(value):
         "headers": clean,
         "captured_at": value.get("capturedAt") or value.get("captured_at"),
     }
+    service = str(value.get("service") or "").strip()
+    if service:
+        result["service"] = service[:200]
     customer_id = str(
         value.get("customerID") or value.get("customerId") or ""
     ).strip()
@@ -3958,6 +4733,17 @@ def normalize_license_auth(value):
             result[field] = item[:20000]
     if "includeHdcpTestKey" in value:
         result["includeHdcpTestKey"] = bool(value.get("includeHdcpTestKey"))
+    for source, target in (
+        ("pageUrl", "pageUrl"),
+        ("page_url", "pageUrl"),
+        ("titleId", "titleId"),
+        ("title_id", "titleId"),
+        ("drmSystem", "drmSystem"),
+        ("drm_system", "drmSystem"),
+    ):
+        item = str(value.get(source) or "").strip()
+        if item:
+            result[target] = item[:8000]
     return result
 
 
@@ -3965,6 +4751,173 @@ def playready_auth_configured(license_auth):
     if license_auth:
         return True
     return bool(PLAYREADY_LICENSE_HEADERS or PLAYREADY_LICENSE_URL)
+
+
+def _netflix_auth_url(license_auth):
+    if not isinstance(license_auth, dict):
+        return ""
+    return str(license_auth.get("url") or "").strip()
+
+
+def netflix_requested(command, license_auth=None):
+    if is_netflix_license_url(_netflix_auth_url(license_auth)):
+        return True
+    auth = license_auth if isinstance(license_auth, dict) else {}
+    for name in ("pageUrl", "page_url", "titleId", "title_id"):
+        if is_netflix_url(str(auth.get(name) or "")):
+            return True
+    try:
+        tokens = shlex.split(command or "")
+    except (TypeError, ValueError):
+        return False
+    return any(is_netflix_url(token) for token in tokens)
+
+
+def _netflix_command_input_token(args):
+    skip_next = False
+    value_options = {
+        "-H",
+        "--header",
+        "--key",
+        "--select-video",
+        "--select-audio",
+        "--select-subtitle",
+        "--sub-langs",
+        "--mux-import",
+        "--save-name",
+        "--save-dir",
+    }
+    for index, token in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
+        if token in value_options:
+            skip_next = True
+            continue
+        if token.startswith("-"):
+            continue
+        if is_netflix_url(token) or re.fullmatch(r"\d{6,}", token) or "://" in token:
+            return index, token
+    return None, None
+
+
+def _netflix_device_paths(license_auth):
+    auth = license_auth if isinstance(license_auth, dict) else {}
+    requested = str(
+        os.environ.get("NETFLIX_DRM_SYSTEM") or auth.get("drmSystem") or ""
+    ).strip().lower()
+    if requested not in ("widevine", "playready"):
+        requested = ""
+        if "playready" in _netflix_auth_url(license_auth).lower():
+            requested = "playready"
+    if requested == "playready":
+        path = playready_device_path()
+        return [path] if path else []
+    if requested == "widevine":
+        path = widevine_device_path()
+        return [path] if path else []
+    candidates = []
+    for path in (widevine_device_path(), playready_device_path()):
+        if path and path not in candidates:
+            candidates.append(path)
+    return candidates
+
+
+def _netflix_resolution_value(resolution, name, default=None):
+    if isinstance(resolution, dict):
+        return resolution.get(name, default)
+    return getattr(resolution, name, default)
+
+
+def _merge_cookie_text(existing, incoming):
+    merged = {}
+    for source in (existing, incoming):
+        for part in str(source or "").split(";"):
+            index = part.find("=")
+            if index <= 0:
+                continue
+            merged[part[:index].strip()] = part[index + 1:].strip()
+    return "; ".join(f"{name}={value}" for name, value in merged.items())
+
+
+def _augment_command_with_netflix(command, license_auth, tokens, args, existing):
+    added = []
+    notes = []
+    command_headers = extract_headers(args)
+    if command_headers:
+        auth = dict(license_auth) if isinstance(license_auth, dict) else {}
+        merged_headers = dict(auth.get("headers") or {})
+        for name, value in command_headers.items():
+            existing_name = next(
+                (key for key in merged_headers if str(key).lower() == name.lower()),
+                None,
+            )
+            if existing_name is not None and name.lower() == "cookie":
+                merged_headers[existing_name] = _merge_cookie_text(
+                    merged_headers[existing_name], value
+                )
+                continue
+            if existing_name is not None:
+                del merged_headers[existing_name]
+            merged_headers[name] = value
+        auth["headers"] = merged_headers
+        license_auth = auth
+    title_id = detect_title_id(*args, license_auth)
+    if not title_id:
+        notes.append("Netflix: geen title ID gevonden in command of pagina.")
+        return command, added, notes
+    devices = _netflix_device_paths(license_auth)
+    if not devices:
+        notes.append(
+            "Netflix: geen device gevonden. Zet NETFLIX_DRM_SYSTEM en mount "
+            "een .wvd of .prd in /settings."
+        )
+        return command, added, notes
+    resolution = None
+    for device_path in devices:
+        try:
+            resolution = resolve_netflix_keys(
+                args, license_auth, device_path, str(SETTINGS_DIR)
+            )
+            break
+        except Exception as exc:
+            suffix = Path(device_path).suffix.lstrip(".").upper() or "CDM"
+            notes.append(f"Netflix ({suffix}): {exc}")
+    if resolution is None:
+        return command, added, notes
+    additions = []
+    keys = _netflix_resolution_value(resolution, "keys", None) or []
+    for item in keys:
+        kid = normalize_kid((item or {}).get("kid"))
+        key = str((item or {}).get("key") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{32}", kid) or not re.fullmatch(r"[0-9a-f]{32}", key):
+            continue
+        if kid in existing:
+            continue
+        existing.add(kid)
+        added.append(kid)
+        additions.append(f' --key "{kid}:{key}"')
+    video_url = str(_netflix_resolution_value(resolution, "video_url", "") or "").strip()
+    index, _ = _netflix_command_input_token(args)
+    if video_url and index is not None:
+        args[index] = video_url
+        command = shlex.join([tokens[0]] + args)
+    notes.append(
+        "Netflix: title="
+        + str(_netflix_resolution_value(resolution, "title_id", "") or title_id)
+        + "; drm="
+        + str(_netflix_resolution_value(resolution, "drm", "") or "-")
+        + "; tracks="
+        + str(len(_netflix_resolution_value(resolution, "tracks", None) or []))
+        + "; keys="
+        + str(len(added))
+    )
+    failures = list(_netflix_resolution_value(resolution, "failures", None) or [])
+    if failures:
+        notes.append("Netflix-diagnostiek: " + "; ".join(failures[-6:]))
+    if additions:
+        command = command.rstrip() + "".join(additions)
+    return command, added, notes
 
 
 def _playready_device_security_level():
@@ -4093,6 +5046,202 @@ def _amazon_playback_payload(license_auth, headers):
         return {}
     payload = _amazon_http_get_json(url, headers)
     return payload if isinstance(payload, dict) else {}
+
+
+def _amazon_main_manifest(payload):
+    playback = (
+        ((payload or {}).get("vodPlaylistedPlaybackUrls") or {}).get("result")
+        or {}
+    ).get("playbackUrls") or {}
+    for item in playback.get("intraTitlePlaylist") or []:
+        if str(item.get("type") or "").lower() != "main":
+            continue
+        metadata = item.get("manifestMetadata") or {}
+        for source in item.get("urls") or []:
+            url = str((source or {}).get("url") or "").strip()
+            if url:
+                return url, metadata
+    return "", {}
+
+
+def _amazon_title_id(license_auth):
+    try:
+        query = dict(
+            parse_qsl(
+                urlsplit(str((license_auth or {}).get("url") or "")).query,
+                keep_blank_values=True,
+            )
+        )
+    except ValueError:
+        query = {}
+    return str(
+        query.get("titleId")
+        or query.get("asin")
+        or (license_auth or {}).get("titleId")
+        or (license_auth or {}).get("asin")
+        or ""
+    ).strip()
+
+
+def _amazon_playback_post_body(license_auth, title_id, codec, bitrate):
+    envelope = str((license_auth or {}).get("playbackEnvelope") or "").strip()
+    if not envelope or not title_id:
+        return None
+    return {
+        "globalParameters": {
+            "deviceCapabilityFamily": "WebPlayer",
+            "playbackEnvelope": envelope,
+            "capabilityDiscriminators": {
+                "operatingSystem": {"name": "Windows", "version": "10.0"},
+                "middleware": {"name": "Chrome", "version": "159.0.0.0"},
+                "nativeApplication": {"name": "Chrome", "version": "159.0.0.0"},
+                "hfrControlMode": "Legacy",
+                "displayResolution": {"height": 1080, "width": 1920},
+            },
+        },
+        "auditPingsRequest": {},
+        "widevineServiceCertificateRequest": {},
+        "playbackDataRequest": {},
+        "timedTextUrlsRequest": {
+            "supportedTimedTextFormats": ["TTMLv2", "DFXP"]
+        },
+        "trickplayUrlsRequest": {},
+        "transitionTimecodesRequest": {},
+        "vodPlaylistedPlaybackUrlsRequest": {
+            "device": {
+                "hdcpLevel": "1.4",
+                "maxVideoResolution": "1080p",
+                "supportedStreamingTechnologies": ["DASH"],
+                "streamingTechnologies": {
+                    "DASH": {
+                        "bitrateAdaptations": [bitrate],
+                        "codecs": [codec],
+                        "drmKeyScheme": "DualKey",
+                        "drmType": "Widevine",
+                        "dynamicRangeFormats": ["None"],
+                        "edgeDeliveryAuthorizationSchemes": [
+                            "PVExchangeV1",
+                            "Transparent",
+                        ],
+                        "fragmentRepresentations": [
+                            "ByteOffsetRange",
+                            "SeparateFile",
+                        ],
+                        "frameRates": ["Standard", "High"],
+                        "stitchType": "MultiPeriod",
+                        "segmentInfoType": "Base",
+                        "timedTextRepresentations": [
+                            "NotInManifestNorStream",
+                            "SeparateStreamInManifest",
+                        ],
+                        "trickplayRepresentations": ["NotInManifestNorStream"],
+                        "variableAspectRatio": "supported",
+                    }
+                },
+                "displayWidth": 1920,
+                "displayHeight": 1080,
+            },
+            "ads": {
+                "sitePageUrl": "https://www.primevideo.com/",
+                "gdpr": {"enabled": False, "consentMap": {}},
+                "mainContentResumeOffsetHintMillis": 0,
+                "playerContractVersion": 1,
+            },
+            "playbackCustomizations": {},
+            "playbackSettingsRequest": {
+                "operatingSystemName": "Windows",
+                "firmware": "UNKNOWN",
+                "playerType": "xp",
+                "responseFormatVersion": "1.0.0",
+                "titleId": title_id,
+            },
+        },
+        "vodXrayMetadataRequest": {
+            "xrayDeviceClass": "normal",
+            "xrayPlaybackMode": "playback",
+            "xrayToken": "XRAY_WEB_2026_V1",
+        },
+    }
+
+
+def _amazon_playback_post_payload(license_auth, headers, codec, bitrate):
+    auth_url = str((license_auth or {}).get("url") or "").strip()
+    title_id = _amazon_title_id(license_auth)
+    body = _amazon_playback_post_body(license_auth, title_id, codec, bitrate)
+    if not auth_url or not body:
+        return {}
+    try:
+        parts = urlsplit(auth_url)
+    except ValueError:
+        return {}
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    params = {
+        "deviceID": query.get("deviceID", ""),
+        "deviceTypeID": query.get("deviceTypeID", ""),
+        "gascEnabled": query.get("gascEnabled", "true"),
+        "marketplaceID": query.get("marketplaceID", ""),
+        "uxLocale": query.get("uxLocale", "en_US"),
+        "firmware": query.get("firmware", "1"),
+        "titleId": title_id,
+        "nerid": _amazon_nerid(),
+    }
+    url = urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/playback/prs/GetVodPlaybackResources",
+            urlencode(params),
+            "",
+        )
+    )
+    request_headers = dict(headers or {})
+    _set_header(request_headers, "Content-Type", "text/plain")
+    _set_header(request_headers, "Accept", "*/*")
+    text = _post_amazon_license_request(
+        url,
+        json.dumps(body, separators=(",", ":")).encode("utf-8"),
+        request_headers,
+    )
+    if text is None:
+        return {}
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    handoff = (payload.get("sessionization") or {}).get("sessionHandoffToken")
+    if handoff and isinstance(license_auth, dict):
+        license_auth["sessionHandoffToken"] = str(handoff)
+    return payload
+
+
+def _prefer_amazon_h265_manifest(args, license_auth):
+    source = find_manifest_input(args)
+    auth_url = str((license_auth or {}).get("url") or "")
+    if not source or not _is_amazon_license_url(auth_url):
+        return args, ""
+    headers = _playready_license_headers({}, license_auth, auth_url)
+    payload = {}
+    if str((license_auth or {}).get("playbackEnvelope") or "").strip():
+        try:
+            payload = _amazon_playback_post_payload(
+                license_auth, headers, "H265", "CVBR"
+            )
+        except Exception:
+            payload = {}
+    if not payload:
+        lookup_url = _amazon_playback_api_url(license_auth, "H265", "CVBR")
+        if not lookup_url:
+            return args, ""
+        payload = _amazon_http_get_json(lookup_url, headers)
+    url, metadata = _amazon_main_manifest(payload)
+    codec = str((metadata or {}).get("codec") or "").upper()
+    if not url or (codec and codec != "H265"):
+        return args, "Amazon manifest: H265 niet beschikbaar, H264 behouden."
+    return [url if token == source else token for token in args], (
+        "Amazon manifest: H265 1080p CVBR."
+    )
 
 
 def _http_get_text(url, headers):
@@ -4338,6 +5487,24 @@ def augment_command_with_playready_keys(command, license_auth=None):
         return command, added, notes
     args = tokens[1:]
     existing = decryption_key_kids(args)
+    if netflix_requested(command, license_auth):
+        return _augment_command_with_netflix(
+            command, license_auth, tokens, args, existing
+        )
+    if license_auth:
+        try:
+            h265_args, manifest_note = _prefer_amazon_h265_manifest(
+                args, license_auth
+            )
+        except Exception as exc:
+            notes.append(f"Amazon manifest: H265-lookup mislukt ({exc}).")
+        else:
+            if h265_args != args:
+                args = h265_args
+                command = shlex.join([tokens[0]] + args)
+                tokens = shlex.split(command)
+            if manifest_note:
+                notes.append(manifest_note)
     if license_auth:
         try:
             subtitle_imports, subtitle_note = _amazon_subtitle_mux_imports(
@@ -4811,7 +5978,8 @@ def parse_command(raw, title_override=None):
         safe_name(save_name_raw) if save_name_raw is not None else None
     )
     if base_name:
-        base_name = normalize_series_name(base_name) or base_name
+        cleaned = _clean_series_label(base_name)
+        base_name = normalize_series_name(cleaned) or cleaned or base_name
     settings = load_settings()
     uploader = clean_tag(settings.get("uploader_tag"))
     file_tags = [uploader] if uploader else []
@@ -5105,16 +6273,30 @@ def build_youtube_job(url, title=None, quality="best", audio="best", subtitles="
 
 
 class Job:
-    def __init__(self, command, argv, title_override=None, probe_streams=False):
+    def __init__(self, command, argv, title_override=None, probe_streams=False, provider=None):
         self.id = uuid.uuid4().hex[:12]
         self.kind = "ndl"
         self.command = command
+        self._provider_explicit = bool(normalize_provider(provider))
+        self.provider = detect_provider(
+            provider=provider,
+            command=command,
+            argv=argv,
+        )
         self.title = extract_title(argv)
         self.argv = argv
         self.title_override = title_override
         self.license_auth = None
         self.key_kids = decryption_key_kids(argv)
-        self.key_value_kids = decryption_key_value_kids(argv)
+        self.key_value_kids = dict.fromkeys(decryption_key_value_kids(argv))
+        self.decryption_keys = dict(decryption_key_map(argv))
+        save_key_pairs(
+            self.title_override or self.title,
+            self.decryption_keys,
+            source="pre-manifest",
+            provider=self.provider,
+            manifest=extract_manifest_url(argv),
+        )
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self._kid_checks = set()
         self.needs_stream_selection = bool(probe_streams)
@@ -5122,6 +6304,7 @@ class Job:
         self.selected_streams_seen = False
         self.auto_selection_retry = False
         self.resolution_tag = bool(load_settings().get("resolution_tag"))
+        self.drm_info = None
         try:
             self.save_dir = safe_dir(option_value(argv, "--save-dir"))
         except ValueError:
@@ -5146,10 +6329,28 @@ class Job:
         self.started = None
         self.finished = None
 
+    def add_decryption_key(self, kid, key):
+        kid = normalize_kid(kid)
+        key = str(key or "").strip().lower()
+        if re.fullmatch(r"[0-9a-f]{32}", kid) and key and re.fullmatch(r"[0-9a-f]{32}", key):
+            self.decryption_keys[kid] = key
+            self.key_value_kids[kid] = key
+            self.key_kids.add(kid)
+            save_key_pair(
+                self.title_override or self.title,
+                kid,
+                key,
+                source="runtime",
+                provider=self.provider,
+                manifest=extract_manifest_url(self.argv),
+            )
+
     def info(self):
         return {
             "id": self.id,
             "kind": self.kind,
+            "engine": getattr(self, "engine", self.kind),
+            "provider": getattr(self, "provider", "other"),
             "command": self.command,
             "title": self.title,
             "save_dir": str(self.save_dir) if self.save_dir else None,
@@ -5162,6 +6363,11 @@ class Job:
             "needs_stream_selection": self.needs_stream_selection,
             "progress": self.progress,
             "detail": self.detail,
+            "drm": dict(self.drm_info) if getattr(self, "drm_info", None) else None,
+            "keys": [
+                {"kid": kid, "key": key}
+                for kid, key in sorted(self.decryption_keys.items())
+            ],
             "streams": self.streams.info(),
             "progress_streams": {
                 kind: [dict(item) for item in items]
@@ -5184,7 +6390,12 @@ class Job:
         existing = next((item for item in items if progress_key(item) == key), None)
         previous = existing.get("current", 0) if existing else 0
         if existing:
+            previous_percent = existing.get("percent", 0)
+            previous_current = existing.get("current", 0)
             existing.update(parsed)
+            existing["percent"] = max(previous_percent, existing["percent"])
+            existing["current"] = max(previous_current, existing["current"])
+            normalize_progress_item(existing)
             current = existing
         else:
             items.append(parsed)
@@ -5297,11 +6508,12 @@ class Job:
         self.output.put(("status", self.info()))
 
     def append_log(self, text):
+        text = ANSI_PATTERN.sub("", text or "")
         if not text:
             return
         try:
             if self.log_file is None:
-                self.log_file = log_file_path(self.id).open("w", encoding="utf-8")
+                self.log_file = log_file_path(self.id).open("a", encoding="utf-8")
             self.log_file.write(text)
             self.log_file.flush()
         except OSError:
@@ -5478,6 +6690,22 @@ class Job:
             with _jobs_lock:
                 if self.status != "cancelled":
                     if probe and (self.returncode == 0 or any(self.streams.info().values())):
+                        if not self.streams.audio:
+                            sole = [item for item in (self.streams.available.get("audio") or []) if isinstance(item, dict) and str(item.get("track") or "").strip()]
+                            selectors = dict(stream_selectors(self.argv))
+                            if len(sole) == 1:
+                                track = str(sole[0].get("track") or "").strip()
+                                if track:
+                                    selectors["audio"] = selector_for_tracks([track])
+                                    self._apply_selected_streams(selectors)
+                                    try:
+                                        command = rewrite_stream_selectors(self.command, selectors)
+                                        argv = parse_command(command, title_override=self.title_override)
+                                        self.command = command
+                                        self.argv = argv
+                                        self.detail = "Enige beschikbare audiotrack automatisch geselecteerd."
+                                    except ValueError:
+                                        pass
                         self.status = "needs_selection"
                     else:
                         if missing_audio_selection:
@@ -5552,8 +6780,9 @@ def youtube_run_argv(argv):
 
 class YoutubeJob(Job):
     def __init__(self, url, argv, title, options, save_dir, save_name, folder_name, cookies_file=None):
-        super().__init__(shlex.join(argv), argv, title_override=title)
+        super().__init__(shlex.join(argv), argv, title_override=title, provider="youtube")
         self.kind = "youtube"
+        self.provider = "youtube"
         self.url = url
         self.youtube = dict(options)
         self.title = title
@@ -5903,6 +7132,33 @@ def update_settings():
     return jsonify(save_settings(request.get_json(silent=True) or {}))
 
 
+@app.get("/api/keys")
+def get_key_db():
+    db = load_key_db()
+    titles = []
+    for title, items in sorted(db["titles"].items(), key=lambda entry: entry[0].lower()):
+        keys = sorted(items, key=lambda item: item["kid"])
+        titles.append(
+            {
+                "title": title,
+                "keys": keys,
+                "updated_at": max(item["updated_at"] for item in keys),
+            }
+        )
+    return jsonify({"titles": titles})
+
+
+@app.get("/api/terminal/config")
+def terminal_config():
+    return jsonify(
+        {
+            "enabled": bool(WEB_USER and WEB_PASSWORD and TERMINAL_PORT),
+            "port": TERMINAL_PORT,
+            "url": TERMINAL_PUBLIC_URL,
+        }
+    )
+
+
 @app.get("/api/health")
 def health():
     return jsonify(
@@ -5914,6 +7170,12 @@ def health():
                 YOUTUBE_COOKIES_FILE and Path(YOUTUBE_COOKIES_FILE).is_file()
             ),
             "youtube_proxy": bool(YOUTUBE_PROXY),
+            "unshackle_binary": UNSHACKLE_BINARY,
+            "unshackle_remote": bool(UNSHACKLE_REMOTE),
+            "unshackle_local_proxy": bool(UNSHACKLE_LOCAL_PROXY),
+            "shaka_packager": bool(
+                Path(SHAKA_PACKAGER_BINARY).is_file() or shutil.which("shaka-packager")
+            ),
             "download_dir": str(DOWNLOAD_DIR),
             "max_concurrent": MAX_CONCURRENT,
             "playready_device": bool(playready_device_path()),
@@ -5942,6 +7204,686 @@ def queued_count(kind):
         for item in _jobs.values()
         if job_kind(item) == kind and item.status in ("queued", "needs_selection")
     )
+
+
+def clean_unshackle_option(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_.,:+\-]+", text):
+        raise ValueError("Ongeldige unshackle-optie")
+    return text
+
+
+def clean_display_title(value):
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    return text[:200]
+
+
+def display_title_from_meta(meta):
+    if not isinstance(meta, dict):
+        return ""
+    year_hint = meta.get("year")
+    if not year_hint:
+        title_hint = clean_display_title(meta.get("title") or meta.get("show_title") or "")
+        key = re.sub(r"[^a-z0-9]+", " ", title_hint.lower()).strip()
+        year_hint = MOVIE_YEAR_FALLBACKS.get(key, "")
+    show = clean_display_title(meta.get("show_title") or meta.get("series") or "")
+    show = _strip_source_labels(show)
+    episode_title = clean_display_title(meta.get("episode_title") or "")
+    page_title = clean_display_title(meta.get("title") or "")
+    if page_title:
+        page_title = _strip_source_labels(page_title)
+    if not show and page_title:
+        show = page_title.split(":", 1)[0].strip()
+        if not episode_title and ":" in page_title:
+            episode_title = page_title.split(":", 1)[1].strip()
+    season = str(meta.get("season") or "").strip()
+    episode = str(meta.get("episode") or "").strip()
+    wanted = clean_display_title(meta.get("wanted") or "")
+    explicit = meta.get("is_episodic")
+    episodic = bool(explicit) if isinstance(explicit, bool) else bool(season and episode)
+    label = ""
+    if episodic:
+        if season and episode:
+            label = f"S{season.zfill(2)}E{episode.zfill(2)}"
+        elif wanted:
+            label = wanted
+    if episodic:
+        parts = [part for part in (show, label, episode_title) if part]
+    else:
+        show = _title_year(show, year_hint, meta)
+        parts = [part for part in (show, episode_title) if part]
+    return clean_display_title(" ".join(parts))
+
+
+def unshackle_tokens(command):
+    try:
+        tokens = shlex.split(str(command or ""))
+    except ValueError as exc:
+        raise ValueError("Ongeldig commando") from exc
+    if not tokens:
+        raise ValueError("Leeg commando")
+    index = 0
+    executable = Path(tokens[0]).name.lower()
+    if executable in ("python", "python3", "py") and len(tokens) > 2 and tokens[1] == "-m":
+        index = 2
+        executable = Path(tokens[index]).name.lower()
+    if executable not in ("unshackle", "unshackle.exe"):
+        raise ValueError("Geen unshackle-commando")
+    index += 1
+    if index >= len(tokens) or tokens[index].lower() != "dl":
+        raise ValueError("unshackle-commando moet 'dl' bevatten")
+    return tokens[index + 1 :]
+
+
+def is_unshackle_command(command):
+    try:
+        unshackle_tokens(command)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_unshackle_command(command):
+    tokens = unshackle_tokens(command)
+    value_flags = (
+        (("-q", "--quality"), "quality"),
+        (("-w", "--wanted"), "wanted"),
+        (("-al", "--a-lang"), "audio_langs"),
+        (("-sl", "--s-lang"), "subtitle_langs"),
+        (("--display-name", "--display-title"), "display_title"),
+    )
+    set_flags = {"--remote": "remote", "--local-proxy": "local_proxy"}
+    ignored_value_flags = {"--output", "--save-dir"}
+    ignored_set_flags = {"--skip-subtitle-errors", "--no-folder"}
+    values = {}
+    positionals = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        handled = False
+        for names, key in value_flags:
+            for name in names:
+                if token == name:
+                    if index + 1 >= len(tokens):
+                        raise ValueError(f"Waarde ontbreekt voor {name}")
+                    values[key] = tokens[index + 1]
+                    index += 2
+                    handled = True
+                    break
+                if token.startswith(name + "="):
+                    values[key] = token[len(name) + 1 :]
+                    index += 1
+                    handled = True
+                    break
+            if handled:
+                break
+        if handled:
+            continue
+        if token in set_flags:
+            values[set_flags[token]] = True
+            index += 1
+            continue
+        if token in ignored_set_flags:
+            index += 1
+            continue
+        if token in ignored_value_flags:
+            if index + 1 >= len(tokens):
+                raise ValueError(f"Waarde ontbreekt voor {token}")
+            index += 2
+            continue
+        if token.startswith("--") and "=" in token and token.split("=", 1)[0] in ignored_value_flags:
+            index += 1
+            continue
+        if token == "--":
+            positionals.extend(tokens[index + 1 :])
+            break
+        if token.startswith("-"):
+            raise ValueError(f"Ongeldige unshackle-optie: {token}")
+        positionals.append(token)
+        index += 1
+    if len(positionals) < 2:
+        raise ValueError("unshackle-commando moet service en titel bevatten")
+    return {
+        "service": positionals[0],
+        "title": " ".join(positionals[1:]),
+        "remote": values.get("remote"),
+        "local_proxy": values.get("local_proxy"),
+        "wanted": values.get("wanted"),
+        "audio_langs": values.get("audio_langs"),
+        "subtitle_langs": values.get("subtitle_langs"),
+        "quality": values.get("quality"),
+        "display_title": values.get("display_title"),
+    }
+
+
+def build_unshackle_argv(
+    service,
+    title,
+    remote=None,
+    local_proxy=None,
+    wanted=None,
+    audio_langs=None,
+    subtitle_langs=None,
+    quality=None,
+):
+    service = str(service or "").strip()
+    title = str(title or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", service):
+        raise ValueError("Ongeldige unshackle-service")
+    if not title or len(title) > 300 or title.startswith("-") or re.search(r"\s", title):
+        raise ValueError("Ongeldige unshackle-titel of -ID")
+    remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
+    local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
+    if local_proxy:
+        remote = True
+    wanted = clean_unshackle_option(wanted)
+    audio_langs = clean_unshackle_option(audio_langs)
+    subtitle_langs = clean_unshackle_option(subtitle_langs)
+    quality = clean_unshackle_option(quality)
+    argv = [UNSHACKLE_BINARY, "dl"]
+    if wanted:
+        argv.extend(["-w", wanted])
+        argv.append("--no-folder")
+    if audio_langs:
+        argv.extend(["-al", audio_langs])
+    if subtitle_langs:
+        argv.extend(["-sl", subtitle_langs])
+    if quality:
+        argv.extend(["-q", quality])
+    argv.append("--skip-subtitle-errors")
+    if remote:
+        argv.append("--remote")
+    if local_proxy:
+        argv.append("--local-proxy")
+    argv.extend(["--output", str(DOWNLOAD_DIR), service, title])
+    return argv
+
+
+class UnshackleJob(Job):
+    def __init__(
+        self,
+        argv,
+        service,
+        title,
+        remote,
+        local_proxy,
+        wanted=None,
+        audio_langs=None,
+        subtitle_langs=None,
+        quality=None,
+        display_title=None,
+        provider=None,
+    ):
+        display_title = clean_display_title(display_title)
+        if not display_title:
+            display_title = f"{service} {title}"
+            if wanted:
+                display_title += f" {wanted}"
+        super().__init__(
+            shlex.join(argv),
+            argv,
+            title_override=display_title,
+            provider=detect_provider(provider=provider, service=service, command=shlex.join(argv), argv=argv),
+        )
+        self.kind = "ndl"
+        self.engine = "unshackle"
+        self.unshackle = {
+            "service": service,
+            "provider": self.provider,
+            "title": title,
+            "remote": bool(remote),
+            "local_proxy": bool(local_proxy),
+            "wanted": wanted,
+            "audio_langs": audio_langs,
+            "subtitle_langs": subtitle_langs,
+            "quality": quality,
+            "display_title": display_title,
+        }
+        self.title = display_title
+        self.title_override = display_title
+        self.needs_stream_selection = False
+        self.key_kids = set()
+        self.key_value_kids = {}
+        self.manifest_kids = {}
+        self.streams = StreamCollector()
+        self._unshackle_group = None
+        self._unshackle_current = None
+        self._unshackle_items = {}
+        self._before_paths = set()
+        if quality:
+            self.streams.video.append(
+                {
+                    "kind": "video",
+                    "label": "Video",
+                    "name": quality,
+                    "resolution": quality,
+                    "language": None,
+                    "language_code": None,
+                    "track": None,
+                    "details": "",
+                    "raw": quality,
+                }
+            )
+        for kind, value, label in (
+            ("audio", audio_langs, "Audio"),
+            ("subtitle", subtitle_langs, "Subtitle"),
+        ):
+            for code in str(value or "").split(","):
+                code = code.strip()
+                if not code:
+                    continue
+                self.streams.buckets()[kind].append(
+                    {
+                        "kind": kind,
+                        "label": label,
+                        "name": code,
+                        "resolution": None,
+                        "language": code,
+                        "language_code": code,
+                        "track": None,
+                        "details": "",
+                        "raw": code,
+                    }
+                )
+        self.save_dir = DOWNLOAD_DIR
+        self.save_name = None
+        self.folder_name = None
+
+    def info(self):
+        data = super().info()
+        data["engine"] = "unshackle"
+        data["provider"] = self.provider
+        data["unshackle"] = dict(self.unshackle)
+        return data
+
+    def observe_unshackle(self, raw):
+        line = ANSI_PATTERN.sub("", raw).strip()
+        if not line:
+            return
+        is_key_pair = bool(KEY_PAIR_PATTERN.fullmatch(line))
+        cleaned = clean_log_line(raw)
+        lowered = line.lower()
+        changed = False
+        progress_match = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
+        phase = None
+        if "processed all titles" in lowered or "title downloaded" in lowered:
+            phase = "klaar"
+        elif "track downloads finished" in lowered or "multiplex" in lowered or "mux" in lowered:
+            phase = "muxen"
+        elif "licens" in lowered:
+            phase = "licentie"
+        elif "decrypt" in lowered or "shaka" in lowered:
+            phase = "decrypteren"
+        elif progress_match or "download" in lowered or "%" in line:
+            phase = "downloaden"
+        if phase and phase != self.phase:
+            self.phase = phase
+            changed = True
+        if phase == "klaar" and self.progress != 100:
+            self.progress = 100
+            changed = True
+
+        heading = UNSHACKLE_GROUP_PATTERN.match(cleaned)
+        if heading:
+            name = heading.group(1).lower()
+            if name.startswith("video"):
+                group = "video"
+            elif name.startswith("audio"):
+                group = "audio"
+            elif name.startswith("sub") or name.startswith("closed"):
+                group = "subtitle"
+            elif name.startswith("chapter") or name.startswith("attach"):
+                group = None
+            else:
+                group = None
+            self._unshackle_group = group
+            self._unshackle_current = None
+
+        if progress_match and phase == "downloaden":
+            status = ANSI_PATTERN.sub("", progress_match.group(3)).strip()
+            status = re.sub(r"\s+", " ", status)
+            item = self._unshackle_current
+            if item is not None:
+                percent = ansi_bar_percent(raw)
+                if status in UNSHACKLE_TERMINAL_STATES:
+                    percent = 100.0
+                elif not status or status == "-":
+                    percent = None
+                else:
+                    status_progress = PROGRESS_PATTERN.search(status)
+                    if status_progress:
+                        percent = float(status_progress.group(1))
+                if percent is not None:
+                    percent = max(item.get("percent", 0.0), percent)
+                    item["percent"] = percent
+                    item["current"] = int(percent)
+                    item["total"] = 100
+                item["tail"] = status
+                item["text"] = " · ".join(
+                    part for part in (item["label"], progress_match.group(2).strip(), status) if part
+                )
+                self.active_stream = dict(item)
+                changed = True
+        elif UNSHACKLE_BRANCH_PATTERN.match(cleaned):
+            group = self._unshackle_group
+            if group:
+                parsed = parse_unshackle_stream_line(cleaned, group)
+                if parsed:
+                    bucket = self.streams.buckets()[group]
+                    if parsed not in bucket:
+                        bucket.append(parsed)
+                        changed = True
+                    if group in self.progress_streams:
+                        item = self._unshackle_items.get(parsed["raw"])
+                        if item is None:
+                            item = {
+                                "kind": group,
+                                "label": parsed["name"],
+                                "current": 0,
+                                "total": 0,
+                                "percent": 0.0,
+                                "tail": "",
+                                "text": parsed["raw"],
+                            }
+                            self._unshackle_items[parsed["raw"]] = item
+                            self.progress_streams[group].append(item)
+                            changed = True
+                        self._unshackle_current = item
+
+        for kid, key in KEY_PAIR_PATTERN.findall(line):
+            if kid.lower() not in self.decryption_keys:
+                self.add_decryption_key(kid, key)
+                changed = True
+
+        fallback = PROGRESS_PATTERN.search(line)
+        if (
+            fallback
+            and not progress_match
+            and not self._unshackle_items
+            and not STANDALONE_PERCENT_PATTERN.match(line)
+        ):
+            progress = min(100, max(0, int(float(fallback.group(1)))))
+            if progress != self.progress:
+                self.progress = progress
+                changed = True
+            self.active_stream = {
+                "kind": "video",
+                "label": self.unshackle.get("title") or "NF",
+                "text": line[-160:],
+                "current": progress,
+                "total": 100,
+                "percent": progress,
+                "tail": "",
+            }
+            self.progress_streams["video"] = [dict(self.active_stream)]
+
+        if phase != "klaar":
+            aggregate = aggregate_stream_progress(self.progress_streams)
+            if aggregate is not None and aggregate != self.progress:
+                self.progress = aggregate
+                changed = True
+        if line[-200:] != self.detail and not is_key_pair:
+            self.detail = line[-200:]
+            changed = True
+        if changed:
+            self.output.put(("status", self.info()))
+
+    def apply_unshackle_tags(self):
+        tag = clean_tag(load_settings().get("uploader_tag"))
+        if not tag:
+            return
+        display = append_name_tags(clean_display_title(self.title) or self.title, [tag])
+        self.title = display
+        self.title_override = display
+        new_paths = [
+            path
+            for path in DOWNLOAD_DIR.rglob("*")
+            if path not in self._before_paths
+            and LOG_DIR not in path.parents
+            and not any(
+                part in HIDDEN_DIRS or part.startswith(".")
+                for part in path.relative_to(DOWNLOAD_DIR).parts
+            )
+        ]
+        renamed = []
+        for path in sorted(new_paths, key=lambda item: len(item.parts), reverse=True):
+            try:
+                if path.is_file():
+                    name = append_name_tags(path.stem, [tag])
+                    if name == path.stem:
+                        continue
+                    target = path.with_name(f"{name}{path.suffix}")
+                    is_file = True
+                elif path.is_dir():
+                    name = append_name_tags(path.name, [tag])
+                    if name == path.name:
+                        continue
+                    target = path.with_name(name)
+                    is_file = False
+                else:
+                    continue
+                if target.exists() and target != path:
+                    continue
+                path.rename(target)
+                renamed.append((path, target, is_file))
+            except OSError as exc:
+                message = f"[webserver] tag '{tag}' kon niet worden toegevoegd aan {path.name}: {exc}\n"
+                self.append_log(message)
+                self.output.put(("log", message))
+        if not renamed:
+            return
+        dir_map = {old: new for old, new, is_file in renamed if not is_file}
+        files = [new for _, new, is_file in renamed if is_file]
+        if files:
+            parent = files[-1].parent
+            while parent in dir_map:
+                parent = dir_map[parent]
+            self.save_dir = parent
+            self.folder_name = parent.name if parent != DOWNLOAD_DIR else None
+            self.save_name = files[-1].stem
+
+    def _run(self):
+        self.started = time.time()
+        self._before_paths = set(DOWNLOAD_DIR.rglob("*")) if DOWNLOAD_DIR.exists() else set()
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        env["TERM"] = "xterm"
+        env["COLUMNS"] = "80"
+        env["LINES"] = "50"
+        master_fd = None
+        slave_fd = None
+        try:
+            last_logged = None
+            seen_logged = set()
+
+            def handle_line(raw):
+                nonlocal last_logged
+                line = raw.strip()
+                if not line:
+                    return
+                cleaned = clean_log_line(line).strip()
+                if not cleaned:
+                    return
+                self.observe_unshackle(line)
+                status_text = SPINNER_CHAR_PATTERN.sub("", cleaned).strip()
+                if UNSHACKLE_SENSITIVE_PATTERN.match(status_text) or KEY_PAIR_PATTERN.fullmatch(status_text):
+                    return
+                if is_unshackle_status_line(line):
+                    cleaned = status_text
+                progress = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
+                if progress:
+                    state = re.sub(r"\s+", " ", progress.group(3).strip())
+                    if state.lower() not in {item.lower() for item in UNSHACKLE_TERMINAL_STATES}:
+                        return
+                    cleaned = " • ".join(
+                        part.strip() for part in (progress.group(2), state) if part.strip()
+                    )
+                elif UNSHACKLE_SPINNER_FRAME_PATTERN.search(cleaned):
+                    return
+                important = re.match(
+                    r"^(?:Multiplexing|Track downloads finished|Processed all titles)\b",
+                    cleaned,
+                    re.I,
+                )
+                if progress is None and not important and is_unshackle_live_line(line):
+                    if not (
+                        UNSHACKLE_GROUP_PATTERN.match(cleaned)
+                        or UNSHACKLE_BRANCH_PATTERN.match(cleaned)
+                    ):
+                        return
+                cleaned = SPINNER_CHAR_PATTERN.sub("", cleaned).strip()
+                if not cleaned or cleaned == last_logged or cleaned in seen_logged:
+                    return
+                last_logged = cleaned
+                seen_logged.add(cleaned)
+                self.append_log(cleaned + "\n")
+                self.output.put(("log", cleaned + "\n"))
+
+            if pty is not None:
+                master_fd, slave_fd = pty.openpty()
+                self.proc = subprocess.Popen(
+                    self.argv,
+                    cwd=str(DOWNLOAD_DIR),
+                    stdin=subprocess.DEVNULL,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    env=env,
+                )
+                os.close(slave_fd)
+                slave_fd = None
+                carry = ""
+                while True:
+                    try:
+                        data = os.read(master_fd, 8192)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    combined = carry + data.decode("utf-8", errors="replace")
+                    parts = re.split(r"[\r\n]+", combined)
+                    carry = parts.pop() if parts else combined
+                    for line in parts:
+                        handle_line(line)
+                if carry.strip():
+                    handle_line(carry)
+                os.close(master_fd)
+                master_fd = None
+            else:
+                self.proc = subprocess.Popen(
+                    self.argv,
+                    cwd=str(DOWNLOAD_DIR),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    errors="replace",
+                    bufsize=1,
+                    env=env,
+                )
+                if self.proc.stdout is not None and hasattr(self.proc.stdout, "fileno"):
+                    carry = ""
+                    while True:
+                        data = os.read(self.proc.stdout.fileno(), 8192)
+                        if not data:
+                            break
+                        combined = carry + data.decode("utf-8", errors="replace")
+                        parts = re.split(r"[\r\n]+", combined)
+                        carry = parts.pop() if parts else combined
+                        for line in parts:
+                            handle_line(line)
+                elif self.proc.stdout is not None:
+                    for line in self.proc.stdout:
+                        handle_line(line)
+            self.returncode = self.proc.wait()
+            if self.status != "cancelled":
+                if self.returncode == 0:
+                    self.apply_unshackle_tags()
+                    self.status = "done"
+                    self.phase = "klaar"
+                    self.progress = 100
+                else:
+                    self.status = "failed"
+                    self.phase = "gefaald"
+        except Exception as exc:
+            self.returncode = 1
+            message = f"[webserver] unshackle-taak mislukt: {exc}\n"
+            self.append_log(message)
+            self.output.put(("log", message))
+            if self.status != "cancelled":
+                self.status = "failed"
+                self.phase = "gefaald"
+        finally:
+            for descriptor in (master_fd, slave_fd):
+                if descriptor is None:
+                    continue
+                try:
+                    os.close(descriptor)
+                except OSError:
+                    pass
+            self.finished = time.time()
+            self.close_log()
+            self.output.put(("status", self.info()))
+            self.output.put(("end", None))
+            pump_queue_once(self.kind)
+
+
+def enqueue_unshackle_job(
+    service,
+    title,
+    remote=None,
+    local_proxy=None,
+    queue=None,
+    wanted=None,
+    audio_langs=None,
+    subtitle_langs=None,
+    quality=None,
+    display_title=None,
+):
+    argv = build_unshackle_argv(
+        service,
+        title,
+        remote=remote,
+        local_proxy=local_proxy,
+        wanted=wanted,
+        audio_langs=audio_langs,
+        subtitle_langs=subtitle_langs,
+        quality=quality,
+    )
+    service = str(service or "").strip()
+    title = str(title or "").strip()
+    remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
+    local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
+    if local_proxy:
+        remote = True
+    if queue is None:
+        queue = not bool(load_settings().get("auto_start", True))
+    with _jobs_lock:
+        if not queue and running_count("ndl") >= MAX_CONCURRENT:
+            return None
+        job = UnshackleJob(
+            argv,
+            service,
+            title,
+            remote,
+            local_proxy,
+            wanted=wanted,
+            audio_langs=audio_langs,
+            subtitle_langs=subtitle_langs,
+            quality=quality,
+            display_title=display_title,
+            provider=UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()),
+        )
+        if not queue:
+            job.status = "running"
+            job.phase = "initialiseren"
+        _jobs[job.id] = job
+    if not queue:
+        job.launch()
+    return job
 
 
 _MANIFEST_URL_RE = re.compile(r'''https?://[^\s"']+''')
@@ -5996,17 +7938,38 @@ def enqueue_job(
             argv = parse_command(command, title_override=title_override)
         except ValueError:
             pass
+    provider_hint = detect_provider(command=command, argv=argv, license_auth=license_auth) or "other"
+    save_command_key_pairs(command, title_override, source="pre-manifest", provider=provider_hint)
     added_keys = []
     playready_notes = []
     augmented, added_keys, playready_notes = augment_command_with_playready_keys(
         command, license_auth
     )
     if augmented != command:
+        save_command_key_pairs(augmented, title_override, source="gekoppeld", provider=provider_hint)
         try:
             argv = parse_command(augmented, title_override=title_override)
             command = augmented
         except ValueError:
             added_keys = []
+    stored_keys = key_db_keys_for_job(
+        title_override or extract_title(argv), extract_manifest_url(argv)
+    )
+    if stored_keys:
+        present = decryption_key_map(argv)
+        missing = {
+            kid: key for kid, key in sorted(stored_keys.items()) if kid not in present
+        }
+        if missing:
+            additions = "".join(
+                f' --key "{kid}:{key}"' for kid, key in missing.items()
+            )
+            command = command.rstrip() + additions
+            argv = list(argv) + [
+                part
+                for kid, key in missing.items()
+                for part in ("--key", f"{kid}:{key}")
+            ]
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
     if probe_now is None:
@@ -6030,9 +7993,88 @@ def enqueue_job(
             job.phase = "streams controleren"
         _jobs[job.id] = job
         job.license_auth = license_auth
+        detected = detect_provider(
+            provider=job.provider,
+            command=command,
+            argv=argv,
+            license_auth=license_auth,
+            kind=job.kind,
+        )
+        if detected:
+            job.provider = detected
+    widevine_notes = [n for n in playready_notes if n.startswith("Widevine")]
+    playready_note_list = [n for n in playready_notes if n.startswith("PlayReady")]
+    widevine_attempted = any(n.startswith("Widevine-diagnostiek:") for n in widevine_notes)
+    widevine_failed = any(
+        n.startswith("Widevine: geen sleutels")
+        or n.startswith("Widevine: sleutels ophalen mislukt")
+        or n.startswith("Widevine: manifest niet leesbaar")
+        or n.startswith("Widevine: device niet gevonden")
+        for n in widevine_notes
+    )
+    playready_failed = any(
+        n.startswith("PlayReady: geen sleutels")
+        or n.startswith("PlayReady: manifest niet leesbaar")
+        or n.startswith("PlayReady: geen licentie-headers")
+        or n.startswith("PlayReady: geen device")
+        or n.startswith("PlayReady-licentie mislukt")
+        for n in playready_note_list
+    )
+    if widevine_attempted and not widevine_failed and added_keys:
+        key_source = "widevine"
+    elif added_keys:
+        key_source = "playready"
+    else:
+        key_source = None
+    if widevine_attempted and not widevine_failed:
+        widevine_status = "ok"
+    elif widevine_failed:
+        widevine_status = "fail"
+    else:
+        widevine_status = "skip"
+    if key_source == "playready":
+        playready_status = "ok"
+        if widevine_attempted and widevine_failed:
+            pass
+        elif not widevine_attempted:
+            widevine_status = "skip"
+    elif playready_failed:
+        playready_status = "fail"
+    elif playready_note_list and widevine_attempted and not widevine_failed:
+        playready_status = "skip"
+    elif playready_note_list:
+        playready_status = "unknown"
+    else:
+        playready_status = "skip" if widevine_status in ("ok", "fail") else "skip"
+    try:
+        final_tokens = shlex.split(command, posix=True)
+        final_args = final_tokens[1:] if final_tokens else []
+    except ValueError:
+        final_args = argv
+    job.key_kids = decryption_key_kids(final_args)
+    job.key_value_kids = decryption_key_value_kids(final_args)
+    key_count = len(job.key_value_kids) or len(added_keys)
+    no_drm_tracks = any("geen versleutelde tracks" in n.lower() for n in playready_note_list)
+    has_drm_signal = (
+        widevine_attempted
+        or bool(added_keys)
+        or bool(job.key_value_kids)
+        or any(n.startswith("PlayReady") and not no_drm_tracks for n in playready_note_list)
+        or widevine_failed
+    )
+    if has_drm_signal:
+        job.drm_info = {
+            "widevine": widevine_status,
+            "playready": playready_status,
+            "keys": key_count,
+            "key_source": key_source,
+        }
+    else:
+        job.drm_info = None
     if added_keys:
+        label = "Widevine-sleutels toegevoegd" if key_source == "widevine" else "PlayReady-sleutels toegevoegd"
         message = (
-            "[webserver] PlayReady-sleutels toegevoegd ("
+            "[webserver] " + label + " ("
             + str(len(added_keys))
             + "): "
             + ", ".join(added_keys)
@@ -6048,9 +8090,11 @@ def enqueue_job(
         + kids
         + "; key-value-set="
         + keys_with_value
-        + "; PlayReady-added="
+        + "; added-kids="
         + (",".join(added_keys) or "-")
-        + "; PlayReady-notes="
+        + "; key-source="
+        + (key_source or "-")
+        + "; notes="
         + str(len(playready_notes))
         + "\n"
     )
@@ -6069,11 +8113,35 @@ def enqueue_job(
     return job
 
 
+def sole_available_selector(job, kind):
+    tracks = [
+        str(item.get("track") or "").strip()
+        for item in (getattr(job.streams, "available", {}).get(kind) or [])
+        if isinstance(item, dict) and str(item.get("track") or "").strip()
+    ]
+    tracks = [value for value in dict.fromkeys(tracks) if value]
+    if len(tracks) == 1:
+        return selector_for_tracks(tracks)
+    return None
+
+
 def requeue_without_stream_selectors(job):
     if getattr(job, "auto_selection_retry", False) or not stream_selectors(job.argv):
         return None
+    selectors = {}
+    audio_selector = str(stream_selectors(job.argv).get("audio") or "").strip()
+    missing_audio = bool(
+        getattr(job, "selected_streams_seen", False)
+        and audio_selector
+        and audio_selector.lower() != "all"
+        and not getattr(job.streams, "audio", [])
+    )
+    if missing_audio:
+        sole = sole_available_selector(job, "audio")
+        if sole:
+            selectors["audio"] = sole
     try:
-        command = rewrite_stream_selectors(job.command, {})
+        command = rewrite_stream_selectors(job.command, selectors)
         argv = parse_command(command, title_override=job.title_override)
     except ValueError:
         return None
@@ -6082,12 +8150,15 @@ def requeue_without_stream_selectors(job):
         argv,
         queue=True,
         title_override=job.title_override,
-        probe_now=True,
+        probe_now=not selectors,
         license_auth=getattr(job, "license_auth", None),
     )
     if retried is not None:
         retried.auto_selection_retry = True
-        retried.detail = "Geen match voor de gekozen streams; kies streams in de wachtrij."
+        if selectors:
+            retried.detail = "Geen audiomatch; enige beschikbare audiotrack automatisch geselecteerd."
+        else:
+            retried.detail = "Geen match voor de gekozen streams; kies streams in de wachtrij."
     return retried
 
 
@@ -6152,13 +8223,24 @@ def enqueue_youtube_job(
 def create_job():
     data = request.get_json(silent=True) or {}
     command = str(data.get("command", ""))
+    queue = data.get("queue")
+    queue_value = None if queue is None else bool(queue)
+    if is_unshackle_command(command):
+        try:
+            options = parse_unshackle_command(command)
+            job = enqueue_unshackle_job(queue=queue_value, **options)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if job is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        return jsonify(job.info()), 201
+
     title_override = title_from_meta(data.get("meta"))
     try:
         argv = parse_command(command, title_override=title_override)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    queue = data.get("queue")
     job = enqueue_job(
         command,
         argv,
@@ -6166,6 +8248,31 @@ def create_job():
         title_override=title_override,
         license_auth=normalize_license_auth(data.get("license_auth")),
     )
+    if job is None:
+        return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+    return jsonify(job.info()), 201
+
+
+@app.post("/api/unshackle/jobs")
+def create_unshackle_job():
+    data = request.get_json(silent=True) or {}
+    try:
+        job = enqueue_unshackle_job(
+            data.get("service", "NF"),
+            data.get("title") or data.get("id"),
+            remote=None if data.get("remote") is None else bool(data.get("remote")),
+            local_proxy=None
+            if data.get("local_proxy") is None
+            else bool(data.get("local_proxy")),
+            queue=None if data.get("queue") is None else bool(data.get("queue")),
+            wanted=data.get("wanted") or data.get("episode"),
+            audio_langs=data.get("audio_langs") or data.get("al"),
+            subtitle_langs=data.get("subtitle_langs") or data.get("sl"),
+            quality=data.get("quality") or data.get("q"),
+            display_title=data.get("display_title") or data.get("name"),
+        )
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     if job is None:
         return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
     return jsonify(job.info()), 201
@@ -6213,6 +8320,28 @@ def extension_submit():
     token = str(data.get("token", ""))
     if not EXT_TOKEN or token != EXT_TOKEN:
         return jsonify({"error": "Ongeldige token"}), 401
+
+    if str(data.get("kind", "")).lower() == "unshackle":
+        unshackle = data.get("unshackle") if isinstance(data.get("unshackle"), dict) else data
+        try:
+            job = enqueue_unshackle_job(
+                unshackle.get("service") or "NF",
+                unshackle.get("title") or unshackle.get("id"),
+                remote=unshackle.get("remote"),
+                local_proxy=unshackle.get("local_proxy"),
+                queue=None if data.get("queue") is None else bool(data.get("queue")),
+                wanted=unshackle.get("wanted") or unshackle.get("episode"),
+                audio_langs=unshackle.get("audio_langs") or unshackle.get("al"),
+                subtitle_langs=unshackle.get("subtitle_langs") or unshackle.get("sl"),
+                quality=unshackle.get("quality") or unshackle.get("q"),
+                display_title=unshackle.get("display_title")
+                or display_title_from_meta(data.get("meta")),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if job is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        return jsonify({"ok": True, "id": job.id, "kind": "unshackle"}), 201
 
     if str(data.get("kind", "")).lower() == "youtube":
         youtube = data.get("youtube") if isinstance(data.get("youtube"), dict) else data
@@ -6263,7 +8392,7 @@ def all_job_infos():
         items = [job.info() for job in _jobs.values()]
     seen = {item.get("id") for item in items}
     for path in LOG_DIR.glob("*.json"):
-        info = read_archived_info(path.stem)
+        info = read_archived_info(job_id_from_log_name(path.name))
         if info and info.get("id") not in seen:
             items.append(info)
             seen.add(info.get("id"))
@@ -6295,7 +8424,7 @@ def clear_jobs():
             path
             for pattern in ("*.log", "*.json")
             for path in LOG_DIR.glob(pattern)
-            if path.stem not in running_ids
+            if job_id_from_log_name(path.name) not in running_ids
         ]
     for path in stale_paths:
         try:
@@ -6502,7 +8631,7 @@ def delete_job(job_id):
                 cleanup()
             del _jobs[job_id]
     cleanup_job_artifacts(job_id, job)
-    for path in (log_file_path(job_id), metadata_file_path(job_id)):
+    for path in (job_log_paths(job_id) + [find_metadata_file(job_id)]):
         try:
             path.unlink()
         except OSError:
@@ -6517,25 +8646,51 @@ def job_detail(job_id):
 
 @app.get("/api/jobs/<job_id>/log")
 def job_log_text(job_id):
-    job = get_job(job_id)
+    if not valid_job_id(job_id):
+        abort(404)
+    job = _jobs.get(job_id)
+    info = None
+    if job is not None:
+        info = job.info()
+    else:
+        archived = read_archived_info(job_id)
+        if archived is not None:
+            info = ArchivedJob(archived).info()
     text = ""
-    path = log_file_path(job_id)
+    path = find_log_file(job_id)
     if path.is_file():
         try:
             with path.open("r", encoding="utf-8", errors="replace") as handle:
                 text = handle.read()
         except OSError:
             text = ""
-    return jsonify({"log": text, "info": job.info()})
+    if info is None and not text:
+        abort(404)
+    if info is None:
+        info = {"id": job_id, "status": "unknown", "archived": True}
+    return jsonify({"log": text, "info": info})
 
 
 @app.get("/api/jobs/<job_id>/stream")
 def job_stream(job_id):
-    job = get_job(job_id)
+    if not valid_job_id(job_id):
+        abort(404)
+    job = _jobs.get(job_id)
+    archived = None
+    if job is None:
+        archived_info = read_archived_info(job_id)
+        if archived_info is not None:
+            archived = ArchivedJob(archived_info)
+        elif find_log_file(job_id).is_file():
+            archived = ArchivedJob({"id": job_id, "status": "unknown", "archived": True})
+        else:
+            abort(404)
+    elif job.status in ("done", "failed", "cancelled"):
+        archived = ArchivedJob(job.info())
 
     def generate():
-        if isinstance(job, ArchivedJob):
-            path = log_file_path(job_id)
+        if archived is not None:
+            path = find_log_file(job_id)
             if path.is_file():
                 try:
                     with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -6543,8 +8698,8 @@ def job_stream(job_id):
                             yield "data: " + json.dumps({"line": line}, ensure_ascii=False) + "\n\n"
                 except OSError:
                     pass
-            yield "event: status\ndata: " + json.dumps(job.info(), ensure_ascii=False) + "\n\n"
-            yield "event: end\ndata: " + json.dumps(job.info(), ensure_ascii=False) + "\n\n"
+            yield "event: status\ndata: " + json.dumps(archived.info(), ensure_ascii=False) + "\n\n"
+            yield "event: end\ndata: " + json.dumps(archived.info(), ensure_ascii=False) + "\n\n"
             return
         while True:
             try:
@@ -6711,6 +8866,27 @@ def retry_job(job_id):
     if job.status != "failed":
         return jsonify({"error": "Alleen gefaalde taken kunnen opnieuw"}), 409
     info = job.info()
+    if info.get("engine") == "unshackle":
+        unshackle = info.get("unshackle") or {}
+        try:
+            retried = enqueue_unshackle_job(
+                unshackle.get("service", "NF"),
+                unshackle.get("title"),
+                remote=unshackle.get("remote"),
+                local_proxy=unshackle.get("local_proxy"),
+                queue=True,
+                wanted=unshackle.get("wanted"),
+                audio_langs=unshackle.get("audio_langs"),
+                subtitle_langs=unshackle.get("subtitle_langs"),
+                quality=unshackle.get("quality"),
+                display_title=unshackle.get("display_title"),
+            )
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if retried is None:
+            return jsonify({"error": f"Maximaal {MAX_CONCURRENT} gelijktijdige taken"}), 429
+        activate_queue(job_kind(retried))
+        return jsonify(retried.info()), 201
     if info.get("kind") == "youtube":
         youtube = info.get("youtube") or {}
         try:

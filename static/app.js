@@ -23,10 +23,21 @@ const filesEl = document.getElementById('files');
 const fileCount = document.getElementById('file-count');
 const refreshFilesBtn = document.getElementById('refreshFiles');
 const tabButtons = Array.from(document.querySelectorAll('.tab'));
+const keyDbBtn = document.getElementById('keyDb');
+const keyDbList = document.getElementById('keyDbList');
+const keyDbError = document.getElementById('keyDbError');
+const keyDbProvidersEl = document.getElementById('keyDbProviders');
+const refreshKeyDbBtn = document.getElementById('refreshKeyDb');
 const tabPanels = {
   ndl: document.getElementById('panel-ndl'),
-  youtube: document.getElementById('panel-youtube')
+  youtube: document.getElementById('panel-youtube'),
+  terminal: document.getElementById('panel-terminal'),
+  keys: document.getElementById('panel-keys')
 };
+const terminalFrame = document.getElementById('terminal-frame');
+const terminalHint = document.getElementById('terminal-hint');
+const terminalLinkWrap = document.getElementById('terminal-link-wrap');
+const terminalLink = document.getElementById('terminal-link');
 
 const youtubeUrlEl = document.getElementById('youtube-url');
 const youtubeTitleEl = document.getElementById('youtube-title');
@@ -47,7 +58,10 @@ const TR = value => (window.tr ? window.tr(value) : value);
 let activeJobId = null;
 let lastJobs = [];
 let lastFiles = [];
+let keyDbData = null;
+let keyDbProviderFilter = 'all';
 let activeTab = 'ndl';
+let terminalLoaded = false;
 let editingJobId = null;
 const queueDrafts = {};
 const collapsedJobs = new Set();
@@ -70,6 +84,31 @@ function statusClass(job) {
   if (job.status === 'done') return 'ok';
   if (job.status === 'failed') return 'err';
   return '';
+}
+
+function providerLabel(provider) {
+  const labels = {
+    'vrt-max': 'VRT MAX',
+    netflix: 'Netflix',
+    streamz: 'Streamz',
+    'vtm-go': 'VTM GO',
+    'play-tv': 'Play.tv',
+    'prime-video': 'Prime Video',
+    'disney-plus': 'Disney+',
+    youtube: 'VideoHub',
+    other: 'Overig'
+  };
+  return labels[provider] || '';
+}
+
+function providerBadge(job) {
+  const label = providerLabel(job && job.provider);
+  if (!label) return null;
+  const badge = document.createElement('span');
+  badge.className = `chip provider provider-${(job.provider || 'other').replace(/[^a-z0-9-]/g, '')}`;
+  badge.textContent = label;
+  badge.title = label;
+  return badge;
 }
 
 function formatBytes(bytes) {
@@ -166,10 +205,44 @@ function renderJobItem(job, isFinishedList) {
   const pctTop = document.createElement('span');
   pctTop.className = `job-pct${job.progress == null ? '' : ' has-value'}`;
   pctTop.textContent = job.progress == null ? T('common.dash') : `${job.progress}%`;
-  top.append(toggle, title, phase, pctTop);
+  const provider = providerBadge(job);
+  top.append(toggle, title);
+  if (provider) top.append(provider);
+  top.append(phase, pctTop);
   const details = document.createElement('div');
   details.className = 'job-details';
   details.hidden = collapsed;
+  const drm = job.drm || null;
+  if (drm) {
+    const row = document.createElement('div');
+    row.className = 'drm-status-row';
+    const mk = (label, state) => {
+      const item = document.createElement('span');
+      item.className = `drm-chip ${state || 'skip'}`;
+      const icon = document.createElement('span');
+      icon.className = 'drm-icon';
+      icon.textContent = state === 'ok' ? '\u2714' : state === 'fail' ? '\u2716' : '\u2013';
+      const text = document.createElement('span');
+      text.textContent = label;
+      item.append(icon, text);
+      return item;
+    };
+    const keyCount = Math.max(Number(drm.keys) || 0, (job.keys || []).length);
+    const overall = (drm.widevine === 'ok' || drm.playready === 'ok' || keyCount > 0)
+      ? 'ok'
+      : ((drm.widevine === 'fail' || drm.playready === 'fail') ? 'fail' : 'skip');
+    row.append(mk('DRM', overall), mk('Widevine', drm.widevine), mk('PlayReady', drm.playready));
+    const keysChip = document.createElement('span');
+    keysChip.className = `drm-chip keys ${keyCount > 0 ? 'ok' : 'fail'}`;
+    const kIcon = document.createElement('span');
+    kIcon.className = 'drm-icon';
+    kIcon.textContent = keyCount > 0 ? '\u2714' : '\u2716';
+    const kText = document.createElement('span');
+    kText.textContent = `${T('job.keys')}: ${keyCount}`;
+    keysChip.append(kIcon, kText);
+    row.append(keysChip);
+    details.append(row);
+  }
   const meta = document.createElement('div');
   meta.className = 'job-meta';
   const time = document.createElement('span');
@@ -234,10 +307,8 @@ function renderJobItem(job, isFinishedList) {
   if (streamBlock) details.append(streamBlock);
   const activeBlock = window.renderActiveStream ? window.renderActiveStream(job) : null;
   if (activeBlock) details.append(activeBlock);
-  if (job.kind === 'youtube') {
-    const progressBlock = window.renderStreamProgress ? window.renderStreamProgress(job) : null;
-    if (progressBlock) details.append(progressBlock);
-  }
+  const progressBlock = window.renderStreamProgress ? window.renderStreamProgress(job) : null;
+  if (progressBlock) details.append(progressBlock);
   li.append(top, details);
   return li;
 }
@@ -836,7 +907,10 @@ function renderQueueList(jobs, kind, panel, listEl, countEl) {
         removeBtn.disabled = false;
       }
     };
-    row.append(title, phase);
+    row.append(title);
+    const provider = providerBadge(job);
+    if (provider) row.append(provider);
+    row.append(phase);
     const editBtn = document.createElement('button');
     editBtn.className = 'btn tiny subtle';
     editBtn.textContent = kind === 'youtube' ? T('youtube.editAction') : T('action.editStreams');
@@ -860,7 +934,8 @@ function renderQueue(jobs) {
 }
 
 function renderFiles(files) {
-  const visible = files.filter(file => (file.kind || 'ndl') === activeTab);
+  const fileKind = activeTab === 'youtube' ? 'youtube' : 'ndl';
+  const visible = files.filter(file => (file.kind || 'ndl') === fileKind);
   filesEl.innerHTML = '';
   fileCount.textContent = visible.length ? `(${visible.length})` : '';
   if (!visible.length) {
@@ -943,8 +1018,214 @@ function showYoutubeError(message) {
   if (youtubeErrorEl) youtubeErrorEl.textContent = message || '';
 }
 
+async function ensureTerminal() {
+  if (terminalLoaded || !terminalFrame || !terminalHint) return;
+  try {
+    const config = await api('/api/terminal/config');
+    if (!config.enabled) {
+      terminalHint.textContent = T('terminal.disabled');
+      terminalHint.hidden = false;
+      return;
+    }
+    const url = config.url || `${window.location.protocol}//${window.location.hostname}:${config.port || 7681}/`;
+    terminalFrame.src = url;
+    terminalFrame.hidden = false;
+    if (terminalLink && terminalLinkWrap) {
+      terminalLink.href = url;
+      terminalLink.textContent = url;
+      terminalLinkWrap.hidden = false;
+    }
+    terminalLoaded = true;
+  } catch (e) {
+    terminalHint.textContent = e.message;
+    terminalHint.hidden = false;
+  }
+}
+
+function providerOrderIndex(provider) {
+  const order = ['netflix', 'streamz', 'vtm-go', 'play-tv', 'prime-video', 'disney-plus', 'vrt-max', 'youtube', 'other'];
+  return order.indexOf(provider) !== -1 ? order.indexOf(provider) : order.length;
+}
+
+function providerMatches(item, provider) {
+  return String((item && item.provider) || 'other') === provider;
+}
+
+function sortKeyDbTitles(entries, provider) {
+  const sorted = entries.slice();
+  if (provider === 'all') {
+    sorted.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+    return sorted;
+  }
+  const filtered = sorted
+    .filter(entry => (entry.keys || []).some(item => providerMatches(item, provider)))
+    .map(entry => ({
+      ...entry,
+      keys: (entry.keys || []).filter(item => providerMatches(item, provider)),
+    }));
+  filtered.sort((a, b) => {
+    const pa = providerOrderIndex(String((a.keys[0] && a.keys[0].provider) || 'other'));
+    const pb = providerOrderIndex(String((b.keys[0] && b.keys[0].provider) || 'other'));
+    if (pa !== pb) return pa - pb;
+    return String(a.title || '').localeCompare(String(b.title || ''));
+  });
+  return filtered;
+}
+
+function renderKeyDbProviders(data) {
+  if (!keyDbProvidersEl) return;
+  keyDbProvidersEl.textContent = '';
+  const titles = Array.isArray(data && data.titles) ? data.titles : [];
+  const providers = new Set(['all']);
+  titles.forEach(entry => {
+    (entry.keys || []).forEach(item => {
+      const p = String((item && item.provider) || 'other');
+      if (p) providers.add(p);
+    });
+  });
+  const order = ['netflix', 'streamz', 'vtm-go', 'play-tv', 'prime-video', 'disney-plus', 'vrt-max', 'youtube', 'other'];
+  const sorted = [...providers].filter(p => p !== 'all').sort((a, b) => providerOrderIndex(a) - providerOrderIndex(b) || a.localeCompare(b));
+
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = `btn subtle key-db-filter${keyDbProviderFilter === 'all' ? ' active' : ''}`;
+  allBtn.textContent = T('keyDb.all');
+  allBtn.title = T('keyDb.all');
+  allBtn.onclick = () => {
+    keyDbProviderFilter = 'all';
+    renderKeyDb(keyDbData);
+  };
+  keyDbProvidersEl.append(allBtn);
+
+  sorted.forEach(provider => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn subtle key-db-filter${keyDbProviderFilter === provider ? ' active' : ''}`;
+    btn.textContent = providerLabel(provider);
+    btn.title = providerLabel(provider);
+    btn.onclick = () => {
+      keyDbProviderFilter = provider;
+      renderKeyDb(keyDbData);
+    };
+    keyDbProvidersEl.append(btn);
+  });
+}
+
+const KEY_DB_COPY_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
+
+function keyDbCopyButton(value, label) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn subtle tiny key-db-copy';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.innerHTML = KEY_DB_COPY_ICON;
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      btn.title = T('action.copied');
+      btn.textContent = T('action.copied');
+      setTimeout(() => {
+        btn.title = label;
+        btn.innerHTML = KEY_DB_COPY_ICON;
+      }, 1200);
+    } catch (e) {
+      if (keyDbError) keyDbError.textContent = TR(e.message) || e.message;
+    }
+  });
+  return btn;
+}
+
+function renderKeyDb(data) {
+  if (!keyDbList) return;
+  keyDbData = data;
+  renderKeyDbProviders(data);
+  keyDbList.textContent = '';
+  const titles = sortKeyDbTitles(Array.isArray(data && data.titles) ? data.titles : [], keyDbProviderFilter);
+  if (!titles.length) {
+    const empty = document.createElement('li');
+    empty.className = 'empty';
+    empty.textContent = T('keyDb.empty');
+    keyDbList.append(empty);
+    return;
+  }
+  titles.forEach(entry => {
+    const title = String((entry && entry.title) || '');
+    const keys = (entry && entry.keys) || [];
+    const li = document.createElement('li');
+    li.className = 'key-db-item';
+    const card = document.createElement('details');
+    card.className = 'key-db-card';
+    const head = document.createElement('summary');
+    head.className = 'key-db-head';
+    const name = document.createElement('span');
+    name.className = 'key-db-title';
+    name.textContent = title;
+    const count = document.createElement('span');
+    count.className = 'key-db-count';
+    count.textContent = String(keys.length);
+    head.append(name);
+    const providers = new Set();
+    keys.forEach(item => {
+      providers.add(String((item && item.provider) || 'other'));
+    });
+    providers.forEach(p => head.append(providerBadge({provider: p})));
+    head.append(count);
+    card.append(head);
+    const body = document.createElement('div');
+    body.className = 'key-db-body';
+    const manifests = [...new Set(keys.map(item => String((item && item.manifest) || '').trim()).filter(Boolean))];
+    manifests.forEach(manifest => {
+      const row = document.createElement('div');
+      row.className = 'key-db-row key-db-manifest-row';
+      const label = document.createElement('span');
+      label.className = 'key-db-manifest-label';
+      label.textContent = T('keyDb.manifest');
+      const value = document.createElement('span');
+      value.className = 'key-db-manifest';
+      value.textContent = manifest;
+      value.title = manifest;
+      row.append(label, value, keyDbCopyButton(manifest, T('keyDb.copyManifest')));
+      body.append(row);
+    });
+    keys.forEach(item => {
+      const kid = String((item && item.kid) || '');
+      const key = String((item && item.key) || '');
+      const provider = String((item && item.provider) || 'other');
+      const pair = `${kid}:${key}`;
+      const row = document.createElement('div');
+      row.className = 'key-db-row';
+      const value = document.createElement('span');
+      value.className = 'key-db-value';
+      value.textContent = `${kid}:${key}`;
+      const providerLabelEl = document.createElement('span');
+      const providerText = providerLabel(provider);
+      if (providerText) {
+        providerLabelEl.className = 'key-db-provider';
+        providerLabelEl.textContent = providerText;
+        providerLabelEl.title = providerText;
+      }
+      row.append(value, providerLabelEl, keyDbCopyButton(pair, T('keyDb.copyKey')));
+      body.append(row);
+    });
+    card.append(body);
+    li.append(card);
+    keyDbList.append(li);
+  });
+}
+
+async function refreshKeyDb() {
+  try {
+    const data = await api('/api/keys');
+    if (keyDbError) keyDbError.textContent = '';
+    renderKeyDb(data);
+  } catch (e) {
+    if (keyDbError) keyDbError.textContent = TR(e.message) || e.message;
+  }
+}
+
 function switchTab(name) {
-  const target = name === 'youtube' ? 'youtube' : 'ndl';
+  const target = ['youtube', 'terminal', 'keys'].includes(name) ? name : 'ndl';
   activeTab = target;
   tabButtons.forEach(button => {
     const active = button.dataset.tab === target;
@@ -955,6 +1236,8 @@ function switchTab(name) {
     if (panel) panel.hidden = key !== target;
   });
   try { localStorage.setItem('streamstudio-tab', target); } catch (e) {}
+  if (target === 'terminal') ensureTerminal();
+  if (target === 'keys') refreshKeyDb();
   busyPage = 0;
   finishedPage = 0;
   renderJobs(lastJobs);
@@ -1017,6 +1300,8 @@ async function submitYoutube(queue) {
 tabButtons.forEach(button => {
   button.onclick = () => switchTab(button.dataset.tab);
 });
+if (keyDbBtn) keyDbBtn.onclick = () => switchTab('keys');
+if (refreshKeyDbBtn) refreshKeyDbBtn.onclick = () => refreshKeyDb();
 youtubeStartBtn.onclick = () => submitYoutube(false);
 youtubeQueueBtn.onclick = () => submitYoutube(true);
 youtubeSubtitlesEl.addEventListener('change', syncYoutubeSubtitleLangs);

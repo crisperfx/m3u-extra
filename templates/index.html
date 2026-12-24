@@ -22,6 +22,7 @@
     </div>
     <div class="topbar-actions">
       <a class="btn subtle top-link" href="/options" data-i18n="action.options">Opties</a>
+      <button type="button" id="keyDb" class="btn subtle top-link" data-i18n="action.keyDb">DB</button>
       <button type="button" id="language" class="lang-select" data-i18n-aria-label="language.label" aria-label="Taal">NL</button>
       <div id="health" class="chip" data-i18n="health.connecting">verbinden...</div>
     </div>
@@ -31,6 +32,7 @@
     <div class="tabs" role="tablist" aria-label="Download engine">
       <button type="button" class="tab active" id="tab-ndl" data-tab="ndl" role="tab" aria-selected="true" data-i18n="tab.ndl">Streamhub</button>
       <button type="button" class="tab" id="tab-youtube" data-tab="youtube" role="tab" aria-selected="false" data-i18n="tab.youtube">VideoHub</button>
+      <button type="button" class="tab" id="tab-terminal" data-tab="terminal" role="tab" aria-selected="false" data-i18n="tab.terminal">Terminal</button>
     </div>
 
     <section class="panel command-panel tab-panel" id="panel-ndl" role="tabpanel" aria-labelledby="tab-ndl">
@@ -40,7 +42,7 @@
           <h2 data-i18n="panel.command">Commando</h2>
         </div>
       </div>
-      <textarea id="command" spellcheck="false" data-i18n-placeholder="command.placeholder" placeholder='N_m3u8DL-RE.exe "https://.../index.mpd" --save-name "Naam" -H "Referer: https://..." --key KID:KEY -M format=mkv'></textarea>
+      <textarea id="command" spellcheck="false" data-i18n-placeholder="command.placeholder" placeholder='N_m3u8DL-RE.exe "https://.../index.mpd" --save-name "Naam" -H "Referer: https://..." --key KID:KEY -M format=mkv&#10;of&#10;unshackle dl -q 720p -al nl -sl en,nl,fr --skip-subtitle-errors --remote --local-proxy -w S02E05 --no-folder NF 80218003'></textarea>
       <div class="toolbar">
         <button id="start" class="btn primary" data-i18n="action.start">Start download</button>
         <button id="queueJob" class="btn subtle" data-i18n="action.queue">In wachtrij</button>
@@ -50,7 +52,7 @@
       <p id="error" class="error"></p>
       <details class="hint">
         <summary data-i18n="hint.title">Hoe werkt dit?</summary>
-        <p data-i18n-html="hint.body">Plak het volledige commando. <code>N_m3u8DL-RE.exe</code> wordt automatisch door de Linux-versie vervangen. Bestanden komen in <code>/downloads/&lt;titel&gt;/</code> terecht. Gebruik <strong>Log ↗</strong> om het live logboek te openen; taken die via de extensie starten verschijnen hier vanzelf.</p>
+        <p data-i18n-html="hint.body">Plak een volledig <code>N_m3u8DL-RE.exe</code>- of <code>unshackle dl</code>-commando. De Linux-versie wordt automatisch gekozen en onbekende opties worden geweigerd. Bestanden komen in <code>/downloads/</code> terecht. Gebruik <strong>Log ↗</strong> om het live logboek te openen; lopende taken verschijnen hier vanzelf.</p>
       </details>
     </section>
 
@@ -121,7 +123,37 @@
       </details>
     </section>
 
+    <section class="panel command-panel tab-panel" id="panel-terminal" role="tabpanel" aria-labelledby="tab-terminal" hidden>
+      <div class="panel-head">
+        <div>
+          <span class="eyebrow" data-i18n="panel.debugHint">Diagnose</span>
+          <h2 data-i18n="panel.terminal">Unshackle-terminal</h2>
+        </div>
+      </div>
+      <p id="terminal-hint" class="error" hidden></p>
+      <p id="terminal-link-wrap" class="hint" hidden><a id="terminal-link" class="btn subtle" href="#" target="_blank" rel="noopener">Open terminal</a></p>
+      <iframe id="terminal-frame" class="terminal-frame" title="Unshackle terminal" allow="clipboard-read; clipboard-write" hidden></iframe>
+      <details class="hint">
+        <summary data-i18n="terminal.hintTitle">Hoe werkt dit?</summary>
+        <p data-i18n="terminal.hintBody">De terminal start in /unshackle. Gebruik bijvoorbeeld `python -m unshackle --help` om de NF-service rechtstreeks te testen.</p>
+      </details>
+    </section>
+
+    <section class="panel command-panel tab-panel" id="panel-keys" role="tabpanel" aria-labelledby="keyDb" hidden>
+      <div class="panel-head">
+        <div>
+          <span class="eyebrow" data-i18n="panel.keyDbHint">Opgeslagen sleutels</span>
+          <h2 data-i18n="panel.keyDb">Sleuteldatabase</h2>
+        </div>
+        <button id="refreshKeyDb" class="btn subtle" data-i18n="action.refresh">Vernieuwen</button>
+      </div>
+      <div id="keyDbProviders" class="key-db-providers" aria-label="Sorteer op provider"></div>
+      <p id="keyDbError" class="error"></p>
+      <ul id="keyDbList" class="list"></ul>
+    </section>
+
     <section class="panel queue-panel" id="queuePanel" hidden>
+
       <div class="panel-head">
         <div>
           <span class="eyebrow" data-i18n="panel.queueHint">Wachtend</span>

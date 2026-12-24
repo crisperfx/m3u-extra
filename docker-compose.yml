@@ -5,15 +5,21 @@ services:
     container_name: ndl-web
     ports:
       - "8000:8000"
+      - "${TERMINAL_PORT:-7681}:${TERMINAL_PORT:-7681}"
     volumes:
       - ./downloads:/downloads
       - ./settings:/settings
+      - "${UNSHACKLE_DIR:-./unshackle}:/unshackle"
     environment:
       TZ: Europe/Brussels
       MAX_CONCURRENT: "3"
       SETTINGS_DIR: /settings
       YOUTUBE_COOKIES_FILE: ${YOUTUBE_COOKIES_FILE:-/settings/youtube-cookies.txt}
       YOUTUBE_PROXY: ${YOUTUBE_PROXY:-}
+      UNSHACKLE_BINARY: ${UNSHACKLE_BINARY:-/usr/local/bin/unshackle}
+      SHAKA_PACKAGER_BINARY: ${SHAKA_PACKAGER_BINARY:-/usr/local/bin/shaka-packager}
+      UNSHACKLE_REMOTE: ${UNSHACKLE_REMOTE:-true}
+      UNSHACKLE_LOCAL_PROXY: ${UNSHACKLE_LOCAL_PROXY:-true}
       PLAYREADY_DEVICE: ${PLAYREADY_DEVICE:-/settings/playready.prd}
       WIDEVINE_DEVICE: ${WIDEVINE_DEVICE:-/settings/device.wvd}
       WIDEVINE_SERVICE_CERTIFICATE: ${WIDEVINE_SERVICE_CERTIFICATE:-/settings/widevine-service-cert.b64}
@@ -21,7 +27,23 @@ services:
       WIDEVINE_PROBE_DELAY: ${WIDEVINE_PROBE_DELAY:-2}
       PLAYREADY_LICENSE_URL: ${PLAYREADY_LICENSE_URL:-}
       PLAYREADY_LICENSE_HEADERS: ${PLAYREADY_LICENSE_HEADERS:-}
+      NETFLIX_CONFIG: ${NETFLIX_CONFIG:-/settings/netflix.yaml}
+      NETFLIX_SERVICE_CERTIFICATE: ${NETFLIX_SERVICE_CERTIFICATE:-}
+      NETFLIX_FLOW: ${NETFLIX_FLOW:-auto}
+      NETFLIX_DRM_SYSTEM: ${NETFLIX_DRM_SYSTEM:-}
+      NETFLIX_ESN: ${NETFLIX_ESN:-}
+      NETFLIX_BROWSER: ${NETFLIX_BROWSER:-}
+      NETFLIX_BROWSER_MODE: ${NETFLIX_BROWSER_MODE:-unshackle}
+      NETFLIX_PROFILES: ${NETFLIX_PROFILES:-}
+      NETFLIX_COOKIES: ${NETFLIX_COOKIES:-}
+      NETFLIX_EMAIL: ${NETFLIX_EMAIL:-}
+      NETFLIX_PASSWORD: ${NETFLIX_PASSWORD:-}
+      NETFLIX_OTP: ${NETFLIX_OTP:-}
+      NETFLIX_PHONE_MODE: ${NETFLIX_PHONE_MODE:-cadmium}
+      NETFLIX_PHONE_MANIFEST_ENDPOINT: ${NETFLIX_PHONE_MANIFEST_ENDPOINT:-}
       WEB_USER: ${WEB_USER:-}
       WEB_PASSWORD: ${WEB_PASSWORD:-}
+      TERMINAL_PORT: ${TERMINAL_PORT:-7681}
+      TERMINAL_PUBLIC_URL: ${TERMINAL_PUBLIC_URL:-}
       EXT_TOKEN: ${EXT_TOKEN:-}
     restart: unless-stopped
