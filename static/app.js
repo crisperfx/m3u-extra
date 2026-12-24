@@ -227,17 +227,18 @@ function renderJobItem(job, isFinishedList) {
       item.append(icon, text);
       return item;
     };
-    const overall = (drm.widevine === 'ok' || drm.playready === 'ok' || (drm.keys || 0) > 0)
+    const keyCount = Math.max(Number(drm.keys) || 0, (job.keys || []).length);
+    const overall = (drm.widevine === 'ok' || drm.playready === 'ok' || keyCount > 0)
       ? 'ok'
       : ((drm.widevine === 'fail' || drm.playready === 'fail') ? 'fail' : 'skip');
     row.append(mk('DRM', overall), mk('Widevine', drm.widevine), mk('PlayReady', drm.playready));
     const keysChip = document.createElement('span');
-    keysChip.className = `drm-chip keys ${(drm.keys || 0) > 0 ? 'ok' : 'fail'}`;
+    keysChip.className = `drm-chip keys ${keyCount > 0 ? 'ok' : 'fail'}`;
     const kIcon = document.createElement('span');
     kIcon.className = 'drm-icon';
-    kIcon.textContent = (drm.keys || 0) > 0 ? '\u2714' : '\u2716';
+    kIcon.textContent = keyCount > 0 ? '\u2714' : '\u2716';
     const kText = document.createElement('span');
-    kText.textContent = `${T('job.keys')}: ${drm.keys || 0}`;
+    kText.textContent = `${T('job.keys')}: ${keyCount}`;
     keysChip.append(kIcon, kText);
     row.append(keysChip);
     details.append(row);

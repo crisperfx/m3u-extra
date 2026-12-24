@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.127-dev"
-APP_DISPLAY_VERSION = "2.0.127-dev"
+APP_VERSION = "2.0.128-dev"
+APP_DISPLAY_VERSION = "2.0.128-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -268,15 +268,53 @@ def metadata_file_path(job_id):
     return LOG_DIR / f"{job_id}.json"
 
 
+def find_job_file(job_id, suffix):
+    canonical = LOG_DIR / f"{job_id}{suffix}"
+    if canonical.is_file():
+        return canonical
+    if not valid_job_id(job_id):
+        return canonical
+    candidates = [
+        path
+        for path in LOG_DIR.glob(f"{job_id} *{suffix}")
+        if path.is_file()
+    ]
+    if not candidates:
+        return canonical
+    return max(candidates, key=lambda path: path.stat().st_mtime)
+
+
+def find_log_file(job_id):
+    return find_job_file(job_id, ".log")
+
+
+def find_metadata_file(job_id):
+    return find_job_file(job_id, ".json")
+
+
+def job_log_paths(job_id):
+    canonical = log_file_path(job_id)
+    if not valid_job_id(job_id):
+        return [canonical]
+    return [canonical] + sorted(
+        (path for path in LOG_DIR.glob(f"{job_id} *.log") if path.is_file()),
+        key=lambda path: path.stat().st_mtime,
+    )
+
+
 def valid_job_id(job_id):
     return bool(JOB_ID_PATTERN.match(job_id or ""))
+
+
+def job_id_from_log_name(name):
+    return Path(str(name or "").split(" ", 1)[0]).stem
 
 
 def read_archived_info(job_id):
     if not valid_job_id(job_id):
         return None
     try:
-        return json.loads(metadata_file_path(job_id).read_text(encoding="utf-8"))
+        return json.loads(find_metadata_file(job_id).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -620,6 +658,26 @@ def load_key_db():
         if len(raw_keys) != len(clean_keys) or set(raw_keys) != set(clean_keys):
             _write_key_db(db)
         return db
+
+
+def key_db_keys_for_job(title, manifest=None):
+    wanted_title = clean_key_db_title(title)
+    wanted_manifest = clean_key_db_manifest(manifest)
+    db = load_key_db()
+    pairs = {}
+    for stored_title, items in db["titles"].items():
+        title_match = bool(wanted_title) and clean_key_db_title(stored_title) == wanted_title
+        for item in items:
+            if not title_match and not (
+                wanted_manifest
+                and clean_key_db_manifest(item.get("manifest")) == wanted_manifest
+            ):
+                continue
+            kid = normalize_kid(item.get("kid"))
+            key = str(item.get("key") or "").strip().lower()
+            if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
+                pairs[kid] = key
+    return pairs
 
 
 BINARY_NAMES = {"N_m3u8DL-RE", "N_m3u8DL-RE.exe"}
@@ -7580,7 +7638,14 @@ class UnshackleJob(Job):
         self.title = display
         self.title_override = display
         new_paths = [
-            path for path in DOWNLOAD_DIR.rglob("*") if path not in self._before_paths
+            path
+            for path in DOWNLOAD_DIR.rglob("*")
+            if path not in self._before_paths
+            and LOG_DIR not in path.parents
+            and not any(
+                part in HIDDEN_DIRS or part.startswith(".")
+                for part in path.relative_to(DOWNLOAD_DIR).parts
+            )
         ]
         renamed = []
         for path in sorted(new_paths, key=lambda item: len(item.parts), reverse=True):
@@ -7880,6 +7945,24 @@ def enqueue_job(
             command = augmented
         except ValueError:
             added_keys = []
+    stored_keys = key_db_keys_for_job(
+        title_override or extract_title(argv), extract_manifest_url(argv)
+    )
+    if stored_keys:
+        present = decryption_key_map(argv)
+        missing = {
+            kid: key for kid, key in sorted(stored_keys.items()) if kid not in present
+        }
+        if missing:
+            additions = "".join(
+                f' --key "{kid}:{key}"' for kid, key in missing.items()
+            )
+            command = command.rstrip() + additions
+            argv = list(argv) + [
+                part
+                for kid, key in missing.items()
+                for part in ("--key", f"{kid}:{key}")
+            ]
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
     if probe_now is None:
@@ -8302,7 +8385,7 @@ def all_job_infos():
         items = [job.info() for job in _jobs.values()]
     seen = {item.get("id") for item in items}
     for path in LOG_DIR.glob("*.json"):
-        info = read_archived_info(path.stem)
+        info = read_archived_info(job_id_from_log_name(path.name))
         if info and info.get("id") not in seen:
             items.append(info)
             seen.add(info.get("id"))
@@ -8334,7 +8417,7 @@ def clear_jobs():
             path
             for pattern in ("*.log", "*.json")
             for path in LOG_DIR.glob(pattern)
-            if path.stem not in running_ids
+            if job_id_from_log_name(path.name) not in running_ids
         ]
     for path in stale_paths:
         try:
@@ -8541,7 +8624,7 @@ def delete_job(job_id):
                 cleanup()
             del _jobs[job_id]
     cleanup_job_artifacts(job_id, job)
-    for path in (log_file_path(job_id), metadata_file_path(job_id)):
+    for path in (job_log_paths(job_id) + [find_metadata_file(job_id)]):
         try:
             path.unlink()
         except OSError:
@@ -8567,7 +8650,7 @@ def job_log_text(job_id):
         if archived is not None:
             info = ArchivedJob(archived).info()
     text = ""
-    path = log_file_path(job_id)
+    path = find_log_file(job_id)
     if path.is_file():
         try:
             with path.open("r", encoding="utf-8", errors="replace") as handle:
@@ -8591,7 +8674,7 @@ def job_stream(job_id):
         archived_info = read_archived_info(job_id)
         if archived_info is not None:
             archived = ArchivedJob(archived_info)
-        elif log_file_path(job_id).is_file():
+        elif find_log_file(job_id).is_file():
             archived = ArchivedJob({"id": job_id, "status": "unknown", "archived": True})
         else:
             abort(404)
@@ -8600,7 +8683,7 @@ def job_stream(job_id):
 
     def generate():
         if archived is not None:
-            path = log_file_path(job_id)
+            path = find_log_file(job_id)
             if path.is_file():
                 try:
                     with path.open("r", encoding="utf-8", errors="replace") as handle:

@@ -435,6 +435,77 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(data["info"]["id"], job.id)
         self.assertEqual(data["info"]["status"], "running")
 
+    def test_tagged_archived_log_and_metadata_remain_readable(self):
+        job_id = "abc123def456"
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            app_module, "LOG_DIR", Path(directory)
+        ):
+            logs = Path(directory)
+            (logs / f"{job_id} CrFX.log").write_text(
+                "INFO : Tagged line\n", encoding="utf-8"
+            )
+            (logs / f"{job_id} CrFX.json").write_text(
+                json.dumps({"id": job_id, "status": "done", "archived": True}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                app_module.find_log_file(job_id).name, f"{job_id} CrFX.log"
+            )
+            self.assertEqual(
+                app_module.find_metadata_file(job_id).name, f"{job_id} CrFX.json"
+            )
+            self.assertEqual(
+                [path.name for path in app_module.job_log_paths(job_id)],
+                [f"{job_id}.log", f"{job_id} CrFX.log"],
+            )
+            self.assertEqual(app_module.read_archived_info(job_id)["id"], job_id)
+            self.assertIn(job_id, [item["id"] for item in app_module.all_job_infos()])
+            with app_module.app.test_client() as client:
+                self.assertIn(
+                    "Tagged line",
+                    client.get(f"/api/jobs/{job_id}/log").get_json()["log"],
+                )
+                self.assertIn(
+                    "Tagged line",
+                    client.get(f"/api/jobs/{job_id}/stream").get_data(as_text=True),
+                )
+                self.assertEqual(client.get(f"/log/{job_id}").status_code, 200)
+                self.assertEqual(client.delete("/api/jobs").status_code, 200)
+            self.assertFalse((logs / f"{job_id} CrFX.log").exists())
+            self.assertFalse((logs / f"{job_id} CrFX.json").exists())
+
+    def test_unshackle_tags_leave_hidden_log_dir_untouched(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            logs = root / ".logs"
+            logs.mkdir()
+            job_id = "abc123def456"
+            log_file = logs / f"{job_id}.log"
+            meta_file = logs / f"{job_id}.json"
+            log_file.write_text("INFO : Keep me\n", encoding="utf-8")
+            meta_file.write_text(json.dumps({"id": job_id}), encoding="utf-8")
+            output = root / "Film.mkv"
+            output.write_bytes(b"x")
+            job = app_module.UnshackleJob(
+                ["N_m3u8DL-RE", "https://example.com/index.mpd"],
+                "test",
+                "Film",
+                None,
+                None,
+            )
+            with (
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", logs),
+                mock.patch.object(
+                    app_module, "load_settings", return_value={"uploader_tag": "CrFX"}
+                ),
+            ):
+                job.apply_unshackle_tags()
+            self.assertTrue(log_file.is_file())
+            self.assertEqual(log_file.read_text(encoding="utf-8"), "INFO : Keep me\n")
+            self.assertTrue(meta_file.is_file())
+            self.assertTrue((root / "Film CrFX.mkv").is_file())
+
     def test_clear_history_preserves_probe_job_logs(self):
         job = app_module.Job("N_m3u8DL-RE probe", ["N_m3u8DL-RE"], probe_streams=True)
         job.status = "needs_selection"
@@ -835,6 +906,19 @@ class KeyDatabaseTests(unittest.TestCase):
         item = app_module.load_key_db()["titles"]["Runtime Film"][0]
         self.assertEqual(item["kid"], self.KID_TWO)
         self.assertEqual(item["manifest"], m3u8)
+
+    def test_key_db_keys_for_job_matches_title_or_manifest(self):
+        mpd = "https://cdn.example.com/vod/manifest.mpd"
+        app_module.save_key_pair("VRT Film", self.KID, self.KEY, manifest=mpd)
+        app_module.save_key_pair("Andere Film", self.KID_TWO, self.KEY_TWO)
+        self.assertEqual(
+            app_module.key_db_keys_for_job("VRT Film"), {self.KID: self.KEY}
+        )
+        self.assertEqual(
+            app_module.key_db_keys_for_job("Andere Titel", manifest=mpd),
+            {self.KID: self.KEY},
+        )
+        self.assertEqual(app_module.key_db_keys_for_job("Onbekend", manifest=""), {})
 
 
 class PlayReadyResolverTests(unittest.TestCase):
@@ -4021,6 +4105,34 @@ class JobStreamEditTests(unittest.TestCase):
         self.addCleanup(job.close_log)
         self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
         self.assertIn("--mux-import", job.argv)
+
+    def test_enqueue_job_attaches_stored_key_db_keys_to_command_and_argv(self):
+        kid = "e315a0db6aae3454b95b8de43f650393"
+        key = "0123456789abcdef0123456789abcdef"
+        mpd = "https://cdn.example.com/vod/manifest.mpd"
+        command = f'N_m3u8DL-RE "{mpd}" --save-name "VRT Film"'
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(
+                app_module, "KEY_DB_FILE", Path(directory) / "keys.json"
+            ):
+                app_module.save_key_pair("VRT Film", kid, key, manifest=mpd)
+                with (
+                    mock.patch.object(app_module, "_jobs", {}),
+                    mock.patch.object(
+                        app_module,
+                        "augment_command_with_playready_keys",
+                        return_value=(command, [], []),
+                    ),
+                    mock.patch.object(app_module, "write_archived_info"),
+                ):
+                    job = app_module.enqueue_job(
+                        command, app_module.parse_command(command), queue=True
+                    )
+        self.addCleanup(job.close_log)
+        self.addCleanup(lambda: app_module.log_file_path(job.id).unlink(missing_ok=True))
+        self.assertIn(f'--key "{kid}:{key}"', job.command)
+        self.assertIn(f"{kid}:{key}", job.argv)
+        self.assertEqual(job.decryption_keys.get(kid), key)
 
     def test_probe_argv_adds_skip_download_and_selects_all_without_filters(self):
         argv = ["N_m3u8DL-RE", "https://example.com/index.mpd"]
