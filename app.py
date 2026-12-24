@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 
+import yaml
+
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file
 from netflix_drm import (
     detect_title_id,
@@ -34,7 +36,7 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.2-dev"
+APP_VERSION = "2.0.3.3-dev"
 APP_DISPLAY_VERSION = "2.0.3.2-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
@@ -56,6 +58,9 @@ FFPROBE_BINARY = (
 )
 MP4DECRYPT_BINARY = os.environ.get("MP4DECRYPT_BINARY", "/usr/local/bin/mp4decrypt")
 UNSHACKLE_BINARY = os.environ.get("UNSHACKLE_BINARY", "/usr/local/bin/unshackle")
+UNSHACKLE_CONFIG_FILE = Path(
+    os.environ.get("UNSHACKLE_CONFIG_FILE", "/unshackle/unshackle.yaml")
+)
 SHAKA_PACKAGER_BINARY = os.environ.get(
     "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
 )
@@ -7130,6 +7135,53 @@ def get_settings():
 @app.post("/api/settings")
 def update_settings():
     return jsonify(save_settings(request.get_json(silent=True) or {}))
+
+
+def load_unshackle_config():
+    path = UNSHACKLE_CONFIG_FILE
+    if not path.exists():
+        return {"path": str(path), "exists": False, "data": {}}
+    raw = path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ValueError("unshackle.yaml moet een YAML-object (mapping) zijn")
+    return {"path": str(path), "exists": True, "data": data}
+
+
+def save_unshackle_config(data):
+    if not isinstance(data, dict):
+        raise ValueError("Configuratie moet een YAML-object zijn")
+    path = UNSHACKLE_CONFIG_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = yaml.safe_dump(
+        data,
+        sort_keys=False,
+        allow_unicode=True,
+        default_flow_style=False,
+        width=4096,
+    )
+    path.write_text(text, encoding="utf-8")
+    return {"path": str(path), "exists": True, "data": data}
+
+
+@app.get("/api/unshackle/config")
+def get_unshackle_config():
+    try:
+        return jsonify(load_unshackle_config())
+    except Exception as exc:
+        return jsonify({"error": str(exc), "path": str(UNSHACKLE_CONFIG_FILE), "exists": UNSHACKLE_CONFIG_FILE.exists()}), 400
+
+
+@app.post("/api/unshackle/config")
+def update_unshackle_config():
+    payload = request.get_json(silent=True) or {}
+    data = payload.get("data")
+    try:
+        return jsonify(save_unshackle_config(data))
+    except Exception as exc:
+        return jsonify({"error": str(exc)}), 400
 
 
 @app.get("/api/keys")

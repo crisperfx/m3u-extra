@@ -5213,7 +5213,11 @@ class StaticAssetTests(unittest.TestCase):
         js = app_module.STATIC_DIR.joinpath("options.js").read_text(encoding="utf-8")
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
-        self.assertEqual(html.count('class="options-group"'), 6)
+        self.assertEqual(html.count('class="options-group"'), 7)
+        self.assertIn('data-options-tab="app"', html)
+        self.assertIn('data-options-tab="unshackle"', html)
+        self.assertIn('id="unshackleConfigEditor"', html)
+        self.assertIn('id="saveUnshackleConfig"', html)
         self.assertIn('class="options-actions"', html)
         self.assertIn('data-i18n="options.subtitle">Instellingen</span>', html)
         self.assertIn('class="option-item', html)
@@ -6974,3 +6978,33 @@ class UnshackleJobTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class UnshackleConfigTests(unittest.TestCase):
+    def test_unshackle_config_endpoints(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "unshackle.yaml"
+            with mock.patch.object(app_module, "UNSHACKLE_CONFIG_FILE", cfg):
+                client = app_module.app.test_client()
+                response = client.get("/api/unshackle/config")
+                self.assertEqual(response.status_code, 200)
+                data = response.get_json()
+                self.assertFalse(data["exists"])
+                self.assertEqual(data["data"], {})
+
+                payload = {"data": {"services": {"NETFLIX": {"enabled": True, "username": "u"}}, "count": 2}}
+                response = client.post("/api/unshackle/config", json=payload)
+                self.assertEqual(response.status_code, 200)
+                saved = response.get_json()
+                self.assertTrue(saved["exists"])
+                self.assertEqual(saved["data"]["services"]["NETFLIX"]["username"], "u")
+
+                response = client.get("/api/unshackle/config")
+                data = response.get_json()
+                self.assertTrue(data["exists"])
+                self.assertEqual(data["data"]["count"], 2)
+                self.assertEqual(
+                    yaml.safe_load(cfg.read_text(encoding="utf-8"))["services"]["NETFLIX"]["enabled"],
+                    True,
+                )

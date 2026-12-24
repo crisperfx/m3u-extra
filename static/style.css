@@ -540,3 +540,30 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+.options-tabs { margin: 0 0 16px; }
+.options-tab-panel[hidden] { display: none !important; }
+.yaml-editor { display: grid; gap: 12px; }
+.yaml-group { border: 1px solid var(--line); border-radius: 14px; padding: 14px; background: rgba(8,12,21,.35); }
+.yaml-group-title { margin: 0 0 10px; font-size: 13px; color: var(--text); }
+.yaml-group-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.yaml-fields { display: grid; gap: 10px; }
+.yaml-field { display: grid; gap: 6px; }
+.yaml-field-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.yaml-label { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.yaml-input, .yaml-select, .yaml-textarea { width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(8,12,21,.8); color: var(--text); font: inherit; font-size: 12px; }
+.yaml-textarea { min-height: 84px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.yaml-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.yaml-list { display: grid; gap: 8px; }
+.yaml-list-item { display: flex; align-items: flex-start; gap: 8px; }
+.yaml-list-item > .yaml-input, .yaml-list-item > .yaml-select, .yaml-list-item > .yaml-textarea, .yaml-list-item > .yaml-group, .yaml-list-item > .yaml-map { flex: 1 1 auto; min-width: 0; }
+.yaml-map { display: grid; gap: 8px; }
+.yaml-map-row { display: grid; grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.yaml-empty { color: var(--muted); font-size: 12px; padding: 8px 0; }
+.yaml-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.yaml-btn { white-space: nowrap; }
+@media (max-width: 720px) {
+  .yaml-field-row { align-items: flex-start; flex-direction: column; }
+  .yaml-map-row { grid-template-columns: 1fr; }
+  .yaml-list-item { flex-direction: column; align-items: stretch; }
+}
