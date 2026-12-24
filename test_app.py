@@ -6650,6 +6650,61 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("self.append_log(cleaned + \"\\n\")", source)
         self.assertIn("nonlocal last_logged", source)
 
+    def test_unshackle_live_output_is_saved_to_job_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            read_fd, write_fd = os.pipe()
+            os.write(
+                write_fd,
+                (
+                    "\r⠋ Loading Service Config...\r"
+                    "\r⠙ Loading Service Config...\r"
+                    "ESN: NFCDIE-03-TEST\n"
+                    "Using server CDM (PlayReady); no local CDM required\n"
+                    "1 Video\n"
+                    "└── [H.264, SDR] | en | 1280x720 @ 1452 kb/s\n"
+                    + "━" * 30 + " • 00:10 • 1.2 MB/s\r"
+                    + "━" * 40 + " • 00:10 • Downloaded\r"
+                    "Multiplexing to output.mkv\n"
+                    "Processed all titles\n"
+                ).encode("utf-8"),
+            )
+            os.close(write_fd)
+
+            class FakeProc:
+                def __init__(self, fd):
+                    self.stdout = mock.Mock()
+                    self.stdout.fileno.return_value = fd
+
+                def wait(self):
+                    return 0
+
+            with (
+                mock.patch.object(app_module, "pty", None),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(
+                    app_module.subprocess, "Popen", side_effect=lambda *a, **kw: FakeProc(read_fd)
+                ),
+            ):
+                job = app_module.UnshackleJob(
+                    ["/usr/local/bin/unshackle", "dl", "NF", "80218003"], "NF", "80218003", True, True
+                )
+                job._run()
+            os.close(read_fd)
+            text = (root / f"{job.id}.log").read_text(encoding="utf-8")
+            self.assertIn("Loading Service Config...\n", text)
+            self.assertIn("Using server CDM (PlayReady); no local CDM required\n", text)
+            self.assertIn("1 Video\n", text)
+            self.assertIn("└── [H.264, SDR] | en | 1280x720 @ 1452 kb/s\n", text)
+            self.assertIn("00:10 • Downloaded\n", text)
+            self.assertIn("Multiplexing to output.mkv\n", text)
+            self.assertIn("Processed all titles\n", text)
+            self.assertEqual(text.count("Loading Service Config..."), 1)
+            self.assertNotIn("ESN:", text)
+            self.assertNotIn("1.2 MB/s", text)
+
 
 if __name__ == "__main__":
     unittest.main()

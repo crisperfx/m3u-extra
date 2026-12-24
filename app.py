@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.125-dev"
-APP_DISPLAY_VERSION = "2.0.125-dev"
+APP_VERSION = "2.0.126-dev"
+APP_DISPLAY_VERSION = "2.0.126-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7583,20 +7583,33 @@ class UnshackleJob(Job):
                 cleaned = clean_log_line(line).strip()
                 if not cleaned:
                     return
-                if is_unshackle_status_line(line):
+                self.observe_unshackle(line)
+                status_text = SPINNER_CHAR_PATTERN.sub("", cleaned).strip()
+                if UNSHACKLE_SENSITIVE_PATTERN.match(status_text) or KEY_PAIR_PATTERN.fullmatch(status_text):
                     return
+                if is_unshackle_status_line(line):
+                    cleaned = status_text
                 important = re.match(
                     r"^(?:Multiplexing|Track downloads finished|Processed all titles)\b",
                     cleaned,
                     re.I,
                 )
-                self.observe_unshackle(line)
-                if (
-                    not important
-                    and (is_unshackle_live_line(line) or is_unshackle_status_line(line))
-                ):
-                    return
-                if cleaned == last_logged:
+                if not important and is_unshackle_live_line(line):
+                    progress = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
+                    if progress:
+                        state = re.sub(r"\s+", " ", progress.group(3).strip())
+                        if state.lower() not in {item.lower() for item in UNSHACKLE_TERMINAL_STATES}:
+                            return
+                        cleaned = " • ".join(
+                            part.strip() for part in (progress.group(2), state) if part.strip()
+                        )
+                    elif not (
+                        UNSHACKLE_GROUP_PATTERN.match(cleaned)
+                        or UNSHACKLE_BRANCH_PATTERN.match(cleaned)
+                    ):
+                        return
+                cleaned = SPINNER_CHAR_PATTERN.sub("", cleaned).strip()
+                if not cleaned or cleaned == last_logged:
                     return
                 last_logged = cleaned
                 self.append_log(cleaned + "\n")
