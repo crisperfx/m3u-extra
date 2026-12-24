@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.126-dev"
-APP_DISPLAY_VERSION = "2.0.126-dev"
+APP_VERSION = "2.0.127-dev"
+APP_DISPLAY_VERSION = "2.0.127-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -387,6 +387,46 @@ _queue_pump_lock = threading.Lock()
 _queue_pump_active = {"ndl": False, "youtube": False}
 
 _KEY_DB_HEX_RE = re.compile(r"[0-9a-f]{32}")
+_KEY_DB_MANIFEST_OPTIONS = {
+    "--key", "--save-dir", "--save-name", "--save-title", "--sub-file",
+    "--header", "--log-file-path", "--ffmpeg-binary-path", "--decryption-binary-path",
+    "--referer", "--user-agent",
+}
+
+
+def clean_key_db_manifest(value):
+    manifest = " ".join(str(value or "").split())[:2000]
+    if any(ord(ch) < 32 for ch in manifest):
+        return ""
+    return manifest
+
+
+def extract_manifest_url(command_or_argv):
+    if isinstance(command_or_argv, (list, tuple)):
+        tokens = [str(token) for token in command_or_argv]
+    else:
+        try:
+            tokens = shlex.split(str(command_or_argv or ""), posix=True)
+        except ValueError:
+            tokens = []
+    start = 1 if tokens and Path(tokens[0]).name in BINARY_NAMES else 0
+    index = start
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token.startswith("-"):
+            if token in _KEY_DB_MANIFEST_OPTIONS:
+                index += 1
+            continue
+        candidate = token.strip()
+        if _MANIFEST_URL_RE.fullmatch(candidate):
+            lowered = candidate.lower()
+            if any(marker in lowered for marker in (".asmx", "getplaybackresources", "/license", "/licence")):
+                continue
+            return clean_key_db_manifest(_clean_manifest_url(candidate))
+        if candidate.lower().endswith((".mpd", ".m3u8", ".ism")):
+            return clean_key_db_manifest(candidate)
+    return ""
 
 
 def clean_key_db_title(value):
@@ -439,6 +479,7 @@ def _read_key_db():
                     "key": key,
                     "source": clean_key_db_title(entry.get("source")) or "onbekend",
                     "provider": normalize_provider(entry.get("provider")) or "other",
+                    "manifest": clean_key_db_manifest(entry.get("manifest")),
                     "updated_at": updated_at,
                 }
             )
@@ -466,18 +507,22 @@ def _write_key_db(db):
         pass
 
 
-def save_key_pairs(title, pairs, source="onbekend", provider=None):
+def save_key_pairs(title, pairs, source="onbekend", provider=None, manifest=None):
     title = clean_key_db_title(title)
     if not title or not isinstance(pairs, dict):
         return False
     source = clean_key_db_title(source) or "onbekend"
     provider = normalize_provider(provider) or "other"
+    manifest = clean_key_db_manifest(manifest)
     updates = {}
     for raw_kid, raw_key in pairs.items():
         kid = normalize_kid(raw_kid)
         key = str(raw_key or "").strip().lower()
         if _KEY_DB_HEX_RE.fullmatch(kid) and _KEY_DB_HEX_RE.fullmatch(key):
-            updates[kid] = {"key": key, "source": source, "provider": provider, "updated_at": time.time()}
+            update = {"key": key, "source": source, "provider": provider, "updated_at": time.time()}
+            if manifest:
+                update["manifest"] = manifest
+            updates[kid] = update
     if not updates:
         return False
     with _key_db_lock:
@@ -495,9 +540,12 @@ def save_key_pairs(title, pairs, source="onbekend", provider=None):
         changed = False
         for kid, update in updates.items():
             pair = (kid, update["key"])
-            if pair in pairs:
-                continue
             existing = kid_index.get(kid)
+            if pair in pairs:
+                if manifest and existing and existing[1].get("manifest") != manifest:
+                    existing[1]["manifest"] = manifest
+                    changed = True
+                continue
             if existing:
                 stored_title, item = existing
                 pairs.discard((kid, item["key"]))
@@ -525,11 +573,11 @@ def save_key_pairs(title, pairs, source="onbekend", provider=None):
         return changed
 
 
-def save_key_pair(title, kid, key, source="onbekend", provider=None):
-    return save_key_pairs(title, {kid: key}, source, provider)
+def save_key_pair(title, kid, key, source="onbekend", provider=None, manifest=None):
+    return save_key_pairs(title, {kid: key}, source, provider, manifest)
 
 
-def save_command_key_pairs(command, title=None, source="onbekend", provider=None):
+def save_command_key_pairs(command, title=None, source="onbekend", provider=None, manifest=None):
     try:
         tokens = shlex.split(str(command or ""), posix=True)
     except ValueError:
@@ -539,7 +587,8 @@ def save_command_key_pairs(command, title=None, source="onbekend", provider=None
     title = clean_key_db_title(title) or clean_key_db_title(extract_title(tokens[1:]))
     if provider is None:
         provider = detect_provider(command=command, argv=tokens[1:]) or "other"
-    return save_key_pairs(title, decryption_key_map(tokens[1:]), source, provider)
+    manifest = clean_key_db_manifest(manifest) or extract_manifest_url(tokens)
+    return save_key_pairs(title, decryption_key_map(tokens[1:]), source, provider, manifest)
 
 
 def load_key_db():
@@ -6185,6 +6234,7 @@ class Job:
             self.decryption_keys,
             source="pre-manifest",
             provider=self.provider,
+            manifest=extract_manifest_url(argv),
         )
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self._kid_checks = set()
@@ -6225,7 +6275,14 @@ class Job:
             self.decryption_keys[kid] = key
             self.key_value_kids[kid] = key
             self.key_kids.add(kid)
-            save_key_pair(self.title_override or self.title, kid, key, source="runtime", provider=self.provider)
+            save_key_pair(
+                self.title_override or self.title,
+                kid,
+                key,
+                source="runtime",
+                provider=self.provider,
+                manifest=extract_manifest_url(self.argv),
+            )
 
     def info(self):
         return {

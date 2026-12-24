@@ -770,6 +770,72 @@ class KeyDatabaseTests(unittest.TestCase):
         self.assertEqual(payload["titles"][1]["keys"][0]["provider"], "netflix")
         self.assertEqual(client.get("/api/keys/vcard?title=Film").status_code, 404)
 
+    def test_extract_manifest_url_from_dash_hls_and_command(self):
+        mpd = "https://cdn.example.com/vod/manifest.mpd?token=abc"
+        m3u8 = "https://dssott.com/abc/master.m3u8?a=1&r=2&v=3&hash=4&e=5"
+        self.assertEqual(
+            app_module.extract_manifest_url(
+                f'N_m3u8DL-RE.exe "{mpd}" --key {self.KID}:{self.KEY}'
+            ),
+            mpd,
+        )
+        self.assertEqual(
+            app_module.extract_manifest_url(
+                [
+                    "N_m3u8DL-RE.exe",
+                    "--header",
+                    "Authorization: Bearer xxx",
+                    m3u8,
+                ]
+            ),
+            "https://dssott.com/abc/master.m3u8?e=5",
+        )
+        self.assertEqual(
+            app_module.extract_manifest_url(
+                'N_m3u8DL-RE.exe "https://example.com/api/GetPlaybackResources?title=x" '
+                f'--key {self.KID}:{self.KEY}'
+            ),
+            "",
+        )
+        self.assertEqual(app_module.extract_manifest_url(""), "")
+        self.assertEqual(app_module.extract_manifest_url('N_m3u8DL-RE.exe "https://example.com/a.mpd\x00"'), "")
+
+    def test_key_db_stores_manifest_and_exposes_it_in_api(self):
+        mpd = "https://cdn.example.com/vod/manifest.mpd?token=abc"
+        command = (
+            f'N_m3u8DL-RE.exe "{mpd}" --save-name "Film" '
+            f"--key {self.KID}:{self.KEY} --key {self.KID_TWO}:{self.KEY_TWO}"
+        )
+        app_module.save_command_key_pairs(command, "Film")
+        db = app_module.load_key_db()
+        self.assertEqual(
+            [item["manifest"] for item in db["titles"]["Film"]],
+            [mpd, mpd],
+        )
+        payload = app_module.app.test_client().get("/api/keys").get_json()
+        self.assertEqual(
+            [item["manifest"] for item in payload["titles"][0]["keys"]],
+            [mpd, mpd],
+        )
+
+    def test_manifest_is_backfilled_on_existing_pair_and_runtime_key(self):
+        app_module.save_key_pair("Film", self.KID, self.KEY)
+        self.assertEqual(app_module.load_key_db()["titles"]["Film"][0]["manifest"], "")
+        m3u8 = "https://cdn.example.com/hls/master.m3u8?token=xyz"
+        command = (
+            f'N_m3u8DL-RE.exe "{m3u8}" --save-name "Film" '
+            f"--key {self.KID}:{self.KEY}"
+        )
+        app_module.save_command_key_pairs(command, "Film")
+        self.assertEqual(
+            app_module.load_key_db()["titles"]["Film"][0]["manifest"], m3u8
+        )
+        job = app_module.Job(command, shlex.split(command), title_override="Runtime Film")
+        job.add_decryption_key(self.KID_TWO.upper(), self.KEY_TWO.upper())
+        item = app_module.load_key_db()["titles"]["Runtime Film"][0]
+        self.assertEqual(item["kid"], self.KID_TWO)
+        self.assertEqual(item["manifest"], m3u8)
+
 
 class PlayReadyResolverTests(unittest.TestCase):
     BASE = 'N_m3u8DL-RE.exe "https://example.com/index.mpd"'
@@ -4729,6 +4795,14 @@ class StaticAssetTests(unittest.TestCase):
         self.assertNotIn("setAttribute('open'", js)
         self.assertIn("'action.keyDb'", i18n)
         self.assertIn("provider-netflix", css)
+        self.assertIn("KEY_DB_COPY_ICON", js)
+        self.assertIn("keyDbCopyButton(manifest, T('keyDb.copyManifest'))", js)
+        self.assertIn("keyDbCopyButton(pair, T('keyDb.copyKey'))", js)
+        self.assertIn("'keyDb.manifest':", i18n)
+        self.assertIn("'keyDb.copyKey':", i18n)
+        self.assertIn("'keyDb.copyManifest':", i18n)
+        self.assertIn(".key-db-manifest-row", css)
+        self.assertIn(".key-db-copy", css)
 
     def test_provider_detection_and_badge_markers(self):
         self.assertEqual(app_module.detect_provider(service="NF"), "netflix")

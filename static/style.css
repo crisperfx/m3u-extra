@@ -364,6 +364,10 @@ pre {
   padding: 8px; border-radius: 9px; background: rgba(6, 10, 20, .35);
 }
 .key-db-value { flex: 1 1 320px; min-width: 0; font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; word-break: break-all; }
+.key-db-manifest-row { background: rgba(124, 140, 255, .08); }
+.key-db-manifest-label { flex: 0 0 auto; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--accent-2); }
+.key-db-manifest { flex: 1 1 240px; min-width: 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; word-break: break-all; }
+.key-db-copy { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; min-width: 26px; min-height: 26px; padding: 4px 7px; }
 .key-vcard { flex: 0 0 auto; padding: 4px 8px; font-size: 10px; }
 .job-phase { font-size: 11px; color: var(--accent-2); white-space: nowrap; }
 .job-pct { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }

@@ -1110,6 +1110,31 @@ function renderKeyDbProviders(data) {
   });
 }
 
+const KEY_DB_COPY_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
+
+function keyDbCopyButton(value, label) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'btn subtle tiny key-db-copy';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.innerHTML = KEY_DB_COPY_ICON;
+  btn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      btn.title = T('action.copied');
+      btn.textContent = T('action.copied');
+      setTimeout(() => {
+        btn.title = label;
+        btn.innerHTML = KEY_DB_COPY_ICON;
+      }, 1200);
+    } catch (e) {
+      if (keyDbError) keyDbError.textContent = TR(e.message) || e.message;
+    }
+  });
+  return btn;
+}
+
 function renderKeyDb(data) {
   if (!keyDbList) return;
   keyDbData = data;
@@ -1148,10 +1173,25 @@ function renderKeyDb(data) {
     card.append(head);
     const body = document.createElement('div');
     body.className = 'key-db-body';
+    const manifests = [...new Set(keys.map(item => String((item && item.manifest) || '').trim()).filter(Boolean))];
+    manifests.forEach(manifest => {
+      const row = document.createElement('div');
+      row.className = 'key-db-row key-db-manifest-row';
+      const label = document.createElement('span');
+      label.className = 'key-db-manifest-label';
+      label.textContent = T('keyDb.manifest');
+      const value = document.createElement('span');
+      value.className = 'key-db-manifest';
+      value.textContent = manifest;
+      value.title = manifest;
+      row.append(label, value, keyDbCopyButton(manifest, T('keyDb.copyManifest')));
+      body.append(row);
+    });
     keys.forEach(item => {
       const kid = String((item && item.kid) || '');
       const key = String((item && item.key) || '');
       const provider = String((item && item.provider) || 'other');
+      const pair = `${kid}:${key}`;
       const row = document.createElement('div');
       row.className = 'key-db-row';
       const value = document.createElement('span');
@@ -1164,7 +1204,7 @@ function renderKeyDb(data) {
         providerLabelEl.textContent = providerText;
         providerLabelEl.title = providerText;
       }
-      row.append(value, providerLabelEl);
+      row.append(value, providerLabelEl, keyDbCopyButton(pair, T('keyDb.copyKey')));
       body.append(row);
     });
     card.append(body);
