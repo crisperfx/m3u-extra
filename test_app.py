@@ -6906,6 +6906,71 @@ class UnshackleJobTests(unittest.TestCase):
             self.assertNotIn("ESN:", text)
             self.assertNotIn("1.2 MB/s", text)
 
+    def test_unshackle_spinner_frames_and_repeated_status_blocks_are_not_logged(self):
+        block = (
+            "from vault API\n"
+            "1 Video\n"
+            "└── [H.264, SDR] | it | 1280x720 @ 1824 kb/s | playready-h264mpl31-dash\n"
+            + "━" * 30 + " • 00:00 • Downloaded\n"
+            "2 Audio\n"
+            "├── [DD+] | it | 5.1, Atmos, JOC 16 | 768 kb/s | Italian\n"
+            + "━" * 30 + " • 00:58 • Downloaded\n"
+            "7 Subtitles\n"
+            "├── [VTT] | nl | Dutch\n"
+            + "━" * 30 + " • 01:08 • Downloaded\n"
+            "2 Chapters\n"
+            "├── 00:00:00.000\n"
+            "└── 01:40:33.000 | Credits\n"
+            "1 Attachment\n"
+            "└── thumbnail | image/jpeg | 81978595\n"
+            "└── 000000000a6c63450000000000000000:7c9250bbc12f4d0365d0b984b48dbb46\n"
+        )
+        spin = "".join(
+            f"Multiplexing... {ch} {'━' * 40} • {eta} •\r"
+            for ch, eta in (
+                ("⠋", "--:--"), ("⠙", "--:--"), ("⠹", "00:12"),
+                ("⠸", "00:10"), ("⠼", "00:10"), ("⠴", "00:10"),
+            )
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            read_fd, write_fd = os.pipe()
+            os.write(write_fd, (block * 3 + spin + "Multiplexing to output.mkv\nProcessed all titles\n").encode("utf-8"))
+            os.close(write_fd)
+
+            class FakeProc:
+                def __init__(self, fd):
+                    self.stdout = mock.Mock()
+                    self.stdout.fileno.return_value = fd
+
+                def wait(self):
+                    return 0
+
+            with (
+                mock.patch.object(app_module, "pty", None),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(app_module, "load_settings", return_value={}),
+                mock.patch.object(
+                    app_module.subprocess, "Popen", side_effect=lambda *a, **kw: FakeProc(read_fd)
+                ),
+            ):
+                job = app_module.UnshackleJob(
+                    ["/usr/local/bin/unshackle", "dl", "NF", "80218003"], "NF", "80218003", True, True
+                )
+                job._run()
+            os.close(read_fd)
+            text = (root / f"{job.id}.log").read_text(encoding="utf-8")
+            self.assertEqual(text.count("from vault API"), 1)
+            self.assertEqual(text.count("1 Video"), 1)
+            self.assertEqual(text.count("01:08 • Downloaded"), 1)
+            self.assertEqual(text.count("└── thumbnail | image/jpeg | 81978595"), 1)
+            self.assertNotIn("Multiplexing...", text)
+            self.assertNotIn("00:12", text)
+            self.assertNotIn("--:--", text)
+            self.assertIn("Multiplexing to output.mkv\n", text)
+            self.assertIn("Processed all titles\n", text)
+
 
 if __name__ == "__main__":
     unittest.main()

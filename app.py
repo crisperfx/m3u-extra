@@ -34,8 +34,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.128-dev"
-APP_DISPLAY_VERSION = "2.0.128-dev"
+APP_VERSION = "2.0.129-dev"
+APP_DISPLAY_VERSION = "2.0.129-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -697,6 +697,9 @@ UNSHACKLE_GROUP_PATTERN = re.compile(
 UNSHACKLE_BRANCH_PATTERN = re.compile(r"^\s*(?:[│┃\s]*[├└][─═-]{1,}\s*)(.+)$")
 UNSHACKLE_TRACK_PROGRESS_PATTERN = re.compile(
     r"([━╸╺\-─]{6,})\s*•\s*([^•]+?)\s*•\s*(.+)$"
+)
+UNSHACKLE_SPINNER_FRAME_PATTERN = re.compile(
+    r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|[━╸╺─]{4,}|•\s*(?:\d{2}:\d{2}|--:--)\s*•"
 )
 UNSHACKLE_TERMINAL_STATES = {"Downloaded", "Decrypted", "SKIPPED", "Merging", "LICENSED"}
 TIMESTAMP_PATTERN = re.compile(r"(?=\d{2}:\d{2}:\d{2}\.\d{3}\s)")
@@ -7696,6 +7699,7 @@ class UnshackleJob(Job):
         slave_fd = None
         try:
             last_logged = None
+            seen_logged = set()
 
             def handle_line(raw):
                 nonlocal last_logged
@@ -7711,29 +7715,32 @@ class UnshackleJob(Job):
                     return
                 if is_unshackle_status_line(line):
                     cleaned = status_text
+                progress = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
+                if progress:
+                    state = re.sub(r"\s+", " ", progress.group(3).strip())
+                    if state.lower() not in {item.lower() for item in UNSHACKLE_TERMINAL_STATES}:
+                        return
+                    cleaned = " • ".join(
+                        part.strip() for part in (progress.group(2), state) if part.strip()
+                    )
+                elif UNSHACKLE_SPINNER_FRAME_PATTERN.search(cleaned):
+                    return
                 important = re.match(
                     r"^(?:Multiplexing|Track downloads finished|Processed all titles)\b",
                     cleaned,
                     re.I,
                 )
-                if not important and is_unshackle_live_line(line):
-                    progress = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
-                    if progress:
-                        state = re.sub(r"\s+", " ", progress.group(3).strip())
-                        if state.lower() not in {item.lower() for item in UNSHACKLE_TERMINAL_STATES}:
-                            return
-                        cleaned = " • ".join(
-                            part.strip() for part in (progress.group(2), state) if part.strip()
-                        )
-                    elif not (
+                if progress is None and not important and is_unshackle_live_line(line):
+                    if not (
                         UNSHACKLE_GROUP_PATTERN.match(cleaned)
                         or UNSHACKLE_BRANCH_PATTERN.match(cleaned)
                     ):
                         return
                 cleaned = SPINNER_CHAR_PATTERN.sub("", cleaned).strip()
-                if not cleaned or cleaned == last_logged:
+                if not cleaned or cleaned == last_logged or cleaned in seen_logged:
                     return
                 last_logged = cleaned
+                seen_logged.add(cleaned)
                 self.append_log(cleaned + "\n")
                 self.output.put(("log", cleaned + "\n"))
 
