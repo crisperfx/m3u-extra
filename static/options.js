@@ -596,7 +596,7 @@ async function loadUnshackleConfig(force = false) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     unshackleData = isPlainObject(data.data) ? cloneValue(data.data) : {};
-    if (unshacklePathEl) unshacklePathEl.textContent = data.path || '/unshackle/unshackle.yaml';
+    if (unshacklePathEl) unshacklePathEl.textContent = data.path || '';
     if (data.exists === false) {
       unshackleErrorEl.textContent = T('options.unshackleMissing');
     }
@@ -620,7 +620,7 @@ async function saveUnshackleConfig() {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     unshackleData = isPlainObject(data.data) ? cloneValue(data.data) : {};
-    if (unshacklePathEl) unshacklePathEl.textContent = data.path || '/unshackle/unshackle.yaml';
+    if (unshacklePathEl) unshacklePathEl.textContent = data.path || '';
     unshackleLoaded = true;
     renderUnshackleEditor();
     showUnshackleSaved();

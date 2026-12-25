@@ -5228,6 +5228,7 @@ class StaticAssetTests(unittest.TestCase):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
         self.assertEqual(html.count('class="options-group"'), 7)
+        self.assertNotIn('unshackle.yaml', html)
         self.assertIn('data-options-tab="app"', html)
         self.assertIn('data-options-tab="unshackle"', html)
         self.assertIn('id="unshackleConfigEditor"', html)
@@ -5279,6 +5280,9 @@ class StaticAssetTests(unittest.TestCase):
         css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
         i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
         self.assertIn('class="shell options-shell"', html)
+        self.assertNotIn('unshackle.yaml', html)
+        self.assertNotIn('unshackle.yaml', js)
+        self.assertNotIn('unshackle.yaml', i18n.lower())
         self.assertIn('class="panel options-studio"', html)
         self.assertIn('class="config-sidebar"', html)
         self.assertIn('id="yamlSectionNav"', html)
@@ -6758,7 +6762,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.14")
+        self.assertEqual(manifest["version"], "2.0.3.15")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"

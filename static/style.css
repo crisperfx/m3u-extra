@@ -577,7 +577,7 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
   .yaml-list-item { flex-direction: column; align-items: stretch; }
 }
 
-/* Configuration Studio layout (options + unshackle.yaml) */
+/* Configuration Studio layout */
 .options-shell { max-width: 1620px; width: 100%; }
 .options-studio {
   display: grid;

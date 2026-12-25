@@ -215,7 +215,7 @@
       const patterns = [
         /\bS\s*(\d{1,3})\s*[:.\-\s]?\s*(?:E|AFL\.?|Afl\.?|Ep\.?)\s*(\d{1,4})(?!\d)/i,
         /\b(?:Season|Seizoen|Saison|Staffel|Temporada|Stagione)\s*(\d{1,3})[\s\S]{0,220}?\b(?:Episode|Aflevering|Afl\.?|Ep\.?|Épisode|Folge|Episodio)\s*(\d{1,4})(?!\d)/i,
-        /\b(?:Episode|Aflevering)\s*(\d{1,4})(?!\d)/i
+        /\b(?:Episode|Aflevering|AFL\.?|Afl\.?|Ep\.?)\s*(\d{1,4})(?!\d)/i
       ];
       for (const pattern of patterns) {
         const match = value.match(pattern);
@@ -272,8 +272,9 @@
       season = findSeasonOnly((ariaLabel.getAttribute ? ariaLabel.getAttribute("aria-label") : "") || "") || findSeasonOnly(labelText) || season;
     }
 
-    // ATF resume/play button: "S7 AFL.2hervatten", download button: "Aflevering 2 downloaden".
+    // ATF resume/play button is authoritative: "S7 AFL.2hervatten", "Aflevering 2 downloaden".
     const atf = document.querySelector('[data-testid="atf-component-next-gen"], .DVWebNode-detail-atf-wrapper');
+    let atfEpisode = "";
     if (atf) {
       const playButton = atf.querySelector('[data-testid="dp-atf-play-button"], [data-automation-id="dp-atf-play-button"]');
       const playText = clean((playButton && (playButton.textContent || playButton.innerText || "")) + " " + (playButton && (playButton.getAttribute("aria-label") || "")));
@@ -284,35 +285,42 @@
         const numbers = findNumbers(candidate);
         if (numbers.season || numbers.episode) {
           if (numbers.season) season = numbers.season;
-          if (numbers.episode) episode = numbers.episode;
+          if (numbers.episode) {
+            episode = numbers.episode;
+            atfEpisode = numbers.episode;
+          }
           seriesDetected = true;
           break;
         }
       }
     }
 
-    // Episode cards/list items, prioritising selected/resume entries.
-    const episodeNodes = Array.from(document.querySelectorAll('[data-automation-id*="episode"], [data-testid*="episode"], [id*="av-ep-episode"], [aria-label*="AFL"], [aria-label*="Aflevering"], [aria-label*="Episode"]')).slice(0, 250);
-    const scored = [];
-    for (const el of episodeNodes) {
-      const label = clean((el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("title"))) || "");
-      const text = clean(el.textContent || "");
-      const hay = (label + " " + text).trim();
-      const numbers = findNumbers(hay);
-      if (!numbers.episode) continue;
-      let score = 0;
-      const cls = String(el.className || "");
-      if (/selected|active|current|playing/i.test(cls) || el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current") === "true") score += 10;
-      if (/hervat|resume|continue|playing|afspelen/i.test(hay)) score += 8;
-      if (el.querySelector && el.querySelector('[data-testid*="progress"], [role="progressbar"], progress')) score += 4;
-      scored.push({ season: numbers.season || season, episode: numbers.episode, score });
-    }
-    scored.sort((a, b) => b.score - a.score || (parseInt(a.season || "99", 10) - parseInt(b.season || "99", 10)) || (parseInt(a.episode, 10) - parseInt(b.episode, 10)));
-    const bestEpisode = scored[0];
-    if (bestEpisode && (bestEpisode.score > 0 || scored.length === 1)) {
-      season = bestEpisode.season || season;
-      episode = bestEpisode.episode;
-      seriesDetected = true;
+    // Episode cards are a fallback only; ATF resume/play never loses to "Aflevering 1" in the list.
+    if (!atfEpisode) {
+      const episodeNodes = Array.from(document.querySelectorAll('[data-automation-id*="episode"], [data-testid*="episode"], [id*="av-ep-episode"], [aria-label*="AFL"], [aria-label*="Aflevering"], [aria-label*="Episode"]')).slice(0, 250);
+      const scored = [];
+      for (const el of episodeNodes) {
+        const label = clean((el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("title"))) || "");
+        const text = clean(el.textContent || "");
+        const hay = (label + " " + text).trim();
+        const numbers = findNumbers(hay);
+        if (!numbers.episode) continue;
+        if (season && numbers.season && numbers.season !== season) continue;
+        let score = 0;
+        const cls = String(el.className || "");
+        if (/selected|active|current|playing/i.test(cls) || el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current") === "true") score += 10;
+        if (/hervat|resume|continue/i.test(hay)) score += 8;
+        if (el.querySelector && el.querySelector('[data-testid*="progress"], [role="progressbar"], progress')) score += 4;
+        if (numbers.season) score += 2;
+        scored.push({ season: numbers.season || season, episode: numbers.episode, score });
+      }
+      scored.sort((a, b) => b.score - a.score || (parseInt(a.episode, 10) - parseInt(b.episode, 10)));
+      const bestEpisode = scored[0];
+      if (bestEpisode && bestEpisode.score > 0) {
+        season = bestEpisode.season || season;
+        episode = bestEpisode.episode;
+        seriesDetected = true;
+      }
     }
 
     // JSON-LD for structured episode metadata.
@@ -370,9 +378,7 @@
     if (movieDetected) {
       season = "";
       episode = "";
-    } else if (episode || seriesDetected) {
-      if (episode && !season) season = "01";
-    } else {
+    } else if (!episode && !seriesDetected) {
       // No explicit series signal: leave the episode field empty, never assume S01.
       season = "";
       episode = "";
