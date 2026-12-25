@@ -1880,6 +1880,7 @@ def parse_unshackle_stream_line(raw, kind):
 
 
 SPINNER_CHAR_PATTERN = re.compile(r"^[\s⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+")
+UNSHACKLE_BANNER_LINE_PATTERN = re.compile(r"^(?=.*[\u2580-\u259F])[^\w]*$")
 UNSHACKLE_STATUS_PATTERN = re.compile(
     r"^(?:Loading|Preparing|Fetching|Getting|Sorting|Selecting|Retrieving|Subscribing to)\b",
     re.I,
@@ -7762,6 +7763,8 @@ class UnshackleJob(Job):
                     return
                 cleaned = clean_log_line(line).strip()
                 if not cleaned:
+                    return
+                if UNSHACKLE_BANNER_LINE_PATTERN.match(cleaned):
                     return
                 self.observe_unshackle(line)
                 status_text = SPINNER_CHAR_PATTERN.sub("", cleaned).strip()
