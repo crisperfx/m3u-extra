@@ -61,7 +61,6 @@
             <h1 data-i18n="options.title">Opties</h1>
             <p class="subtitle" data-i18n="options.configIntro">Beheer je Stream Studio-instellingen.</p>
           </div>
-          <div class="config-stats" id="appStats"></div>
           <div class="config-toolbar">
             <div class="search"><input type="search" id="appSearch" data-i18n-placeholder="options.searchSettings" placeholder="Zoek instellingen of secties…"></div>
             <span class="status" id="appStatus"></span>
@@ -69,7 +68,7 @@
 
           <div class="options-form">
             <section class="options-group">
-              <div class="section-head"><h3 data-i18n="options.groupNames">Bestandsnaam</h3><small data-i18n="options.countValues" data-count="2">2 instellingen</small></div>
+              <div class="section-head"><h3 data-i18n="options.groupNames">Bestandsnaam</h3></div>
               <div class="fields">
                 <p class="group-hint" data-i18n="options.groupNamesHelp">Bepalen de naam van het gemuxte bestand.</p>
                 <div class="option-item column">
@@ -85,7 +84,7 @@
             </section>
 
             <section class="options-group">
-              <div class="section-head"><h3 data-i18n="options.folderGroup">Mappen na muxing</h3><small data-i18n="options.countValues" data-count="2">2 instellingen</small></div>
+              <div class="section-head"><h3 data-i18n="options.folderGroup">Mappen na muxing</h3></div>
               <div class="fields">
                 <p class="group-hint" data-i18n="options.folderGroupHelp">Kies welke soorten in een eigen map komen.</p>
                 <div class="option-item">
@@ -102,7 +101,7 @@
             </section>
 
             <section class="options-group">
-              <div class="section-head"><h3 data-i18n="options.folderNames">Mapnaam-opties</h3><small data-i18n="options.countValues" data-count="2">2 instellingen</small></div>
+              <div class="section-head"><h3 data-i18n="options.folderNames">Mapnaam-opties</h3></div>
               <div class="fields">
                 <p class="group-hint" data-i18n="options.folderNamesHelp">Alleen voor de map; het bestand behoudt uploader-tag en resolutie.</p>
                 <div class="option-item">
@@ -117,7 +116,7 @@
             </section>
 
             <section class="options-group">
-              <div class="section-head"><h3 data-i18n="options.dvGroup">Dolby Vision</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="section-head"><h3 data-i18n="options.dvGroup">Dolby Vision</h3></div>
               <div class="fields">
                 <p class="group-hint" data-i18n="options.dvGroupHelp">Kies hoe dvh1-video's worden behandeld.</p>
                 <div class="option-item">
@@ -129,7 +128,7 @@
             </section>
 
             <section class="options-group">
-              <div class="section-head"><h3 data-i18n="options.groupStart">Startgedrag</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="section-head"><h3 data-i18n="options.groupStart">Startgedrag</h3></div>
               <div class="fields">
                 <div class="option-item">
                   <label class="option-label" for="autoStart" data-i18n="options.autoStart">Downloads direct starten</label>
@@ -140,7 +139,7 @@
             </section>
 
             <section class="options-group">
-              <div class="section-head"><h3 data-i18n="options.groupTasks">Takenlijsten</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="section-head"><h3 data-i18n="options.groupTasks">Takenlijsten</h3></div>
               <div class="fields">
                 <div class="option-item column">
                   <label class="option-label" for="maxTasks" data-i18n="options.maxTasks">Max. taken per lijst</label>
@@ -159,7 +158,7 @@
             <div id="appEmpty" class="yaml-empty" data-i18n="options.yamlNoResults" hidden>Geen instellingen gevonden voor deze zoekopdracht.</div>
 
             <section class="options-group danger-zone">
-              <div class="section-head"><h3 data-i18n="options.dangerGroup">Gevarenzone</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="section-head"><h3 data-i18n="options.dangerGroup">Gevarenzone</h3></div>
               <div class="fields">
                 <p class="group-hint" data-i18n="options.dangerGroupHelp">Onomkeerbare acties. Actieve en wachtende taken blijven behouden.</p>
                 <div class="option-item">
@@ -176,12 +175,12 @@
           <div class="config-heading">
             <span class="eyebrow" data-i18n="options.configStudio">Configuration Studio</span>
             <h1 data-i18n="options.unshackleGroup">unshackle.yaml</h1>
-            <p class="subtitle"><span data-i18n="options.unshackleHint">Bewerkt het config-bestand dat unshackle gebruikt.</span> <code id="unshackleConfigPath">/unshackle/unshackle.yaml</code></p>
+            <p class="subtitle" data-i18n="options.unshackleHint">Edit the CDM config</p>
+            <code id="unshackleConfigPath" hidden>/unshackle/unshackle.yaml</code>
           </div>
-          <div class="config-stats" id="yamlStats"></div>
           <div class="notice" data-i18n="options.yamlSecretNotice">Gevoelige waarden zoals API-sleutels en wachtwoorden worden standaard verborgen.</div>
           <section id="yamlWorkspace" class="options-group">
-            <div class="section-head"><h3 data-i18n="options.unshackleGroup">unshackle.yaml</h3><small data-i18n="options.yamlLinked">Gekoppeld aan</small></div>
+            <div class="section-head"><h3 data-i18n="options.unshackleGroup">unshackle.yaml</h3></div>
             <div class="fields">
               <div class="config-toolbar">
                 <div class="search"><input type="search" id="yamlSearch" data-i18n-placeholder="options.yamlSearch" placeholder="Zoek instellingen, secties of YAML-sleutels…"></div>

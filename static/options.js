@@ -96,8 +96,6 @@ const optionsPanels = {
 };
 const optionsCrumbEl = document.getElementById('optionsCrumb');
 const optionsResetSearchBtn = document.getElementById('optionsResetSearch');
-const appStatsEl = document.getElementById('appStats');
-const yamlStatsEl = document.getElementById('yamlStats');
 const appStatusEl = document.getElementById('appStatus');
 const yamlStatusEl = document.getElementById('yamlStatus');
 const appSearchEl = document.getElementById('appSearch');
@@ -108,36 +106,6 @@ let activeOptionsTab = 'app';
 
 function labelize(value) {
   return String(value).replace(/[_-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-}
-
-function makeStat(value, label) {
-  const card = document.createElement('div');
-  card.className = 'stat';
-  const b = document.createElement('b');
-  b.textContent = String(value);
-  const span = document.createElement('span');
-  span.textContent = label;
-  card.append(b, span);
-  return card;
-}
-
-function renderAppStats() {
-  if (!appStatsEl) return;
-  const groups = Array.from(document.querySelectorAll('#options-tab-app .options-group'));
-  const rows = Array.from(document.querySelectorAll('#options-tab-app .option-item'));
-  const visible = rows.filter(row => !row.hidden).length;
-  appStatsEl.textContent = '';
-  appStatsEl.append(
-    makeStat(groups.length, T('options.yamlSections')),
-    makeStat(rows.length, T('options.yamlValues')),
-    makeStat(visible, T('options.yamlVisible')),
-    makeStat('✓', T('options.yamlReady'))
-  );
-  groups.forEach(group => {
-    const count = group.querySelectorAll('.option-item').length;
-    const badge = group.querySelector('.section-head small[data-count]');
-    if (badge) badge.textContent = T('options.countValues').replace('{n}', String(count));
-  });
 }
 
 function filterAppOptions() {
@@ -165,7 +133,6 @@ function filterAppOptions() {
   if (emptyEl) emptyEl.hidden = visible > 0;
   if (appStatusEl) appStatusEl.textContent = query ? `${visible}/${total}` : '';
   if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !query;
-  renderAppStats();
 }
 
 function switchOptionsTab(name) {
@@ -181,8 +148,6 @@ function switchOptionsTab(name) {
   });
   if (reloadUnshackleBtn) reloadUnshackleBtn.hidden = target !== 'unshackle';
   if (optionsCrumbEl) optionsCrumbEl.textContent = labelize(T(target === 'app' ? 'options.tabApp' : 'options.tabUnshackle')).toUpperCase();
-  renderAppStats();
-  renderYamlStats();
   renderYamlNav();
   if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !(target === 'app' ? appSearchEl?.value : yamlSearchEl?.value);
   if (target === 'unshackle') loadUnshackleConfig();
@@ -383,9 +348,6 @@ function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd) {
   const left = document.createElement('div');
   const title = document.createElement('h4');
   title.textContent = labelize(titleKey);
-  const count = document.createElement('small');
-  const entries = isPlainObject(value) ? Object.keys(value).length : (Array.isArray(value) ? value.length : 0);
-  count.textContent = T(Array.isArray(value) ? 'options.yamlItems' : 'options.countValues').replace('{n}', String(entries));
   left.append(title);
   if (path.length) {
     const pathEl = document.createElement('span');
@@ -403,7 +365,7 @@ function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd) {
       renderUnshackleEditor();
     }));
   }
-  head.append(left, count, actions);
+  head.append(left, actions);
   return head;
 }
 
@@ -546,24 +508,9 @@ function renderYamlNav() {
   });
 }
 
-function renderYamlStats() {
-  if (!yamlStatsEl) return;
-  const keys = Object.keys(unshackleData);
-  const total = countLeaves(unshackleData);
-  const sections = keys.filter(k => unshackleData[k] && typeof unshackleData[k] === 'object').length;
-  yamlStatsEl.textContent = '';
-  yamlStatsEl.append(
-    makeStat(keys.length, T('options.yamlTopLevels')),
-    makeStat(total, T('options.yamlValues')),
-    makeStat(sections, T('options.yamlSections')),
-    makeStat(unshackleLoaded ? '✓' : '●', unshackleLoaded ? T('options.yamlReady') : T('options.yamlEmpty'))
-  );
-}
-
 function renderUnshackleEditor() {
   if (!unshackleEditorEl) return;
   renderYamlNav();
-  renderYamlStats();
   unshackleEditorEl.textContent = '';
   if (!isPlainObject(unshackleData)) unshackleData = {};
   const keys = unshackleActive === '__overview'
@@ -714,7 +661,5 @@ window.addEventListener('languagechange', () => {
   renderUnshackleEditor();
 });
 
-renderAppStats();
-renderYamlStats();
 switchOptionsTab('app');
 loadOptions();

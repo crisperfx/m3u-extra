@@ -676,20 +676,6 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .config-heading .eyebrow { margin-bottom: 4px; }
 .subtitle { color: var(--muted); margin: 0 0 22px; }
 .subtitle code { color: var(--accent-2); }
-.config-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-  margin-bottom: 18px;
-}
-.stat {
-  background: #121722;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 15px;
-}
-.stat b { font-size: 23px; display: block; line-height: 1.2; }
-.stat span { color: var(--muted); font-size: 12px; }
 .notice {
   padding: 12px 14px;
   border: 1px solid #3c4b68;

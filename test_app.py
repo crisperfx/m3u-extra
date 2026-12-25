@@ -5284,17 +5284,21 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="yamlSectionNav"', html)
         self.assertIn('id="appSearch"', html)
         self.assertIn('id="yamlSearch"', html)
-        self.assertIn('id="appStats"', html)
-        self.assertIn('id="yamlStats"', html)
+        self.assertNotIn('id="appStats"', html)
+        self.assertNotIn('id="yamlStats"', html)
+        self.assertNotIn('config-stats', html)
+        self.assertNotIn('data-count=', html)
+        self.assertIn('data-i18n="options.unshackleHint">Edit the CDM config</p>', html)
         self.assertNotIn('importBtn', html)
         self.assertNotIn('fileInput', html)
         self.assertIn(".options-studio", css)
         self.assertIn(".config-sidebar", css)
-        self.assertIn(".config-stats", css)
+        self.assertNotIn(".config-stats", css)
         self.assertIn(".section-head", css)
         self.assertIn(".yaml-secret", css)
         self.assertIn("function renderYamlNav()", js)
-        self.assertIn("function renderYamlStats()", js)
+        self.assertNotIn("function renderYamlStats()", js)
+        self.assertNotIn("function renderAppStats()", js)
         self.assertIn("function filterAppOptions()", js)
         self.assertIn("secretKey = /(api[_-]?key|token|secret|password|passwd|credential|username|client[_-]?id)/i", js)
         for key in (
@@ -5308,8 +5312,10 @@ class StaticAssetTests(unittest.TestCase):
             "options.yamlSearch",
             "options.yamlOverview",
             "options.yamlUnsaved",
+            "options.unshackleHint",
         ):
             self.assertEqual(i18n.count(f"'{key}':"), 3)
+        self.assertIn("'options.unshackleHint': 'Edit the CDM config'", i18n)
 
     def test_docker_uses_ffmpeg9_for_dovi(self):
         root = Path(app_module.__file__).resolve().parent
@@ -6752,7 +6758,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.5")
+        self.assertEqual(manifest["version"], "2.0.3.6")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (
