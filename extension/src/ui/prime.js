@@ -190,7 +190,19 @@
   function readPrimeVideoMetaInPage() {
     const pad = (value) => String(value).padStart(2, "0");
     const clean = (value) => String(value || "").replace(/\s+/g, " ").trim();
-    const cleanTitle = (value) => cleanPrimeTitle(value);
+    const cleanTitle = (value) => {
+      const text = clean(value)
+        .replace(/\s*[|·•\-–—]\s*(?:Prime Video|Amazon Prime Video|Amazon)\s*$/i, "")
+        .replace(/^(?:Prime Video|Amazon Prime Video|Amazon)\s*[|:·•\-–—]\s*/i, "")
+        .replace(/^(?:Watch|Bekijk|Regarder|Ansehen|Ver|Guarda)\s+/i, "")
+        .replace(/\s+(?:bekijken|watch|regarder|ansehen|ver|guarda)\s*$/i, "")
+        .trim();
+      const seasonOnly = text.match(/^(?:Seizoen|Season|Saison|Staffel|Temporada|Stagione)\s+(.+?)\s+(?:bekijken|watch|regarder|ansehen|ver|guarda)\s+(\d{1,3})\s*$/i);
+      if (seasonOnly) return clean(seasonOnly[1]);
+      const titleSeason = text.match(/^(.+?)\s*[:\-–—]\s*(?:Season|Seizoen|Saison|Staffel|Temporada|Stagione)\s+(\d{1,3})\s*$/i);
+      if (titleSeason) return clean(titleSeason[1]);
+      return text;
+    };
     const textFrom = (el) => clean(el && (el.textContent || el.innerText || (el.getAttribute && el.getAttribute("content")) || ""));
     const validYear = (value) => {
       const match = clean(value).match(/\b((?:19|20)\d{2})\b/);
