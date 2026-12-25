@@ -6758,7 +6758,76 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.6")
+        self.assertEqual(manifest["version"], "2.0.3.7")
+
+    def test_prime_video_extension_submits_amzn_service(self):
+        root = Path(app_module.__file__).resolve().parent / "extension" / "src"
+        prime = root.joinpath("ui/prime.js").read_text(encoding="utf-8")
+        popup = root.joinpath("ui/popup.html").read_text(encoding="utf-8")
+        i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
+        self.assertEqual(app_module.detect_provider(service="AMZN"), "prime-video")
+        argv = app_module.build_unshackle_argv(
+            "AMZN",
+            "0I0258N0JSO48PRVKX72QNRVVS",
+            remote=False,
+            local_proxy=False,
+        )
+        self.assertEqual(
+            argv,
+            [
+                app_module.UNSHACKLE_BINARY,
+                "dl",
+                "--skip-subtitle-errors",
+                "--output",
+                str(app_module.DOWNLOAD_DIR),
+                "AMZN",
+                "0I0258N0JSO48PRVKX72QNRVVS",
+            ],
+        )
+        self.assertIn("service: \"AMZN\"", prime)
+        self.assertIn('provider: meta.provider || "prime-video"', prime)
+        self.assertIn("titleIdFromUrl(tab && tab.url)", prime)
+        self.assertIn('/detail\\/([A-Za-z0-9]{10,})/i', prime)
+        self.assertIn('kind: "unshackle"', prime)
+        self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', prime)
+        self.assertIn("quality: qualityFromSelection(cfg.select_video)", prime)
+        self.assertIn('id="prime-section"', popup)
+        self.assertIn('id="prime-unshackle"', popup)
+        self.assertIn('<script src="prime.js"></script>', popup)
+        self.assertEqual(i18n.count('"popup.prime": "Prime Video"'), 3)
+        self.assertEqual(i18n.count('"prime.action": "Unshackle Prime Video"'), 3)
+        self.assertEqual(i18n.count('"prime.titleId":'), 3)
+
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "amzn-job"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "AMZN",
+                        "title": "0I0258N0JSO48PRVKX72QNRVVS",
+                    },
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.get_json(), {"ok": True, "id": "amzn-job", "kind": "unshackle"})
+        enqueue.assert_called_once_with(
+            "AMZN",
+            "0I0258N0JSO48PRVKX72QNRVVS",
+            remote=None,
+            local_proxy=None,
+            queue=None,
+            wanted=None,
+            audio_langs=None,
+            subtitle_langs=None,
+            quality=None,
+            display_title="",
+        )
 
     def test_extension_submit_uses_meta_display_title(self):
         with (

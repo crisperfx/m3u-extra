@@ -105,6 +105,27 @@
         </div>
     </section>
 
+    <!-- Prime Video -->
+    <section class="section" id="prime-section" hidden>
+        <h2 data-i18n="popup.prime">Prime Video</h2>
+        <div class="youtube-form">
+            <div class="field-split">
+                <label class="field-col">
+                    <span class="minilabel" data-i18n="prime.titleId">Prime Video ID</span>
+                    <input type="text" class="text-box" id="prime-title" readonly>
+                </label>
+                <label class="field-col">
+                    <span class="minilabel" data-i18n="prime.episode">Aflevering (-w)</span>
+                    <input type="text" class="text-box" id="prime-episode" placeholder="S02E05" spellcheck="false" autocomplete="off">
+                </label>
+            </div>
+            <div class="opt-row">
+                <button type="button" id="prime-unshackle" class="kv-copy" data-i18n="prime.action">Unshackle Prime Video</button>
+            </div>
+            <p class="minilabel" id="prime-status"></p>
+        </div>
+    </section>
+
     <!-- Settings (collapsed, bottom) -->
     <section class="section collapsible collapsed" id="settings-section">
         <h2 class="collapse-head"><span data-i18n="popup.settings">Settings</span><span class="collapse-caret">▾</span></h2>
@@ -220,5 +241,6 @@
 <script src="popup.min.js"></script>
 <script src="youtube.js"></script>
 <script src="netflix.js"></script>
+<script src="prime.js"></script>
 </body>
 </html>
