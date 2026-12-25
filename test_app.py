@@ -6700,7 +6700,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.2")
+        self.assertEqual(manifest["version"], "2.0.3.3")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (
