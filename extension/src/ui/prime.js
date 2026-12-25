@@ -126,12 +126,13 @@
   function findEpisodeNumbers(text) {
     const value = String(text || "");
     const patterns = [
-      /\bS\s*(\d{1,3})\s*[:\-]?\s*E\s*(\d{1,4})\b/i,
-      /\bSeason\s*(\d{1,3})[\s\S]{0,300}?\bEpisode\s*(\d{1,4})\b/i,
-      /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\bAflevering\s*(\d{1,4})\b/i,
-      /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\bÉpisode\s*(\d{1,4})\b/i,
+      /\bS\s*(\d{1,3})\s*[:\-\.\s]?\s*(?:E|Ep\.?|AFL\.?|Afl\.?)\s*(\d{1,4})\b/i,
+      /\bSeason\s*(\d{1,3})[\s\S]{0,300}?\b(?:Episode|Ep\.?)\s*(\d{1,4})\b/i,
+      /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\b(?:Aflevering|Afl\.?)\s*(\d{1,4})\b/i,
+      /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\b(?:Épisode|Episode)\s*(\d{1,4})\b/i,
       /\bStaffel\s*(\d{1,3})[\s\S]{0,300}?\bFolge\s*(\d{1,4})\b/i,
-      /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i
+      /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i,
+      /\bStagione\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i
     ];
     for (const pattern of patterns) {
       const match = value.match(pattern);
@@ -148,11 +149,14 @@
   function cleanPrimeTitle(text) {
     const value = cleanText(text)
       .replace(/\s*[|·•\-–—]\s*(?:Prime Video|Amazon Prime Video|Amazon)\s*$/i, "")
+      .replace(/^(?:Prime Video|Amazon Prime Video|Amazon)\s*[|:·•\-–—]\s*/i, "")
       .replace(/^(?:Watch|Bekijk|Regarder|Ansehen|Ver|Guarda)\s+/i, "")
       .replace(/\s+(?:bekijken|watch|regarder|ansehen|ver|guarda)\s*$/i, "")
       .trim();
     const seasonOnly = value.match(/^(?:Seizoen|Season|Saison|Staffel|Temporada|Stagione)\s+(.+?)\s+(?:bekijken|watch|regarder|ansehen|ver|guarda)\s+(\d{1,3})\s*$/i);
     if (seasonOnly) return cleanText(seasonOnly[1]);
+    const titleSeason = value.match(/^(.+?)\s*[:\-–—]\s*(?:Season|Seizoen|Saison|Staffel|Temporada|Stagione)\s+(\d{1,3})\s*$/i);
+    if (titleSeason) return cleanText(titleSeason[1]);
     return value;
   }
   function episodeFromText(text) {
@@ -189,19 +193,22 @@
     const cleanTitle = (value) => {
       const text = clean(value)
         .replace(/\s*[|·•\-–—]\s*(?:Prime Video|Amazon Prime Video|Amazon)\s*$/i, "")
+        .replace(/^(?:Prime Video|Amazon Prime Video|Amazon)\s*[|:·•\-–—]\s*/i, "")
         .replace(/^(?:Watch|Bekijk|Regarder|Ansehen|Ver|Guarda)\s+/i, "")
         .replace(/\s+(?:bekijken|watch|regarder|ansehen|ver|guarda)\s*$/i, "")
         .trim();
       const seasonOnly = text.match(/^(?:Seizoen|Season|Saison|Staffel|Temporada|Stagione)\s+(.+?)\s+(?:bekijken|watch|regarder|ansehen|ver|guarda)\s+(\d{1,3})\s*$/i);
       if (seasonOnly) return clean(seasonOnly[1]);
+      const titleSeason = text.match(/^(.+?)\s*[:\-–—]\s*(?:Season|Seizoen|Saison|Staffel|Temporada|Stagione)\s+(\d{1,3})\s*$/i);
+      if (titleSeason) return clean(titleSeason[1]);
       return text;
     };
     const find = (text) => {
       const value = String(text || "");
       const patterns = [
-        /\bS\s*(\d{1,3})\s*[:\-.\s]?\s*E\s*(\d{1,4})\b/i,
-        /\bSeason\s*(\d{1,3})[\s\S]{0,300}?\bEpisode\s*(\d{1,4})\b/i,
-        /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\bAflevering\s*(\d{1,4})\b/i,
+        /\bS\s*(\d{1,3})\s*[:\-.\s]?\s*(?:E|Ep\.?|AFL\.?|Afl\.?)\s*(\d{1,4})\b/i,
+        /\bSeason\s*(\d{1,3})[\s\S]{0,300}?\b(?:Episode|Ep\.?)\s*(\d{1,4})\b/i,
+        /\bSeizoen\s*(\d{1,3})[\s\S]{0,300}?\b(?:Aflevering|Afl\.?)\s*(\d{1,4})\b/i,
         /\bSaison\s*(\d{1,3})[\s\S]{0,300}?\b(?:Épisode|Episode)\s*(\d{1,4})\b/i,
         /\bStaffel\s*(\d{1,3})[\s\S]{0,300}?\bFolge\s*(\d{1,4})\b/i,
         /\bTemporada\s*(\d{1,3})[\s\S]{0,300}?\bEpisodio\s*(\d{1,4})\b/i,
@@ -323,6 +330,106 @@
       });
     } catch (error) {
     }
+    // Prime often embeds season/episode metadata in inline scripts (not JSON-LD).
+    try {
+      const scripts = Array.from(document.querySelectorAll('script:not([src])')).slice(0, 120);
+      for (const el of scripts) {
+        const raw = String(el.textContent || "");
+        if (!raw || raw.length < 20 || raw.length > 1500000) continue;
+        if (raw.indexOf("seasonNumber") === -1 && raw.indexOf("episodeNumber") === -1 && raw.indexOf("parentTitle") === -1) continue;
+
+        // parentTitle + seasonNumber (season detail page)
+        if (!showTitle) {
+          const parentMatch = raw.match(/"parentTitle"\s*:\s*"([^"]{1,200})"/);
+          const typeMatch = raw.match(/"titleType"\s*:\s*"(season|episode|movie)"/i);
+          const seasonMatch = raw.match(/"seasonNumber"\s*:\s*(\d{1,3})/);
+          if (parentMatch) {
+            const parent = cleanTitle(parentMatch[1].replace(/\\u0026/g, "&").replace(/\\"/g, '"'));
+            if (parent) showTitle = parent;
+          }
+          if (!season && seasonMatch) season = pad(parseInt(seasonMatch[1], 10));
+          if (typeMatch && /movie/i.test(typeMatch[1])) {
+            // keep as movie; do not force episodic
+          }
+        } else if (!season) {
+          const seasonMatch = raw.match(/"seasonNumber"\s*:\s*(\d{1,3})/);
+          if (seasonMatch) season = pad(parseInt(seasonMatch[1], 10));
+        }
+
+        // Selected/current episode hints in embedded state (best-effort).
+        if (!episode) {
+          const selectedBlock = raw.match(/"selectedEpisode"[\s\S]{0,400}?"episodeNumber"\s*:\s*(\d{1,4})[\s\S]{0,120}?"seasonNumber"\s*:\s*(\d{1,3})/i)
+            || raw.match(/"currentEpisode"[\s\S]{0,400}?"episodeNumber"\s*:\s*(\d{1,4})[\s\S]{0,120}?"seasonNumber"\s*:\s*(\d{1,3})/i);
+          if (selectedBlock) {
+            episode = pad(parseInt(selectedBlock[1], 10));
+            if (!season) season = pad(parseInt(selectedBlock[2], 10));
+          }
+        }
+
+        // Episode title for a known episode number on the page (only when we already know episode).
+        if (episode && !episodeTitle) {
+          const epNum = String(parseInt(episode, 10));
+          const epTitleMatch = raw.match(new RegExp('"title"\\s*:\\s*"([^"]{1,200})"[\\s\\S]{0,220}?"episodeNumber"\\s*:\\s*' + epNum + '\\b'))
+            || raw.match(new RegExp('"episodeNumber"\\s*:\\s*' + epNum + '\\b[\\s\\S]{0,220}?"title"\\s*:\\s*"([^"]{1,200})"'));
+          if (epTitleMatch) {
+            const t = cleanTitle(epTitleMatch[1].replace(/\\u0026/g, "&").replace(/\\"/g, '"'));
+            if (t && !/^S\d{1,3}/i.test(t) && t !== showTitle) episodeTitle = t;
+          }
+        }
+      }
+    } catch (error) {
+    }
+
+    // Season selector (Prime detail pages).
+    if (!season) {
+      try {
+        const seasonSelectors = [
+          '[data-testid="dp-season-selector"]',
+          '[data-automation-id="season-dropdown"]',
+          '[data-automation-id*="season-selector"]',
+          '[aria-label*="Seizoen"]',
+          '[aria-label*="Season"]'
+        ];
+        for (const selector of seasonSelectors) {
+          const el = document.querySelector(selector);
+          if (!el) continue;
+          const found = findSeasonOnly(textFrom(el) || el.getAttribute("aria-label") || el.getAttribute("title") || "");
+          if (found) { season = found; break; }
+        }
+      } catch (error) {
+      }
+    }
+
+    // Episode cards/list items: aria-labels like "S1 AFL.1 ..." / "Seizoen 1 Aflevering 2".
+    if (!episode) {
+      try {
+        const episodeNodes = Array.from(document.querySelectorAll('[data-automation-id*="episode"], [data-testid*="episode"], [id*="av-ep-episode"], [aria-label*="AFL"], [aria-label*="Aflevering"], [aria-label*="Episode"]')).slice(0, 200);
+        const scored = [];
+        for (const el of episodeNodes) {
+          const label = clean((el.getAttribute && (el.getAttribute("aria-label") || el.getAttribute("title"))) || "");
+          const text = clean(el.textContent || "");
+          const hay = (label + " " + text).trim();
+          const numbers = find(hay);
+          if (!numbers.episode) continue;
+          let score = 0;
+          const cls = String(el.className || "");
+          const selected = /selected|active|current|playing/i.test(cls) || el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current") === "true";
+          const resume = /hervat|resume|continue|playing|afspelen/i.test(hay);
+          if (selected) score += 10;
+          if (resume) score += 8;
+          if (el.querySelector && el.querySelector('[data-testid*="progress"], [role="progressbar"], progress')) score += 4;
+          scored.push({ season: numbers.season || season, episode: numbers.episode, score, hay, label });
+        }
+        scored.sort((a, b) => b.score - a.score || (parseInt(a.season || "999", 10) - parseInt(b.season || "999", 10)) || (parseInt(a.episode, 10) - parseInt(b.episode, 10)));
+        const best = scored[0];
+        if (best && (best.score > 0 || scored.length === 1)) {
+          season = best.season || season;
+          episode = best.episode;
+        }
+      } catch (error) {
+      }
+    }
+
     add(document.title || "");
 
     const pageTitle = candidates.find((text) => text && !/^(?:prime video|amazon prime video|home)$/i.test(text)) || "";
@@ -357,16 +464,24 @@
       }
     }
 
+    // Season-only pages (Prime series/season detail) should still expose season.
+    if (!season) {
+      const seasonFromTitle = (pageTitle || "").match(/\b(?:Season|Seizoen|Saison|Staffel|Temporada|Stagione)\s*(\d{1,3})\b/i);
+      if (seasonFromTitle) season = pad(parseInt(seasonFromTitle[1], 10));
+    }
     if (episode && !season) season = "01";
     if (!year) year = validYear(pageTitle);
 
-    const isEpisodic = Boolean(episode);
-    const episodeLabel = isEpisodic && season && episode ? "S" + pad(season) + "E" + pad(episode) : "";
+    const hasSeasonOnly = Boolean(season && !episode);
+    const isEpisodic = Boolean(episode || hasSeasonOnly);
+    const episodeLabel = episode
+      ? (season ? "S" + pad(season) + "E" + pad(episode) : "E" + pad(episode))
+      : (hasSeasonOnly ? "S" + pad(season) : "");
     showTitle = cleanTitle(showTitle);
 
     if (isEpisodic && showTitle) {
       const segments = pageTitle.split(/\s*[|·•\-–—:]\s*/).map(clean).filter(Boolean);
-      if (!episodeTitle) {
+      if (!episodeTitle && episode) {
         episodeTitle = segments
           .filter((part) => part !== showTitle)
           .filter((part) => !/\b(?:S\d{1,3}\s*E\d{1,4}|Season\s+\d|Episode\s+\d|Seizoen\s+\d|Aflevering\s+\d)\b/i.test(part))
@@ -381,7 +496,7 @@
 
     const displayTitle = isEpisodic && showTitle
       ? clean([showTitle, episodeLabel, episodeTitle].filter(Boolean).join(" "))
-      : (showTitle || pageTitle);
+      : cleanTitle(showTitle || pageTitle);
 
     return {
       isEpisodic,
