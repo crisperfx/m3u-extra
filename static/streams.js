@@ -65,11 +65,14 @@
       main.className = 'stream-main';
       main.textContent = mainText(key, stream);
 
-      const extra = document.createElement('span');
-      extra.className = 'stream-extra';
-      extra.textContent = extraText(key, stream);
-
-      row.append(kind, main, extra);
+      row.append(kind, main);
+      const extraValue = extraText(key, stream);
+      if (extraValue) {
+        const extra = document.createElement('span');
+        extra.className = 'stream-extra';
+        extra.textContent = extraValue;
+        row.append(extra);
+      }
       wrap.append(row);
     });
 
