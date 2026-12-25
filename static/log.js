@@ -135,9 +135,40 @@ async function refreshLog() {
   }
 }
 
+async function copyToClipboard(value) {
+  const text = String(value ?? '');
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      // Fall through to the legacy path; non-secure contexts leave clipboard undefined.
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '-9999px';
+  document.body.append(area);
+  area.select();
+  area.setSelectionRange(0, area.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy') === true;
+  } catch (e) {
+    ok = false;
+  } finally {
+    area.remove();
+  }
+  if (!ok) throw new Error(T('action.copyFailed'));
+  return true;
+}
+
 copyLog.onclick = async () => {
   try {
-    await navigator.clipboard.writeText(logText);
+    await copyToClipboard(logText);
     copyLog.textContent = T('action.copied');
     setTimeout(() => { copyLog.textContent = T('action.copyLog'); }, 1200);
   } catch (e) {

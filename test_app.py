@@ -4916,6 +4916,20 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn(".key-db-manifest-row", css)
         self.assertIn(".key-db-copy", css)
 
+    def test_copy_buttons_have_non_secure_context_fallback(self):
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        log_js = app_module.STATIC_DIR.joinpath("log.js").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn("async function copyToClipboard(value)", js)
+        self.assertIn("async function copyToClipboard(value)", log_js)
+        self.assertIn("document.execCommand('copy')", js)
+        self.assertIn("document.execCommand('copy')", log_js)
+        self.assertIn("await copyToClipboard(value)", js)
+        self.assertIn("await copyToClipboard(logText)", log_js)
+        self.assertIn("if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function')", js)
+        self.assertIn("if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function')", log_js)
+        self.assertEqual(i18n.count("'action.copyFailed':"), 3)
+
     def test_provider_detection_and_badge_markers(self):
         self.assertEqual(app_module.detect_provider(service="NF"), "netflix")
         self.assertEqual(app_module.detect_provider(service="STREAMZ"), "streamz")
@@ -6700,7 +6714,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.3")
+        self.assertEqual(manifest["version"], "2.0.3.4")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (

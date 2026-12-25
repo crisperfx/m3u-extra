@@ -1151,6 +1151,37 @@ function renderKeyDbProviders(data) {
   });
 }
 
+async function copyToClipboard(value) {
+  const text = String(value ?? '');
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) {
+      // Fall through to the legacy path; non-secure contexts leave clipboard undefined.
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.top = '0';
+  area.style.left = '-9999px';
+  document.body.append(area);
+  area.select();
+  area.setSelectionRange(0, area.value.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy') === true;
+  } catch (e) {
+    ok = false;
+  } finally {
+    area.remove();
+  }
+  if (!ok) throw new Error(T('action.copyFailed'));
+  return true;
+}
+
 const KEY_DB_COPY_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5" y="5" width="9" height="9" rx="1.5"/><path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/></svg>';
 
 function keyDbCopyButton(value, label) {
@@ -1162,7 +1193,7 @@ function keyDbCopyButton(value, label) {
   btn.innerHTML = KEY_DB_COPY_ICON;
   btn.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(value);
+      await copyToClipboard(value);
       btn.title = T('action.copied');
       btn.textContent = T('action.copied');
       setTimeout(() => {
