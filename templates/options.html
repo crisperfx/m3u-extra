@@ -25,114 +25,174 @@
     </div>
   </header>
 
-  <main class="shell narrow">
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <span class="eyebrow" data-i18n="options.subtitle">Instellingen</span>
-          <h2 data-i18n="options.title">Opties</h2>
+  <main class="shell options-shell">
+    <section class="panel options-studio">
+      <aside class="config-sidebar">
+        <div class="config-brand">
+          <div class="config-logo">U</div>
+          <div><strong>Crisperfx</strong><small data-i18n="options.configStudio">Configuration Studio</small></div>
         </div>
-      </div>
-
-      <div class="tabs options-tabs" role="tablist" aria-label="Instellingen">
-        <button type="button" class="tab active" id="options-tabbtn-app" data-options-tab="app" role="tab" aria-selected="true" data-i18n="options.tabApp">Algemeen</button>
-        <button type="button" class="tab" id="options-tabbtn-unshackle" data-options-tab="unshackle" role="tab" aria-selected="false" data-i18n="options.tabUnshackle">Unshackle YAML</button>
-      </div>
-
-      <div id="options-tab-app" class="options-tab-panel" role="tabpanel" aria-labelledby="options-tabbtn-app">
-        <div class="options-form">
-          <section class="options-group">
-            <h3 data-i18n="options.groupNames">Bestandsnaam</h3>
-            <p class="group-hint" data-i18n="options.groupNamesHelp">Bepalen de naam van het gemuxte bestand.</p>
-            <div class="option-item column">
-              <label class="option-label" for="uploaderTag" data-i18n="options.uploader">Uploader-tag</label>
-              <input type="text" id="uploaderTag" class="text-box" maxlength="40" data-i18n-placeholder="options.uploaderPlaceholder" placeholder="bijv. YTS">
-              <small data-i18n="options.uploaderHelp">Komt achter de titel, bijvoorbeeld: The Odyssey (2026) 1080p YTS</small>
-            </div>
-            <div class="option-item">
-              <label class="option-label" for="resolutionTag" data-i18n="options.resolution">Resolutie automatisch toevoegen</label>
-              <input type="checkbox" id="resolutionTag" class="toggle" checked>
-            </div>
-          </section>
-          <section class="options-group">
-            <h3 data-i18n="options.folderGroup">Mappen na muxing</h3>
-            <p class="group-hint" data-i18n="options.folderGroupHelp">Kies welke soorten in een eigen map komen.</p>
-            <div class="option-item">
-              <label class="option-label" for="folderMovies" data-i18n="options.folderMovies">Films in map met titel</label>
-              <input type="checkbox" id="folderMovies" class="toggle" checked>
-              <small data-i18n="options.folderMoviesHelp">Aan: de filmtitel wordt de mapnaam.</small>
-            </div>
-            <div class="option-item">
-              <label class="option-label" for="folderSeries" data-i18n="options.folderSeries">Series in map met titel</label>
-              <input type="checkbox" id="folderSeries" class="toggle">
-              <small data-i18n="options.folderSeriesHelp">Uit: series-bestanden komen direct in /downloads terecht.</small>
-            </div>
-          </section>
-          <section class="options-group">
-            <h3 data-i18n="options.folderNames">Mapnaam-opties</h3>
-            <p class="group-hint" data-i18n="options.folderNamesHelp">Alleen voor de map; het bestand behoudt uploader-tag en resolutie.</p>
-            <div class="option-item">
-              <label class="option-label" for="folderUploaderTag" data-i18n="options.folderUploaderTag">Uploader-tag in mapnaam</label>
-              <input type="checkbox" id="folderUploaderTag" class="toggle">
-            </div>
-            <div class="option-item">
-              <label class="option-label" for="folderResolutionTag" data-i18n="options.folderResolutionTag">Resolutie in mapnaam</label>
-              <input type="checkbox" id="folderResolutionTag" class="toggle">
-            </div>
-          </section>
-          <section class="options-group">
-            <h3 data-i18n="options.dvGroup">Dolby Vision</h3>
-            <p class="group-hint" data-i18n="options.dvGroupHelp">Kies hoe dvh1-video's worden behandeld.</p>
-            <div class="option-item">
-              <label class="option-label" for="avoidDvVideo" data-i18n="options.avoidDvVideo">DV-video vermijden</label>
-              <input type="checkbox" id="avoidDvVideo" class="toggle" checked>
-              <small data-i18n="options.avoidDvVideoHelp">Als er ook een gewone videostream is, wordt de dvh1-versie overgeslagen.</small>
-            </div>
-          </section>
-          <section class="options-group">
-            <h3 data-i18n="options.groupStart">Startgedrag</h3>
-            <div class="option-item">
-              <label class="option-label" for="autoStart" data-i18n="options.autoStart">Downloads direct starten</label>
-              <input type="checkbox" id="autoStart" class="toggle" checked>
-              <small data-i18n="options.autoStartHelp">Uit: nieuwe downloads gaan naar de wachtrij en starten pas via Wachtrij starten.</small>
-            </div>
-          </section>
-          <section class="options-group">
-            <h3 data-i18n="options.groupTasks">Takenlijsten</h3>
-            <div class="option-item column">
-              <label class="option-label" for="maxTasks" data-i18n="options.maxTasks">Max. taken per lijst</label>
-              <input type="number" id="maxTasks" class="text-box" min="1" max="100" value="5">
-              <small data-i18n="options.maxTasksHelp">Beperkt het aantal getoonde taken in de actieve en afgewerkte lijst (standaard 5).</small>
-            </div>
-          </section>
-          <div class="options-actions">
-            <p id="error" class="error"></p>
-            <button id="saveOptions" class="btn primary" data-i18n="action.save">Opslaan</button>
-            <p id="saved" class="saved" data-i18n="options.saved">Opgeslagen</p>
+        <div class="side-label" data-i18n="options.configNav">Configuratie</div>
+        <nav class="config-nav" id="optionsNav" aria-label="Configuratie">
+          <div class="tabs options-tabs" role="tablist" aria-label="Instellingen">
+            <button type="button" class="tab active" id="options-tabbtn-app" data-options-tab="app" role="tab" aria-selected="true" data-i18n="options.tabApp">Algemeen</button>
+            <button type="button" class="tab" id="options-tabbtn-unshackle" data-options-tab="unshackle" role="tab" aria-selected="false" data-i18n="options.tabUnshackle">Config CDM</button>
           </div>
-          <section class="options-group danger-zone">
-            <h3 data-i18n="options.dangerGroup">Gevarenzone</h3>
-            <p class="group-hint" data-i18n="options.dangerGroupHelp">Onomkeerbare acties. Actieve en wachtende taken blijven behouden.</p>
-            <div class="option-item">
-              <label class="option-label" data-i18n="options.clearHistory">Geschiedenis + logs wissen</label>
-              <button id="clearHistory" class="btn danger" type="button" data-i18n="action.clearHistory">Geschiedenis + logs wissen</button>
-              <small data-i18n="options.clearHistoryHelp">Verwijdert alle afgewerkte taken en hun logboeken.</small>
-            </div>
-          </section>
+          <div class="yaml-section-nav" id="yamlSectionNav"></div>
+        </nav>
+        <div class="side-bottom">
+          <span data-i18n="options.yamlLinked">Gekoppeld aan</span>
+          <code>/unshackle/unshackle.yaml</code>
         </div>
-      </div>
+      </aside>
 
-      <div id="options-tab-unshackle" class="options-tab-panel" role="tabpanel" aria-labelledby="options-tabbtn-unshackle" hidden>
-        <div class="options-form">
-          <section class="options-group">
-            <h3 data-i18n="options.unshackleGroup">unshackle.yaml</h3>
-            <p class="group-hint"><span data-i18n="options.unshackleHint">Bewerkt het config-bestand dat unshackle gebruikt.</span> <code id="unshackleConfigPath">/unshackle/unshackle.yaml</code></p>
-            <p id="unshackleError" class="error"></p>
-            <p id="unshackleSaved" class="saved" data-i18n="options.saved" hidden>Opgeslagen</p>
-            <div id="unshackleConfigEditor" class="yaml-editor"></div>
+      <div class="config-main">
+        <div class="config-topbar">
+          <div class="crumb">WORKSPACE / <span id="optionsCrumb">ALGEMEEN</span></div>
+          <div class="top-actions">
+            <button type="button" class="btn subtle" id="optionsResetSearch" data-i18n="action.reset" hidden>Reset</button>
+            <button type="button" class="btn subtle" id="reloadUnshackleConfig" data-i18n="action.refresh" hidden>Vernieuwen</button>
+          </div>
+        </div>
+
+        <div id="options-tab-app" class="options-tab-panel" role="tabpanel" aria-labelledby="options-tabbtn-app">
+          <div class="config-heading">
+            <span class="eyebrow" data-i18n="options.subtitle">Instellingen</span>
+            <h1 data-i18n="options.title">Opties</h1>
+            <p class="subtitle" data-i18n="options.configIntro">Beheer je Stream Studio-instellingen.</p>
+          </div>
+          <div class="config-stats" id="appStats"></div>
+          <div class="config-toolbar">
+            <div class="search"><input type="search" id="appSearch" data-i18n-placeholder="options.searchSettings" placeholder="Zoek instellingen of secties…"></div>
+            <span class="status" id="appStatus"></span>
+          </div>
+
+          <div class="options-form">
+            <section class="options-group">
+              <div class="section-head"><h3 data-i18n="options.groupNames">Bestandsnaam</h3><small data-i18n="options.countValues" data-count="2">2 instellingen</small></div>
+              <div class="fields">
+                <p class="group-hint" data-i18n="options.groupNamesHelp">Bepalen de naam van het gemuxte bestand.</p>
+                <div class="option-item column">
+                  <label class="option-label" for="uploaderTag" data-i18n="options.uploader">Uploader-tag</label>
+                  <input type="text" id="uploaderTag" class="text-box" maxlength="40" data-i18n-placeholder="options.uploaderPlaceholder" placeholder="bijv. YTS">
+                  <small data-i18n="options.uploaderHelp">Komt achter de titel, bijvoorbeeld: The Odyssey (2026) 1080p YTS</small>
+                </div>
+                <div class="option-item">
+                  <label class="option-label" for="resolutionTag" data-i18n="options.resolution">Resolutie automatisch toevoegen</label>
+                  <input type="checkbox" id="resolutionTag" class="toggle" checked>
+                </div>
+              </div>
+            </section>
+
+            <section class="options-group">
+              <div class="section-head"><h3 data-i18n="options.folderGroup">Mappen na muxing</h3><small data-i18n="options.countValues" data-count="2">2 instellingen</small></div>
+              <div class="fields">
+                <p class="group-hint" data-i18n="options.folderGroupHelp">Kies welke soorten in een eigen map komen.</p>
+                <div class="option-item">
+                  <label class="option-label" for="folderMovies" data-i18n="options.folderMovies">Films in map met titel</label>
+                  <input type="checkbox" id="folderMovies" class="toggle" checked>
+                  <small data-i18n="options.folderMoviesHelp">Aan: de filmtitel wordt de mapnaam.</small>
+                </div>
+                <div class="option-item">
+                  <label class="option-label" for="folderSeries" data-i18n="options.folderSeries">Series in map met titel</label>
+                  <input type="checkbox" id="folderSeries" class="toggle">
+                  <small data-i18n="options.folderSeriesHelp">Uit: series-bestanden komen direct in /downloads terecht.</small>
+                </div>
+              </div>
+            </section>
+
+            <section class="options-group">
+              <div class="section-head"><h3 data-i18n="options.folderNames">Mapnaam-opties</h3><small data-i18n="options.countValues" data-count="2">2 instellingen</small></div>
+              <div class="fields">
+                <p class="group-hint" data-i18n="options.folderNamesHelp">Alleen voor de map; het bestand behoudt uploader-tag en resolutie.</p>
+                <div class="option-item">
+                  <label class="option-label" for="folderUploaderTag" data-i18n="options.folderUploaderTag">Uploader-tag in mapnaam</label>
+                  <input type="checkbox" id="folderUploaderTag" class="toggle">
+                </div>
+                <div class="option-item">
+                  <label class="option-label" for="folderResolutionTag" data-i18n="options.folderResolutionTag">Resolutie in mapnaam</label>
+                  <input type="checkbox" id="folderResolutionTag" class="toggle">
+                </div>
+              </div>
+            </section>
+
+            <section class="options-group">
+              <div class="section-head"><h3 data-i18n="options.dvGroup">Dolby Vision</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="fields">
+                <p class="group-hint" data-i18n="options.dvGroupHelp">Kies hoe dvh1-video's worden behandeld.</p>
+                <div class="option-item">
+                  <label class="option-label" for="avoidDvVideo" data-i18n="options.avoidDvVideo">DV-video vermijden</label>
+                  <input type="checkbox" id="avoidDvVideo" class="toggle" checked>
+                  <small data-i18n="options.avoidDvVideoHelp">Als er ook een gewone videostream is, wordt de dvh1-versie overgeslagen.</small>
+                </div>
+              </div>
+            </section>
+
+            <section class="options-group">
+              <div class="section-head"><h3 data-i18n="options.groupStart">Startgedrag</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="fields">
+                <div class="option-item">
+                  <label class="option-label" for="autoStart" data-i18n="options.autoStart">Downloads direct starten</label>
+                  <input type="checkbox" id="autoStart" class="toggle" checked>
+                  <small data-i18n="options.autoStartHelp">Uit: nieuwe downloads gaan naar de wachtrij en starten pas via Wachtrij starten.</small>
+                </div>
+              </div>
+            </section>
+
+            <section class="options-group">
+              <div class="section-head"><h3 data-i18n="options.groupTasks">Takenlijsten</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="fields">
+                <div class="option-item column">
+                  <label class="option-label" for="maxTasks" data-i18n="options.maxTasks">Max. taken per lijst</label>
+                  <input type="number" id="maxTasks" class="text-box" min="1" max="100" value="5">
+                  <small data-i18n="options.maxTasksHelp">Beperkt het aantal getoonde taken in de actieve en afgewerkte lijst (standaard 5).</small>
+                </div>
+              </div>
+            </section>
+
             <div class="options-actions">
-              <button id="reloadUnshackleConfig" class="btn subtle" type="button" data-i18n="action.refresh">Vernieuwen</button>
-              <button id="saveUnshackleConfig" class="btn primary" type="button" data-i18n="action.save">Opslaan</button>
+              <p id="error" class="error"></p>
+              <button id="saveOptions" class="btn primary" data-i18n="action.save">Opslaan</button>
+              <p id="saved" class="saved" data-i18n="options.saved">Opgeslagen</p>
+            </div>
+
+            <div id="appEmpty" class="yaml-empty" data-i18n="options.yamlNoResults" hidden>Geen instellingen gevonden voor deze zoekopdracht.</div>
+
+            <section class="options-group danger-zone">
+              <div class="section-head"><h3 data-i18n="options.dangerGroup">Gevarenzone</h3><small data-i18n="options.countValues" data-count="1">1 instelling</small></div>
+              <div class="fields">
+                <p class="group-hint" data-i18n="options.dangerGroupHelp">Onomkeerbare acties. Actieve en wachtende taken blijven behouden.</p>
+                <div class="option-item">
+                  <label class="option-label" data-i18n="options.clearHistory">Geschiedenis + logs wissen</label>
+                  <button id="clearHistory" class="btn danger" type="button" data-i18n="action.clearHistory">Geschiedenis + logs wissen</button>
+                  <small data-i18n="options.clearHistoryHelp">Verwijdert alle afgewerkte taken en hun logboeken.</small>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div id="options-tab-unshackle" class="options-tab-panel" role="tabpanel" aria-labelledby="options-tabbtn-unshackle" hidden>
+          <div class="config-heading">
+            <span class="eyebrow" data-i18n="options.configStudio">Configuration Studio</span>
+            <h1 data-i18n="options.unshackleGroup">unshackle.yaml</h1>
+            <p class="subtitle"><span data-i18n="options.unshackleHint">Bewerkt het config-bestand dat unshackle gebruikt.</span> <code id="unshackleConfigPath">/unshackle/unshackle.yaml</code></p>
+          </div>
+          <div class="config-stats" id="yamlStats"></div>
+          <div class="notice" data-i18n="options.yamlSecretNotice">Gevoelige waarden zoals API-sleutels en wachtwoorden worden standaard verborgen.</div>
+          <section id="yamlWorkspace" class="options-group">
+            <div class="section-head"><h3 data-i18n="options.unshackleGroup">unshackle.yaml</h3><small data-i18n="options.yamlLinked">Gekoppeld aan</small></div>
+            <div class="fields">
+              <div class="config-toolbar">
+                <div class="search"><input type="search" id="yamlSearch" data-i18n-placeholder="options.yamlSearch" placeholder="Zoek instellingen, secties of YAML-sleutels…"></div>
+                <span class="status" id="yamlStatus"></span>
+              </div>
+              <p id="unshackleError" class="error"></p>
+              <p id="unshackleSaved" class="saved" data-i18n="options.saved" hidden>Opgeslagen</p>
+              <div id="unshackleConfigEditor" class="yaml-editor"></div>
+              <div class="options-actions">
+                <button id="saveUnshackleConfig" class="btn primary" type="button" data-i18n="action.save">Opslaan</button>
+              </div>
             </div>
           </section>
         </div>

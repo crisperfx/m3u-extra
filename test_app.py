@@ -5273,6 +5273,44 @@ class StaticAssetTests(unittest.TestCase):
         ):
             self.assertEqual(i18n.count(f"'{key}':"), 3)
 
+    def test_options_use_configurator_studio_layout(self):
+        html = app_module.app.test_client().get("/options").get_data(as_text=True)
+        js = app_module.STATIC_DIR.joinpath("options.js").read_text(encoding="utf-8")
+        css = app_module.STATIC_DIR.joinpath("style.css").read_text(encoding="utf-8")
+        i18n = app_module.STATIC_DIR.joinpath("i18n.js").read_text(encoding="utf-8")
+        self.assertIn('class="shell options-shell"', html)
+        self.assertIn('class="panel options-studio"', html)
+        self.assertIn('class="config-sidebar"', html)
+        self.assertIn('id="yamlSectionNav"', html)
+        self.assertIn('id="appSearch"', html)
+        self.assertIn('id="yamlSearch"', html)
+        self.assertIn('id="appStats"', html)
+        self.assertIn('id="yamlStats"', html)
+        self.assertNotIn('importBtn', html)
+        self.assertNotIn('fileInput', html)
+        self.assertIn(".options-studio", css)
+        self.assertIn(".config-sidebar", css)
+        self.assertIn(".config-stats", css)
+        self.assertIn(".section-head", css)
+        self.assertIn(".yaml-secret", css)
+        self.assertIn("function renderYamlNav()", js)
+        self.assertIn("function renderYamlStats()", js)
+        self.assertIn("function filterAppOptions()", js)
+        self.assertIn("secretKey = /(api[_-]?key|token|secret|password|passwd|credential|username|client[_-]?id)/i", js)
+        for key in (
+            "options.configStudio",
+            "options.configNav",
+            "options.yamlLinked",
+            "options.configIntro",
+            "options.searchSettings",
+            "options.countValues",
+            "options.yamlSecretNotice",
+            "options.yamlSearch",
+            "options.yamlOverview",
+            "options.yamlUnsaved",
+        ):
+            self.assertEqual(i18n.count(f"'{key}':"), 3)
+
     def test_docker_uses_ffmpeg9_for_dovi(self):
         root = Path(app_module.__file__).resolve().parent
         dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
@@ -6714,7 +6752,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.4")
+        self.assertEqual(manifest["version"], "2.0.3.5")
 
     def test_extension_submit_uses_meta_display_title(self):
         with (

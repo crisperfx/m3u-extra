@@ -88,20 +88,89 @@ if (clearHistoryBtn) {
   };
 }
 
-window.addEventListener('languagechange', () => {
-  savedEl.textContent = T('options.saved');
-  const unshackleSavedEl = document.getElementById('unshackleSaved');
-  if (unshackleSavedEl) unshackleSavedEl.textContent = T('options.saved');
-});
-
-// Options tabs
+// Options tabs and shared configurator chrome
 const optionsTabs = Array.from(document.querySelectorAll('[data-options-tab]'));
 const optionsPanels = {
   app: document.getElementById('options-tab-app'),
   unshackle: document.getElementById('options-tab-unshackle'),
 };
+const optionsCrumbEl = document.getElementById('optionsCrumb');
+const optionsResetSearchBtn = document.getElementById('optionsResetSearch');
+const appStatsEl = document.getElementById('appStats');
+const yamlStatsEl = document.getElementById('yamlStats');
+const appStatusEl = document.getElementById('appStatus');
+const yamlStatusEl = document.getElementById('yamlStatus');
+const appSearchEl = document.getElementById('appSearch');
+const yamlSearchEl = document.getElementById('yamlSearch');
+const yamlSectionNavEl = document.getElementById('yamlSectionNav');
+const reloadUnshackleBtn = document.getElementById('reloadUnshackleConfig');
+let activeOptionsTab = 'app';
+
+function labelize(value) {
+  return String(value).replace(/[_-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function makeStat(value, label) {
+  const card = document.createElement('div');
+  card.className = 'stat';
+  const b = document.createElement('b');
+  b.textContent = String(value);
+  const span = document.createElement('span');
+  span.textContent = label;
+  card.append(b, span);
+  return card;
+}
+
+function renderAppStats() {
+  if (!appStatsEl) return;
+  const groups = Array.from(document.querySelectorAll('#options-tab-app .options-group'));
+  const rows = Array.from(document.querySelectorAll('#options-tab-app .option-item'));
+  const visible = rows.filter(row => !row.hidden).length;
+  appStatsEl.textContent = '';
+  appStatsEl.append(
+    makeStat(groups.length, T('options.yamlSections')),
+    makeStat(rows.length, T('options.yamlValues')),
+    makeStat(visible, T('options.yamlVisible')),
+    makeStat('✓', T('options.yamlReady'))
+  );
+  groups.forEach(group => {
+    const count = group.querySelectorAll('.option-item').length;
+    const badge = group.querySelector('.section-head small[data-count]');
+    if (badge) badge.textContent = T('options.countValues').replace('{n}', String(count));
+  });
+}
+
+function filterAppOptions() {
+  if (!appSearchEl) return;
+  const query = appSearchEl.value.trim().toLowerCase();
+  const groups = Array.from(document.querySelectorAll('#options-tab-app .options-group'));
+  let visible = 0;
+  let total = 0;
+  groups.forEach(group => {
+    const heading = group.querySelector('.section-head h3');
+    const hint = group.querySelector('.group-hint');
+    const rows = Array.from(group.querySelectorAll('.option-item'));
+    const headingMatch = query && (heading?.textContent || '').toLowerCase().includes(query)
+      || (hint?.textContent || '').toLowerCase().includes(query);
+    let groupVisible = 0;
+    rows.forEach(row => {
+      total += 1;
+      const show = !query || headingMatch || row.textContent.toLowerCase().includes(query);
+      row.hidden = !show;
+      if (show) { groupVisible += 1; visible += 1; }
+    });
+    group.hidden = Boolean(query) && groupVisible === 0;
+  });
+  const emptyEl = document.getElementById('appEmpty');
+  if (emptyEl) emptyEl.hidden = visible > 0;
+  if (appStatusEl) appStatusEl.textContent = query ? `${visible}/${total}` : '';
+  if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !query;
+  renderAppStats();
+}
+
 function switchOptionsTab(name) {
   const target = optionsPanels[name] ? name : 'app';
+  activeOptionsTab = target;
   optionsTabs.forEach(btn => {
     const active = btn.dataset.optionsTab === target;
     btn.classList.toggle('active', active);
@@ -110,20 +179,29 @@ function switchOptionsTab(name) {
   Object.entries(optionsPanels).forEach(([key, panel]) => {
     if (panel) panel.hidden = key !== target;
   });
+  if (reloadUnshackleBtn) reloadUnshackleBtn.hidden = target !== 'unshackle';
+  if (optionsCrumbEl) optionsCrumbEl.textContent = labelize(T(target === 'app' ? 'options.tabApp' : 'options.tabUnshackle')).toUpperCase();
+  renderAppStats();
+  renderYamlStats();
+  renderYamlNav();
+  if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !(target === 'app' ? appSearchEl?.value : yamlSearchEl?.value);
   if (target === 'unshackle') loadUnshackleConfig();
 }
 optionsTabs.forEach(btn => btn.addEventListener('click', () => switchOptionsTab(btn.dataset.optionsTab)));
+if (appSearchEl) appSearchEl.addEventListener('input', filterAppOptions);
 
-// Unshackle YAML editor
+// YAML editor
 const unshackleEditorEl = document.getElementById('unshackleConfigEditor');
 const unshackleErrorEl = document.getElementById('unshackleError');
 const unshackleSavedEl = document.getElementById('unshackleSaved');
 const unshacklePathEl = document.getElementById('unshackleConfigPath');
-const reloadUnshackleBtn = document.getElementById('reloadUnshackleConfig');
 const saveUnshackleBtn = document.getElementById('saveUnshackleConfig');
+const secretKey = /(api[_-]?key|token|secret|password|passwd|credential|username|client[_-]?id)/i;
 let unshackleData = {};
 let unshackleLoaded = false;
 let unshackleSaveTimer = null;
+let unshackleActive = '__overview';
+let unshackleQuery = '';
 
 function showUnshackleSaved() {
   if (!unshackleSavedEl) return;
@@ -132,12 +210,33 @@ function showUnshackleSaved() {
   unshackleSaveTimer = setTimeout(() => { unshackleSavedEl.hidden = true; }, 2000);
 }
 
+function markUnshackleDirty() {
+  if (unshackleSavedEl) unshackleSavedEl.hidden = true;
+  if (yamlStatusEl) yamlStatusEl.textContent = T('options.yamlUnsaved');
+}
+
 function isPlainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value);
 }
 
 function cloneValue(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+function countLeaves(value) {
+  if (Array.isArray(value)) return value.reduce((sum, item) => sum + countLeaves(item), 0);
+  if (isPlainObject(value)) return Object.values(value).reduce((sum, item) => sum + countLeaves(item), 0);
+  return 1;
+}
+
+function iconFor(key) {
+  const icons = {
+    debug: '◉', muxing: '▣', credentials: '♙', directories: '▤', cdm: '◈',
+    remote_services: '⇄', key_vaults: '▣', remote_cdm: '◉', downloader: '⇩',
+    aria2c: '⇩', n_m3u8dl_re: '⇩', network: '⌁', dl: '⚙', headers: '≡',
+    filenames: '▤', subtitle: '▤', output_template: '✎'
+  };
+  return icons[key] || '⚙';
 }
 
 function defaultForType(type) {
@@ -185,60 +284,6 @@ function pathDelete(root, path) {
   return root;
 }
 
-function scalarEditor(value, path, onStructureChange) {
-  const type = typeOfValue(value);
-  if (type === 'boolean') {
-    const wrap = document.createElement('label');
-    wrap.className = 'yaml-inline';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.className = 'toggle';
-    input.checked = Boolean(value);
-    input.addEventListener('change', () => { pathSet(unshackleData, path, input.checked); });
-    const text = document.createElement('span');
-    text.className = 'yaml-label';
-    text.textContent = input.checked ? 'true' : 'false';
-    input.addEventListener('change', () => { text.textContent = input.checked ? 'true' : 'false'; });
-    wrap.append(input, text);
-    return wrap;
-  }
-  if (type === 'number') {
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.step = 'any';
-    input.className = 'yaml-input';
-    input.value = String(value);
-    input.addEventListener('input', () => {
-      const raw = input.value;
-      if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
-      const num = Number(raw);
-      if (!Number.isNaN(num)) pathSet(unshackleData, path, num);
-    });
-    input.addEventListener('change', () => {
-      const raw = input.value.trim();
-      if (raw === '') { pathSet(unshackleData, path, 0); input.value = '0'; return; }
-      const num = Number(raw);
-      if (!Number.isNaN(num)) { pathSet(unshackleData, path, num); input.value = String(num); }
-    });
-    return input;
-  }
-  const isMultiline = type === 'string' && String(value).includes('\n');
-  const input = document.createElement(isMultiline ? 'textarea' : 'input');
-  if (!isMultiline) input.type = 'text';
-  input.className = isMultiline ? 'yaml-textarea' : 'yaml-input';
-  if (value === null) {
-    input.placeholder = 'null';
-    input.value = '';
-  } else {
-    input.value = String(value ?? '');
-  }
-  input.addEventListener('input', () => {
-    if (value === null && input.value === '') { pathSet(unshackleData, path, null); return; }
-    pathSet(unshackleData, path, input.value);
-  });
-  return input;
-}
-
 function makeButton(label, className, onClick) {
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -248,116 +293,297 @@ function makeButton(label, className, onClick) {
   return btn;
 }
 
-function renderValue(value, path, keyLabel, onStructureChange, allowDelete) {
+function scalarControl(value, path, key) {
+  const type = typeOfValue(value);
+  if (type === 'boolean') {
+    const wrap = document.createElement('label');
+    wrap.className = 'yaml-inline';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'toggle';
+    input.checked = Boolean(value);
+    input.addEventListener('change', () => {
+      pathSet(unshackleData, path, input.checked);
+      markUnshackleDirty();
+    });
+    wrap.append(input);
+    return wrap;
+  }
+  if (type === 'number') {
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = Number.isInteger(value) ? '1' : 'any';
+    input.className = 'yaml-input';
+    input.value = String(value);
+    input.addEventListener('input', () => {
+      const raw = input.value;
+      if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+      const num = Number(raw);
+      if (!Number.isNaN(num)) { pathSet(unshackleData, path, num); markUnshackleDirty(); }
+    });
+    input.addEventListener('change', () => {
+      const raw = input.value.trim();
+      if (raw === '') { pathSet(unshackleData, path, 0); input.value = '0'; markUnshackleDirty(); return; }
+      const num = Number(raw);
+      if (!Number.isNaN(num)) { pathSet(unshackleData, path, num); input.value = String(num); markUnshackleDirty(); }
+    });
+    return input;
+  }
+  if (value === null) {
+    const select = document.createElement('select');
+    select.className = 'yaml-select';
+    const nullOption = document.createElement('option');
+    nullOption.value = 'null';
+    nullOption.textContent = 'null';
+    nullOption.selected = true;
+    const textOption = document.createElement('option');
+    textOption.value = 'string';
+    textOption.textContent = T('options.yamlTextType');
+    select.append(nullOption, textOption);
+    select.addEventListener('change', () => {
+      pathSet(unshackleData, path, select.value === 'null' ? null : '');
+      markUnshackleDirty();
+      renderUnshackleEditor();
+    });
+    return select;
+  }
+  const str = String(value ?? '');
+  const isMultiline = str.length > 100 || str.includes('\n');
+  if (secretKey.test(key || '')) {
+    const wrap = document.createElement('div');
+    wrap.className = 'yaml-secret';
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.className = 'yaml-input';
+    input.value = str;
+    input.autocomplete = 'off';
+    input.addEventListener('input', () => { pathSet(unshackleData, path, input.value); markUnshackleDirty(); });
+    const reveal = makeButton(T('options.yamlShow'), 'btn subtle tiny yaml-btn', () => {
+      input.type = input.type === 'password' ? 'text' : 'password';
+      reveal.textContent = input.type === 'password' ? T('options.yamlShow') : T('options.yamlHide');
+    });
+    wrap.append(input, reveal);
+    return wrap;
+  }
+  const input = document.createElement(isMultiline ? 'textarea' : 'input');
+  if (!isMultiline) input.type = 'text';
+  input.className = isMultiline ? 'yaml-textarea' : 'yaml-input';
+  input.value = str;
+  input.addEventListener('input', () => { pathSet(unshackleData, path, input.value); markUnshackleDirty(); });
+  return input;
+}
+
+function matchesFilter(key, fullPath, value, filter) {
+  return `${key} ${fullPath} ${typeof value === 'object' ? '' : String(value)}`.toLowerCase().includes(filter);
+}
+
+function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd) {
+  const head = document.createElement('div');
+  head.className = 'section-head';
+  const left = document.createElement('div');
+  const title = document.createElement('h4');
+  title.textContent = labelize(titleKey);
+  const count = document.createElement('small');
+  const entries = isPlainObject(value) ? Object.keys(value).length : (Array.isArray(value) ? value.length : 0);
+  count.textContent = T(Array.isArray(value) ? 'options.yamlItems' : 'options.countValues').replace('{n}', String(entries));
+  left.append(title);
+  if (path.length) {
+    const pathEl = document.createElement('span');
+    pathEl.className = 'yaml-path';
+    pathEl.textContent = path.map(String).join('.');
+    left.append(pathEl);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'yaml-actions';
+  if (onAdd) actions.append(makeButton(addLabel, 'btn subtle tiny yaml-btn', onAdd));
+  if (allowDelete) {
+    actions.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
+      pathDelete(unshackleData, path);
+      markUnshackleDirty();
+      renderUnshackleEditor();
+    }));
+  }
+  head.append(left, count, actions);
+  return head;
+}
+
+function fieldNode(key, value, path, filter) {
+  const full = path.map(String).join('.');
+  if (filter && !matchesFilter(key, full, value, filter)) return null;
   const type = typeOfValue(value);
   const wrap = document.createElement('div');
-  wrap.className = type === 'map' || (type === 'list' && value.some(v => isPlainObject(v) || Array.isArray(v))) ? 'yaml-group' : 'yaml-field';
+  wrap.className = 'yaml-group';
+  if (path.length > 1) wrap.classList.add('yaml-nested');
 
   if (type === 'map') {
-    const head = document.createElement('div');
-    head.className = 'yaml-group-head';
-    const title = document.createElement('h4');
-    title.className = 'yaml-group-title';
-    title.textContent = keyLabel;
-    head.append(title);
-    const actions = document.createElement('div');
-    actions.className = 'yaml-actions';
-    actions.append(makeButton(T('options.yamlAddField'), 'btn subtle tiny yaml-btn', () => addMapField(path)));
-    if (allowDelete) actions.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => { pathDelete(unshackleData, path); onStructureChange(); }));
-    head.append(actions);
-    wrap.append(head);
-
     const fields = document.createElement('div');
     fields.className = 'yaml-fields';
-    const entries = Object.entries(value);
-    if (!entries.length) {
+    const children = Object.entries(value)
+      .map(([childKey, childValue]) => fieldNode(childKey, childValue, path.concat(childKey), filter))
+      .filter(Boolean);
+    if (filter && !children.length) return null;
+    wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddField'), () => addMapField(path)));
+    if (!children.length) {
       const empty = document.createElement('div');
       empty.className = 'yaml-empty';
       empty.textContent = T('options.yamlEmpty');
       fields.append(empty);
     }
-    entries.forEach(([childKey, childValue]) => {
-      const childPath = path.concat(childKey);
-      const childType = typeOfValue(childValue);
-      if (childType === 'map' || (childType === 'list' && (childValue.length === 0 || childValue.some(v => isPlainObject(v) || Array.isArray(v))))) {
-        fields.append(renderValue(childValue, childPath, childKey, onStructureChange, true));
-      } else {
-        const field = document.createElement('div');
-        field.className = 'yaml-field';
-        const row = document.createElement('div');
-        row.className = 'yaml-field-row';
-        const label = document.createElement('label');
-        label.className = 'yaml-label';
-        label.textContent = childKey;
-        row.append(label);
-        const right = document.createElement('div');
-        right.className = 'yaml-inline';
-        if (childType === 'boolean') right.append(scalarEditor(childValue, childPath, onStructureChange));
-        right.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => { pathDelete(unshackleData, childPath); onStructureChange(); }));
-        row.append(right);
-        field.append(row);
-        if (childType !== 'boolean') field.append(scalarEditor(childValue, childPath, onStructureChange));
-        fields.append(field);
-      }
-    });
+    children.forEach(child => fields.append(child));
     wrap.append(fields);
     return wrap;
   }
 
   if (type === 'list') {
-    const head = document.createElement('div');
-    head.className = 'yaml-group-head';
-    const title = document.createElement('h4');
-    title.className = 'yaml-group-title';
-    title.textContent = keyLabel;
-    head.append(title);
-    const actions = document.createElement('div');
-    actions.className = 'yaml-actions';
-    actions.append(makeButton(T('options.yamlAddItem'), 'btn subtle tiny yaml-btn', () => addListItem(path)));
-    if (allowDelete) actions.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => { pathDelete(unshackleData, path); onStructureChange(); }));
-    head.append(actions);
-    wrap.append(head);
-
     const list = document.createElement('div');
     list.className = 'yaml-list';
-    if (!value.length) {
+    const entries = value
+      .map((item, index) => arrayEntryNode(item, path.concat(index), index, filter))
+      .filter(Boolean);
+    if (filter && !entries.length) return null;
+    wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddItem'), () => addListItem(path)));
+    if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'yaml-empty';
       empty.textContent = T('options.yamlEmptyList');
       list.append(empty);
     }
-    value.forEach((item, index) => {
-      const itemPath = path.concat(index);
-      const itemType = typeOfValue(item);
-      const row = document.createElement('div');
-      row.className = 'yaml-list-item';
-      if (itemType === 'map' || itemType === 'list') {
-        row.append(renderValue(item, itemPath, `${keyLabel}[${index}]`, onStructureChange, false));
-      } else {
-        row.append(scalarEditor(item, itemPath, onStructureChange));
-      }
-      row.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => { pathDelete(unshackleData, itemPath); onStructureChange(); }));
-      list.append(row);
-    });
+    entries.forEach(entry => list.append(entry));
     wrap.append(list);
     return wrap;
   }
 
-  // scalar
+  const field = document.createElement('div');
+  field.className = 'yaml-field';
   const row = document.createElement('div');
   row.className = 'yaml-field-row';
   const label = document.createElement('label');
   label.className = 'yaml-label';
-  label.textContent = keyLabel;
-  row.append(label);
-  const actions = document.createElement('div');
-  actions.className = 'yaml-inline';
-  if (type === 'boolean') actions.append(scalarEditor(value, path, onStructureChange));
-  if (allowDelete) actions.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => { pathDelete(unshackleData, path); onStructureChange(); }));
-  row.append(actions);
-  wrap.append(row);
-  if (type !== 'boolean') wrap.append(scalarEditor(value, path, onStructureChange));
-  return wrap;
+  label.textContent = labelize(key);
+  const pathEl = document.createElement('span');
+  pathEl.className = 'yaml-path';
+  pathEl.textContent = full;
+  label.append(pathEl);
+  const control = document.createElement('div');
+  control.className = 'yaml-control yaml-inline';
+  control.append(scalarControl(value, path, key));
+  if (path.length > 1) {
+    control.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
+      pathDelete(unshackleData, path);
+      markUnshackleDirty();
+      renderUnshackleEditor();
+    }));
+  }
+  row.append(label, control);
+  field.append(row);
+  return field;
+}
+
+function arrayEntryNode(value, path, index, filter) {
+  const item = document.createElement('div');
+  item.className = 'yaml-list-item';
+  const title = document.createElement('div');
+  title.className = 'yaml-list-title';
+  const name = document.createElement('span');
+  name.textContent = `${T('options.yamlItem')} ${index + 1}`;
+  title.append(name, makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
+    pathDelete(unshackleData, path);
+    markUnshackleDirty();
+    renderUnshackleEditor();
+  }));
+  const body = document.createElement('div');
+  body.className = 'yaml-list-body';
+  if (isPlainObject(value)) {
+    Object.entries(value).forEach(([childKey, childValue]) => {
+      const child = fieldNode(childKey, childValue, path.concat(childKey), filter);
+      if (child) body.append(child);
+    });
+  } else if (Array.isArray(value)) {
+    value.forEach((childValue, childIndex) => {
+      const child = arrayEntryNode(childValue, path.concat(childIndex), childIndex, filter);
+      if (child) body.append(child);
+    });
+  } else {
+    const control = document.createElement('div');
+    control.className = 'yaml-control yaml-inline';
+    control.append(scalarControl(value, path, String(path[path.length - 2] || '')));
+    body.append(control);
+  }
+  if (filter && !body.childNodes.length) return null;
+  item.append(title, body);
+  return item;
+}
+
+function renderYamlNav() {
+  if (!yamlSectionNavEl) return;
+  yamlSectionNavEl.textContent = '';
+  if (activeOptionsTab !== 'unshackle') return;
+  const keys = Object.keys(unshackleData);
+  const makeNavBtn = (sectionKey, icon, label, count) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'yaml-nav-btn' + (unshackleActive === sectionKey ? ' active' : '');
+    const iconEl = document.createElement('span');
+    iconEl.className = 'nav-icon';
+    iconEl.textContent = icon;
+    const textEl = document.createElement('span');
+    textEl.textContent = label;
+    const countEl = document.createElement('span');
+    countEl.className = 'count';
+    countEl.textContent = String(count);
+    btn.append(iconEl, textEl, countEl);
+    btn.addEventListener('click', () => {
+      unshackleActive = sectionKey;
+      unshackleQuery = '';
+      if (yamlSearchEl) yamlSearchEl.value = '';
+      renderUnshackleEditor();
+    });
+    return btn;
+  };
+  yamlSectionNavEl.append(makeNavBtn('__overview', '◈', T('options.yamlOverview'), countLeaves(unshackleData)));
+  keys.forEach(key => {
+    yamlSectionNavEl.append(makeNavBtn(key, iconFor(key), labelize(key), countLeaves(unshackleData[key])));
+  });
+}
+
+function renderYamlStats() {
+  if (!yamlStatsEl) return;
+  const keys = Object.keys(unshackleData);
+  const total = countLeaves(unshackleData);
+  const sections = keys.filter(k => unshackleData[k] && typeof unshackleData[k] === 'object').length;
+  yamlStatsEl.textContent = '';
+  yamlStatsEl.append(
+    makeStat(keys.length, T('options.yamlTopLevels')),
+    makeStat(total, T('options.yamlValues')),
+    makeStat(sections, T('options.yamlSections')),
+    makeStat(unshackleLoaded ? '✓' : '●', unshackleLoaded ? T('options.yamlReady') : T('options.yamlEmpty'))
+  );
+}
+
+function renderUnshackleEditor() {
+  if (!unshackleEditorEl) return;
+  renderYamlNav();
+  renderYamlStats();
+  unshackleEditorEl.textContent = '';
+  if (!isPlainObject(unshackleData)) unshackleData = {};
+  const keys = unshackleActive === '__overview'
+    ? Object.keys(unshackleData)
+    : (unshackleData[unshackleActive] !== undefined ? [unshackleActive] : []);
+  const nodes = keys
+    .map(key => fieldNode(key, unshackleData[key], [key], unshackleQuery))
+    .filter(Boolean);
+  if (!nodes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'yaml-empty';
+    empty.textContent = unshackleQuery ? T('options.yamlNoResults') : T('options.yamlEmpty');
+    unshackleEditorEl.append(empty);
+  } else {
+    nodes.forEach(node => unshackleEditorEl.append(node));
+  }
+  if (yamlStatusEl) {
+    yamlStatusEl.textContent = unshackleQuery ? `${nodes.length}/${keys.length}` : (unshackleLoaded ? labelize(unshackleActive) : '');
+  }
+  if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !(unshackleQuery || (activeOptionsTab === 'app' && appSearchEl?.value));
 }
 
 function promptType(defaultType = 'string') {
@@ -387,6 +613,7 @@ function addMapField(path) {
   const type = promptType('string');
   if (type === null) return;
   target[key] = defaultForType(type);
+  markUnshackleDirty();
   renderUnshackleEditor();
 }
 
@@ -401,7 +628,6 @@ function addListItem(path) {
     if (picked === null) return;
     type = picked;
   }
-  // for object template, clone keys with defaults
   if (type === 'map' && target.length > 0 && isPlainObject(target[target.length - 1])) {
     const template = {};
     Object.entries(target[target.length - 1]).forEach(([k, v]) => { template[k] = defaultForType(typeOfValue(v)); });
@@ -409,16 +635,8 @@ function addListItem(path) {
   } else {
     target.push(defaultForType(type));
   }
+  markUnshackleDirty();
   renderUnshackleEditor();
-}
-
-function renderUnshackleEditor() {
-  if (!unshackleEditorEl) return;
-  unshackleEditorEl.textContent = '';
-  if (!isPlainObject(unshackleData)) {
-    unshackleData = {};
-  }
-  unshackleEditorEl.append(renderValue(unshackleData, [], 'unshackle.yaml', renderUnshackleEditor, false));
 }
 
 async function loadUnshackleConfig(force = false) {
@@ -468,5 +686,35 @@ async function saveUnshackleConfig() {
 
 if (reloadUnshackleBtn) reloadUnshackleBtn.addEventListener('click', () => loadUnshackleConfig(true));
 if (saveUnshackleBtn) saveUnshackleBtn.addEventListener('click', saveUnshackleConfig);
+if (yamlSearchEl) {
+  yamlSearchEl.addEventListener('input', () => {
+    unshackleQuery = yamlSearchEl.value.trim().toLowerCase();
+    renderUnshackleEditor();
+  });
+}
+if (optionsResetSearchBtn) {
+  optionsResetSearchBtn.addEventListener('click', () => {
+    if (activeOptionsTab === 'app') {
+      if (appSearchEl) appSearchEl.value = '';
+      filterAppOptions();
+    } else {
+      unshackleQuery = '';
+      if (yamlSearchEl) yamlSearchEl.value = '';
+      renderUnshackleEditor();
+    }
+  });
+}
 
+window.addEventListener('languagechange', () => {
+  savedEl.textContent = T('options.saved');
+  const unshackleSavedEl = document.getElementById('unshackleSaved');
+  if (unshackleSavedEl) unshackleSavedEl.textContent = T('options.saved');
+  if (optionsCrumbEl) optionsCrumbEl.textContent = labelize(T(activeOptionsTab === 'app' ? 'options.tabApp' : 'options.tabUnshackle')).toUpperCase();
+  filterAppOptions();
+  renderUnshackleEditor();
+});
+
+renderAppStats();
+renderYamlStats();
+switchOptionsTab('app');
 loadOptions();
