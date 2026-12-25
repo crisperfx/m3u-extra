@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.13-dev"
-APP_DISPLAY_VERSION = "2.0.3.13-dev"
+APP_VERSION = "2.0.3.14-dev"
+APP_DISPLAY_VERSION = "2.0.3.14-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7446,8 +7446,6 @@ def build_unshackle_argv(
         argv.extend(["-al", audio_langs])
     if subtitle_langs:
         argv.extend(["-sl", subtitle_langs])
-    if str(service or "").strip().upper() in {"NF", "AMZN", "PRIME", "AMAZON"}:
-        argv.append("-fso")
     if quality:
         argv.extend(["-q", quality])
     argv.append("--skip-subtitle-errors")

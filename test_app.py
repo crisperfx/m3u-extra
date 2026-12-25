@@ -6425,7 +6425,6 @@ class UnshackleJobTests(unittest.TestCase):
             [
                 "/usr/local/bin/unshackle",
                 "dl",
-                "-fso",
                 "--skip-subtitle-errors",
                 "--remote",
                 "--local-proxy",
@@ -6451,7 +6450,6 @@ class UnshackleJobTests(unittest.TestCase):
                 "-w",
                 "S02E05",
                 "--no-folder",
-                "-fso",
                 "--skip-subtitle-errors",
                 "--remote",
                 "--local-proxy",
@@ -6663,7 +6661,6 @@ class UnshackleJobTests(unittest.TestCase):
                 "en,nl",
                 "-sl",
                 "en,nl,fr",
-                "-fso",
                 "-q",
                 "720p",
                 "--skip-subtitle-errors",
@@ -6761,7 +6758,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.10")
+        self.assertEqual(manifest["version"], "2.0.3.14")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6780,7 +6777,6 @@ class UnshackleJobTests(unittest.TestCase):
             [
                 app_module.UNSHACKLE_BINARY,
                 "dl",
-                "-fso",
                 "--skip-subtitle-errors",
                 "--output",
                 str(app_module.DOWNLOAD_DIR),
