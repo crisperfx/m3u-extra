@@ -6762,7 +6762,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.19")
+        self.assertEqual(manifest["version"], "2.0.3.20")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6790,6 +6790,20 @@ class UnshackleJobTests(unittest.TestCase):
         )
         self.assertIn("service: \"AMZN\"", prime)
         self.assertIn('provider: meta.provider || "prime-video"', prime)
+        self.assertIn('[data-automation-id="release-year-badge"]', prime)
+        self.assertIn('validYear(badge.getAttribute("aria-label") || "")', prime)
+        self.assertEqual(
+            app_module.display_title_from_meta(
+                {
+                    "title": "Prime Video: De film",
+                    "provider": "prime-video",
+                    "is_episodic": False,
+                    "show_title": "De film",
+                    "year": "2018",
+                }
+            ),
+            "De film (2018)",
+        )
         self.assertIn("titleIdFromUrl(tab && tab.url)", prime)
         self.assertIn('/detail\\/([A-Za-z0-9]{10,})/i', prime)
         self.assertIn('kind: "unshackle"', prime)

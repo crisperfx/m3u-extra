@@ -258,6 +258,19 @@
     if (ogType.indexOf("movie") >= 0) movieDetected = true;
     if (ogType.indexOf("tv") >= 0 || ogType.indexOf("episode") >= 0) seriesDetected = true;
 
+    // Prime's movie release-year badge: <span role="img" aria-label="Uitgebracht in 2018" data-automation-id="release-year-badge">2018</span>.
+    const releaseBadges = Array.from(
+      document.querySelectorAll('[data-automation-id="release-year-badge"], [data-automation-id="release-year"], [data-testid="dp-atf-badges"]')
+    ).slice(0, 10);
+    for (const badge of releaseBadges) {
+      if (!badge || typeof badge.getAttribute !== "function") continue;
+      const found = validYear(textFrom(badge)) || validYear(badge.getAttribute("aria-label") || "");
+      if (found) {
+        year = found;
+        break;
+      }
+    }
+
     const badgeSeasonCount = document.querySelector('[data-automation-id="release-year-badge"], [data-testid="dp-atf-badges"]');
     if (badgeSeasonCount && /\b\d{1,3}\s*(?:seizoenen|seasons|saisons|staffeln)\b/i.test(textFrom(badgeSeasonCount))) {
       seriesDetected = true;
