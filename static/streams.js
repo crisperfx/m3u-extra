@@ -32,7 +32,7 @@
     const rows = [];
     GROUPS.forEach(([key, labelKey]) => {
       (streams[key] || []).forEach((stream) => {
-        if (stream == null || stream.track == null) return;
+        if (stream && stream.label === 'Video bitrate') return;
         rows.push({ key, label: T(labelKey), stream });
       });
     });
