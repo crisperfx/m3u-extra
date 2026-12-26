@@ -88,7 +88,7 @@ function statusClass(job) {
   if (job.status === 'queued' || job.status === 'needs_selection') return 'warn';
   if (job.status === 'running') return job.phase === 'muxing' || job.phase === 'decrypting' ? 'warn' : 'active';
   if (job.status === 'done') return 'ok';
-  if (job.status === 'failed') return 'err';
+  if (job.status === 'interrupted') return 'err';
   return '';
 }
 
@@ -188,7 +188,7 @@ function renderJobItem(job, isFinishedList) {
     collapsedJobs.delete(job.id);
     jobStatuses.set(job.id, job.status);
   } else if (job.status !== jobStatuses.get(job.id)) {
-    if (['done', 'failed', 'cancelled'].includes(job.status)) collapsedJobs.add(job.id);
+    if (['done', 'failed', 'cancelled', 'interrupted'].includes(job.status)) collapsedJobs.add(job.id);
     jobStatuses.set(job.id, job.status);
   }
   const collapsed = collapsedJobs.has(job.id);
@@ -353,7 +353,7 @@ function renderJobs(jobs) {
   const kind = activeTab === 'youtube' ? 'youtube' : 'ndl';
   const list = jobs.filter(j => (j.kind || 'ndl') === kind);
   const busyAll = list.filter(j => ['running', 'queued', 'needs_selection'].includes(j.status));
-  const finishedAll = list.filter(j => ['done', 'failed', 'cancelled'].includes(j.status));
+  const finishedAll = list.filter(j => ['done', 'failed', 'cancelled', 'interrupted'].includes(j.status));
   const busy = paginate(busyAll, busyPage, maxTasks);
   const finished = paginate(finishedAll, finishedPage, maxTasks);
   busyPage = busy.page;
