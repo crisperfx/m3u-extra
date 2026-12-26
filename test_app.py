@@ -6762,7 +6762,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.21")
+        self.assertEqual(manifest["version"], "2.0.3.22")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6831,6 +6831,8 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('id="prime-preview"', popup)
         self.assertIn('id="netflix-preview"', popup)
         self.assertIn('movieBase + " (" + year + ")"', prime)
+        self.assertLess(popup.index('id="netflix-section"'), popup.index('id="key-container"'))
+        self.assertLess(popup.index('id="prime-section"'), popup.index('id="key-container"'))
 
         with (
             mock.patch.object(app_module, "EXT_TOKEN", "token"),
