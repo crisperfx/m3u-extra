@@ -31,7 +31,10 @@
     if (!streams) return null;
     const rows = [];
     GROUPS.forEach(([key, labelKey]) => {
-      (streams[key] || []).forEach((stream) => rows.push({ key, label: T(labelKey), stream }));
+      (streams[key] || []).forEach((stream) => {
+        if (stream == null || stream.track == null) return;
+        rows.push({ key, label: T(labelKey), stream });
+      });
     });
     const externalSeen = new Set();
     ((job && job.external_subtitles) || []).forEach((item) => {
