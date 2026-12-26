@@ -6762,7 +6762,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.18")
+        self.assertEqual(manifest["version"], "2.0.3.19")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6803,7 +6803,13 @@ class UnshackleJobTests(unittest.TestCase):
             root.joinpath("ui/popup.min.js").read_text(encoding="utf-8"),
         )
         self.assertEqual(i18n.count('"popup.prime": "Prime Video"'), 3)
-        self.assertEqual(i18n.count('"prime.action": "Unshackle Prime Video"'), 3)
+        self.assertEqual(i18n.count('"prime.action":'), 3)
+        self.assertIn('"prime.action": "Verzend Prime Video"', i18n)
+        self.assertIn('"prime.action": "Send Prime Video"', i18n)
+        self.assertIn('"prime.action": "Envoyer Prime Video"', i18n)
+        self.assertIn('"netflix.action": "Verzend Netflix"', i18n)
+        self.assertIn('"netflix.action": "Send Netflix"', i18n)
+        self.assertIn('"netflix.action": "Envoyer Netflix"', i18n)
         self.assertEqual(i18n.count('"prime.titleId":'), 3)
         self.assertIn('id="prime-save-cookies"', popup)
         self.assertIn('<script src="cookies.js"></script>', popup)
