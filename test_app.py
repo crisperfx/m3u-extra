@@ -6756,13 +6756,13 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('[data-uia="selector-episode-header"]', netflix)
         self.assertIn('"nl-be": "nl"', netflix)
         self.assertIn('LANG_ALIASES[base] || base', netflix)
-        self.assertIn('id="netflix-unshackle"', popup)
+        self.assertIn('id="netflix-unshackle" class="kv-copy" data-i18n="netflix.action"', popup)
         self.assertIn('<script src="netflix.js"></script>', popup)
         self.assertIn('"netflix.action":', i18n)
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.16")
+        self.assertEqual(manifest["version"], "2.0.3.18")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6796,8 +6796,12 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', prime)
         self.assertIn("quality: qualityFromSelection(cfg.select_video)", prime)
         self.assertIn('id="prime-section"', popup)
-        self.assertIn('id="prime-unshackle"', popup)
+        self.assertIn('id="prime-unshackle" class="kv-copy" data-i18n="prime.action"', popup)
         self.assertIn('<script src="prime.js"></script>', popup)
+        self.assertIn(
+            'querySelectorAll(".kv-copy:not([data-i18n])").forEach(t=>{t.textContent=wp2Label(e.button_action)})',
+            root.joinpath("ui/popup.min.js").read_text(encoding="utf-8"),
+        )
         self.assertEqual(i18n.count('"popup.prime": "Prime Video"'), 3)
         self.assertEqual(i18n.count('"prime.action": "Unshackle Prime Video"'), 3)
         self.assertEqual(i18n.count('"prime.titleId":'), 3)
