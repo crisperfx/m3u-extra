@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.31-dev"
-APP_DISPLAY_VERSION = "2.0.3.31-dev"
+APP_VERSION = "2.0.3.32-dev"
+APP_DISPLAY_VERSION = "2.0.3.32-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -326,7 +326,7 @@ def read_archived_info(job_id):
         return None
     try:
         info = json.loads(find_metadata_file(job_id).read_text(encoding="utf-8"))
-        if isinstance(info, dict) and info.get("status") in ("running", "queued", "needs_selection"):
+        if isinstance(info, dict) and info.get("status") == "running":
             info["status"] = "interrupted"
             info["phase"] = "onderbroken"
             info["archived"] = True
@@ -6315,6 +6315,7 @@ class Job:
             manifest=extract_manifest_url(argv),
         )
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
+        self.manifest_url = extract_manifest_url(argv)
         self._kid_checks = set()
         self.needs_stream_selection = bool(probe_streams)
         self.no_matched_streams = False
@@ -9202,3 +9203,64 @@ if __name__ == "__main__":
     from waitress import serve
 
     serve(app, host="0.0.0.0", port=PORT, threads=16)
+def restore_queued_jobs():
+    try:
+        paths = list(LOG_DIR.glob("*.json"))
+    except Exception:
+        return
+    for path in paths:
+        job_id = job_id_from_log_name(path.name)
+        if not valid_job_id(job_id):
+            continue
+        info = read_archived_info(job_id)
+        if not isinstance(info, dict) or info.get("status") != "queued":
+            continue
+        try:
+            if info.get("engine") == "unshackle" or info.get("unshackle"):
+                unshackle = info.get("unshackle") or {}
+                retried = enqueue_unshackle_job(
+                    unshackle.get("service", "NF"),
+                    unshackle.get("title"),
+                    remote=unshackle.get("remote"),
+                    local_proxy=unshackle.get("local_proxy"),
+                    queue=True,
+                    wanted=unshackle.get("wanted"),
+                    audio_langs=unshackle.get("audio_langs"),
+                    subtitle_langs=unshackle.get("subtitle_langs"),
+                    quality=unshackle.get("quality"),
+                    video_bitrate=unshackle.get("video_bitrate"),
+                    display_title=unshackle.get("display_title"),
+                )
+            elif info.get("youtube") or info.get("kind") == "youtube":
+                youtube = info.get("youtube") or {}
+                retried = enqueue_youtube_job(
+                    info.get("url"),
+                    title=info.get("title_override") or info.get("title"),
+                    quality=youtube.get("quality", "best"),
+                    audio=youtube.get("audio", "best"),
+                    subtitles=youtube.get("subtitles", "none"),
+                    subtitle_langs=youtube.get("subtitle_langs", DEFAULT_YOUTUBE_SUBTITLE_LANGS),
+                    queue=True,
+                )
+            else:
+                command = info.get("command")
+                argv = shlex.split(command or "")
+                retried = enqueue_job(
+                    command,
+                    argv,
+                    queue=True,
+                    title_override=info.get("title_override") or info.get("title"),
+                )
+            if retried is not None:
+                try:
+                    find_metadata_file(job_id).unlink()
+                except OSError:
+                    pass
+        except Exception:
+            continue
+
+
+try:
+    restore_queued_jobs()
+except Exception:
+    pass

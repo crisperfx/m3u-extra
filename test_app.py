@@ -6761,6 +6761,7 @@ class UnshackleJobTests(unittest.TestCase):
             audio_langs="en,nl",
             subtitle_langs="en,nl,fr",
             quality="720p",
+            video_bitrate=None,
             display_title="",
         )
 
@@ -6795,7 +6796,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.24")
+        self.assertEqual(manifest["version"], "2.0.3.29")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6904,6 +6905,7 @@ class UnshackleJobTests(unittest.TestCase):
             audio_langs=None,
             subtitle_langs=None,
             quality=None,
+            video_bitrate=None,
             display_title="",
         )
 
@@ -6943,6 +6945,7 @@ class UnshackleJobTests(unittest.TestCase):
             audio_langs=None,
             subtitle_langs=None,
             quality=None,
+            video_bitrate=None,
             display_title="Percy Jackson and the Olympians S01E01 The Lightning Thief",
         )
 
