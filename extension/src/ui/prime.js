@@ -58,6 +58,7 @@
   const statusEl = document.getElementById("prime-status");
   const previewEl = document.getElementById("prime-preview");
   let lastMeta = null;
+  let lastAssignedWanted = "";
 
   function tr(key, fallback, vars) {
     if (window.ssI18n) return window.ssI18n.t(key, vars);
@@ -189,8 +190,8 @@
       displayTitle
     };
   }
-  function readPrimeVideoMetaInPage() {
-    const pad = (value) => String(value).padStart(2, "0");
+  async function readPrimeVideoMetaInPage(expectedId) {
+    const pad = (value) => String(parseInt(value, 10) || "").padStart(2, "0");
     const clean = (value) => String(value || "").replace(/\s+/g, " ").trim();
     const cleanTitle = (value) => {
       const text = clean(value)
@@ -233,6 +234,48 @@
     const findSeasonOnly = (text) => {
       const match = String(text || "").match(/\b(?:Season|Seizoen|Saison|Staffel|Temporada|Stagione)\s*(\d{1,3})\b/i);
       return match ? pad(parseInt(match[1], 10)) : "";
+    };
+    const baseOf = (gti) => {
+      const value = clean(gti);
+      const match = value.match(/^amzn1\.dv\.gti\.([a-z0-9-]+)$/i);
+      return (match ? match[1] : value.replace(/[^A-Za-z0-9]/g, "")).toUpperCase();
+    };
+    const labelEpisode = (label) => {
+      const found = findNumbers(label);
+      return found.episode || "";
+    };
+    const episodeName = (title, show) => {
+      const value = clean(title);
+      const base = clean(show);
+      if (base && value.toLowerCase().startsWith(base.toLowerCase() + " - ")) {
+        return clean(value.slice(base.length + 3));
+      }
+      return value;
+    };
+    const resultOf = (item, season, episode, show, epTitle, year, isMovie) => {
+      const s = season ? pad(season) : "";
+      const e = episode ? pad(episode) : "";
+      const isEpisodic = !isMovie && Boolean(e || s);
+      const label = isEpisodic
+        ? (s && e ? "S" + s + "E" + e : (e ? "E" + e : "S" + s))
+        : "";
+      const base = cleanTitle(show || "");
+      const movieTitle = year && base && !new RegExp("\\b" + year + "\\b").test(base)
+        ? clean(base + " (" + year + ")")
+        : base;
+      return {
+        isEpisodic,
+        provider: "prime-video",
+        season: isEpisodic ? s : "",
+        episode: isEpisodic ? e : "",
+        episodeLabel: label,
+        showTitle: base,
+        episodeTitle: clean(epTitle),
+        year: isMovie ? year : "",
+        displayTitle: isEpisodic && base
+          ? clean([base, label, clean(epTitle)].filter(Boolean).join(" "))
+          : movieTitle
+      };
     };
 
     let showTitle = "";
@@ -399,39 +442,172 @@
       episode = "";
     }
 
-    const isEpisodic = Boolean(episode || (!movieDetected && season));
-    const episodeLabel = episode
-      ? (season ? "S" + pad(season) + "E" + pad(episode) : "E" + pad(episode))
-      : (isEpisodic && season ? "S" + pad(season) : "");
-    showTitle = cleanTitle(showTitle);
-
-    const movieBase = cleanTitle(showTitle || pageTitle);
-    const movieTitle =
-      year && movieBase && !new RegExp("\\b" + year + "\\b").test(movieBase)
-        ? clean(movieBase + " (" + year + ")")
-        : movieBase;
-    const displayTitle = isEpisodic && showTitle
-      ? clean([showTitle, episodeLabel, episodeTitle].filter(Boolean).join(" "))
-      : movieTitle;
-
-    return {
-      isEpisodic,
-      provider: "prime-video",
-      season: season ? pad(season) : "",
-      episode: episode ? pad(episode) : "",
-      episodeLabel,
-      showTitle,
+    const domMeta = resultOf(
+      { isEpisodic: Boolean(episode || (!movieDetected && season)) },
+      season,
+      episode,
+      showTitle || pageTitle,
       episodeTitle,
-      year: isEpisodic ? "" : year,
-      displayTitle
+      year,
+      movieDetected
+    );
+
+    // Prime's own getDetailPage / playback API responses captured by the page hook.
+    const store = (typeof window !== "undefined" && window.__crisperfxPrimeMeta) || {};
+    const wantedId = clean(expectedId || "");
+    const byId = store.byTitleId || {};
+    const detailRecord =
+      (wantedId && byId[wantedId.toUpperCase()]) ||
+      (store.latest && (!wantedId || clean(store.latest.titleId).toUpperCase() === wantedId.toUpperCase()) ? store.latest : null) ||
+      null;
+    const playing = store.playing && Date.now() - Number(store.playing.updatedAt || 0) < 15 * 60 * 1000
+      ? store.playing
+      : null;
+    const sameShow = (record) => {
+      if (!record || !record.showTitle || !domMeta.showTitle) return true;
+      const a = clean(record.showTitle).toLowerCase();
+      const b = clean(domMeta.showTitle).toLowerCase();
+      return a === b || a.indexOf(b) >= 0 || b.indexOf(a) >= 0;
     };
+    const exactOf = (record) =>
+      record && record.episodeLabel && record.episodeLabel.indexOf("E") >= 0 ? record : null;
+    const apiRecord = exactOf(playing && sameShow(playing) ? playing : null) ||
+      exactOf(detailRecord && sameShow(detailRecord) ? detailRecord : null);
+
+    if (apiRecord) {
+      const merged = resultOf(
+        null,
+        apiRecord.season || domMeta.season,
+        apiRecord.episode || domMeta.episode,
+        apiRecord.showTitle || domMeta.showTitle,
+        apiRecord.episodeTitle || domMeta.episodeTitle,
+        apiRecord.year || domMeta.year,
+        Boolean(detailRecord && !detailRecord.isEpisodic && !apiRecord.episode) || (movieDetected && !apiRecord.episode)
+      );
+      if (merged.episodeLabel && merged.episodeLabel.indexOf("E") >= 0) return merged;
+    }
+
+    // Same-origin fallback when DOM only exposed the season selector (e.g. "Nordin S01").
+    if (wantedId && typeof fetch === "function" && (!domMeta.episode || domMeta.episodeLabel.indexOf("E") < 0)) {
+      try {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+        const endpointUrl = "/gp/video/api/getDetailPage?titleID=" + encodeURIComponent(wantedId) +
+          "&isElcano=1&sections=Atf&sections=Btf";
+        const response = await fetch(endpointUrl, {
+          headers: { Accept: "application/json" },
+          credentials: "same-origin",
+          signal: controller ? controller.signal : undefined
+        });
+        if (timer) clearTimeout(timer);
+        if (response.ok) {
+          const json = await response.json();
+          const widgets = json && json.widgets;
+          if (widgets) {
+            const pageContext = widgets.pageContext || {};
+            const details = (widgets.productDetails && widgets.productDetails.detail) ||
+              (widgets.header && widgets.header.detail) || {};
+            const self = widgets.self || {};
+            const titleType = clean(details.titleType || pageContext.subPageType || self.titleType || "").toLowerCase();
+            const isMovie = /\b(?:movie|feature|event)\b/i.test(titleType);
+            const apiSeason = details.seasonNumber ? pad(details.seasonNumber) : domMeta.season;
+            const apiYear = validYear(details.releaseYear) || domMeta.year;
+            const apiShow = clean(details.parentTitle || "") ||
+              clean(details.title || "").replace(/\s*[|·•\-–—]\s*(?:Seizoen|Season|Saison|Staffel)\s+\d{1,3}\s*$/i, "") ||
+              domMeta.showTitle;
+            const episodes = (widgets.episodeList && widgets.episodeList.episodes) || [];
+            const episodeMap = {};
+            for (const entry of episodes) {
+              const d = entry.detail || {};
+              const s = entry.self || {};
+              const num = pad(s.sequenceNumber || "");
+              const item = {
+                season: apiSeason,
+                episode: num,
+                episodeTitle: episodeName(d.title, apiShow)
+              };
+              if (num) {
+                episodeMap[clean(s.compactGTI || "").toUpperCase()] = item;
+                episodeMap[clean(d.catalogId || d.gti || s.gti || "").toUpperCase()] = item;
+                episodeMap[baseOf(clean(s.compactGTI || d.gti || ""))] = item;
+              }
+            }
+            const buybox = widgets.buybox || {};
+            const bestSelf = (buybox.bestSelf || {});
+            const actions = buybox.action
+              ? [...(buybox.action.primaryActions || []), ...(buybox.action.secondaryActions || [])]
+              : [];
+            let apiEpisode = "";
+            let apiEpTitle = "";
+            const bestCompact = clean(bestSelf.compactGTI || bestSelf.gti || "");
+            const bestMatch = episodeMap[bestCompact.toUpperCase()] || episodeMap[baseOf(bestCompact)];
+            if (bestMatch && bestMatch.episode) {
+              apiEpisode = bestMatch.episode;
+              apiEpTitle = bestMatch.episodeTitle;
+            }
+            const playingForShow = playing && sameShow(playing) ? playing : null;
+            const playingMatch = playingForShow
+              ? (episodeMap[clean(playingForShow.titleId || "").toUpperCase()] ||
+                 episodeMap[baseOf(playingForShow.gti || playingForShow.titleId || "")])
+              : null;
+            if (playingMatch && playingMatch.episode) {
+              apiEpisode = playingMatch.episode;
+              apiEpTitle = playingMatch.episodeTitle;
+            }
+            if (!apiEpisode) {
+              for (const action of actions) {
+                let meta = {};
+                try {
+                  meta = JSON.parse(action.actionMetadata || "{}");
+                } catch (error) {
+                  meta = {};
+                }
+                const label = clean(meta.label || (action.presentation && action.presentation.primaryLabel) || "");
+                const num = labelEpisode(label);
+                if (num) {
+                  apiEpisode = num;
+                  const payload = action.payload || {};
+                  const refId = (payload.playback && payload.playback.titleID) ||
+                    (payload.download && payload.download.titleID) || bestCompact;
+                  const refMatch = episodeMap[clean(refId).toUpperCase()] || episodeMap[baseOf(refId)];
+                  apiEpTitle = (refMatch && refMatch.episodeTitle) || "";
+                  break;
+                }
+              }
+            }
+            if (!isMovie && (apiEpisode || apiSeason)) {
+              const merged = resultOf(
+                null,
+                apiSeason,
+                apiEpisode,
+                apiShow,
+                apiEpTitle || domMeta.episodeTitle,
+                "",
+                false
+              );
+              if (merged.episodeLabel && merged.episodeLabel.indexOf("E") >= 0) return merged;
+            }
+            if (isMovie && apiYear) {
+              return resultOf(null, "", "", apiShow, "", apiYear, true);
+            }
+          }
+        }
+      } catch (error) {
+        /* fall back to DOM evidence */
+      }
+    }
+
+    return domMeta;
   }
+
   async function pageMeta(tab) {
     try {
+      const titleId = titleIdFromUrl(tab && tab.url);
       const results = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
         world: "MAIN",
-        func: readPrimeVideoMetaInPage
+        func: readPrimeVideoMetaInPage,
+        args: [titleId]
       });
       for (const item of results || []) {
         if (item && item.result && (item.result.episodeLabel || item.result.displayTitle)) return item.result;
@@ -494,11 +670,34 @@
     previewEl.title = text;
   }
 
+  function freshExactLabel(meta, currentValue) {
+    const label = String((meta && meta.episodeLabel) || "");
+    if (!/S\d{1,3}E\d{1,4}|E\d{1,4}/i.test(label)) return "";
+    const current = String(currentValue || "").trim();
+    const stale = !current || /^S\d{1,3}$/i.test(current) ||
+      current === lastAssignedWanted || current === (lastMeta && lastMeta.episodeLabel);
+    return stale ? label : "";
+  }
+
+  function applyMeta(meta) {
+    lastMeta = meta;
+    if (episodeEl) {
+      const exact = freshExactLabel(meta, episodeEl.value);
+      if (exact) {
+        episodeEl.value = exact;
+        lastAssignedWanted = exact;
+      }
+    }
+    setPreview(meta, episodeEl && episodeEl.value);
+    return String((episodeEl && episodeEl.value.trim()) || meta.episodeLabel || "");
+  }
+
   async function loadForTab(tab) {
     if (!section) return;
     if (!tab || !isPrimeUrl(tab.url)) {
       section.hidden = true;
       lastMeta = null;
+      lastAssignedWanted = "";
       setPreview(null, "");
       return;
     }
@@ -507,9 +706,8 @@
     const title = titleIdFromUrl(tab.url);
     if (titleEl) titleEl.value = title;
     const meta = await pageMeta(tab);
-    lastMeta = meta;
-    if (episodeEl) episodeEl.value = meta.episodeLabel;
-    setPreview(meta, episodeEl && episodeEl.value);
+    if (episodeEl && !episodeEl.value) episodeEl.value = meta.episodeLabel;
+    applyMeta(meta);
   }
 
   async function submit() {
@@ -530,9 +728,7 @@
         return;
       }
       const meta = await pageMeta(tab);
-      lastMeta = meta;
-      const wanted = String((episodeEl && episodeEl.value.trim()) || meta.episodeLabel || "");
-      setPreview(meta, wanted);
+      const wanted = applyMeta(meta);
       const response = await fetch(endpoint(cfg.server_url), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
