@@ -438,7 +438,8 @@ pre {
 .active-bar, .stream-bar { height: 4px; margin-top: 6px; border-radius: 999px; background: rgba(148, 163, 184, .14); overflow: hidden; }
 .active-bar i, .stream-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
 .progress-row { display: block; }
-.progress-row-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.progress-row-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
+.progress-row-top .stream-kind { flex: 0 0 auto; align-self: center; }
 .progress-row-top .progress-line { flex: 1; min-width: 0; }
 
 .file-row { display: flex; align-items: center; gap: 10px; }

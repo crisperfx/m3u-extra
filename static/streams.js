@@ -4,6 +4,11 @@
     ['audio', 'stream.audio'],
     ['subtitle', 'stream.subtitle']
   ];
+  const KIND_LABELS = {
+    video: 'stream.video',
+    audio: 'stream.audio',
+    subtitle: 'stream.subtitle'
+  };
   const T = key => (window.t ? window.t(key) : key);
   const TL = (label, code) => (window.tl ? window.tl(label, code) : label);
 
@@ -106,8 +111,8 @@
     const streams = job && job.progress_streams;
     if (!streams) return null;
     const rows = [];
-    GROUPS.forEach(([key]) => {
-      (streams[key] || []).forEach((item) => rows.push(item));
+    GROUPS.forEach(([key, labelKey]) => {
+      (streams[key] || []).forEach((item) => rows.push({ item, labelKey }));
     });
     if (!rows.length) return null;
 
@@ -118,18 +123,22 @@
     heading.textContent = T('stream.progress');
     wrap.append(heading);
 
-    rows.forEach((item) => {
+    rows.forEach(({ item, labelKey }) => {
+      const kindKey = item.kind || labelKey.replace(/^stream\./, '');
       const row = document.createElement('div');
-      row.className = `stream-row progress-row ${item.kind}`;
+      row.className = `stream-row progress-row ${kindKey}`;
       const top = document.createElement('div');
       top.className = 'progress-row-top';
+      const kind = document.createElement('span');
+      kind.className = 'stream-kind';
+      kind.textContent = T(KIND_LABELS[kindKey] || labelKey);
       const text = document.createElement('span');
       text.className = 'progress-line';
       text.textContent = progressText(item);
       const pct = document.createElement('span');
       pct.className = 'stream-pct';
       pct.textContent = `${item.percent}%`;
-      top.append(text, pct);
+      top.append(kind, text, pct);
       const bar = document.createElement('div');
       bar.className = 'stream-bar';
       const fill = document.createElement('i');
@@ -149,15 +158,19 @@
     const heading = document.createElement('div');
     heading.className = 'streams-head';
     heading.textContent = T('stream.active');
+    const kindKey = item.kind || 'video';
     const row = document.createElement('div');
-    row.className = `stream-row ${item.kind}`;
+    row.className = `stream-row ${kindKey}`;
+    const kind = document.createElement('span');
+    kind.className = 'stream-kind';
+    kind.textContent = T(KIND_LABELS[kindKey] || 'stream.video');
     const text = document.createElement('span');
     text.className = 'progress-line';
     text.textContent = progressText(item);
     const pct = document.createElement('span');
     pct.className = 'stream-pct';
     pct.textContent = `${item.percent}%`;
-    row.append(text, pct);
+    row.append(kind, text, pct);
     const bar = document.createElement('div');
     bar.className = 'active-bar';
     const fill = document.createElement('i');
