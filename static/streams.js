@@ -56,39 +56,69 @@
         }
       });
     });
-    if (!rows.length) return null;
+    const keyRows = Array.isArray(job && job.keys) ? job.keys : [];
+    if (!rows.length && !keyRows.length) return null;
 
-    const wrap = document.createElement('div');
-    wrap.className = 'streams';
-    const heading = document.createElement('div');
-    heading.className = 'streams-head';
-    heading.textContent = T('stream.selected');
-    wrap.append(heading);
+    const container = document.createElement('div');
+    container.className = 'streams-wrap';
 
-    rows.forEach(({ key, label, stream }) => {
-      const row = document.createElement('div');
-      row.className = `stream-row ${key}`;
-      if (stream.raw) row.title = stream.raw;
+    if (rows.length) {
+      const wrap = document.createElement('div');
+      wrap.className = 'streams';
+      const heading = document.createElement('div');
+      heading.className = 'streams-head';
+      heading.textContent = T('stream.selected');
+      wrap.append(heading);
 
-      const kind = document.createElement('span');
-      kind.className = 'stream-kind';
-      kind.textContent = label;
+      rows.forEach(({ key, label, stream }) => {
+        const row = document.createElement('div');
+        row.className = `stream-row ${key}`;
+        if (stream.raw) row.title = stream.raw;
 
-      const main = document.createElement('span');
-      main.className = 'stream-main';
-      main.textContent = mainText(key, stream);
+        const kind = document.createElement('span');
+        kind.className = 'stream-kind';
+        kind.textContent = label;
 
-      row.append(kind, main);
-      const extraValue = extraText(key, stream);
-      if (extraValue) {
-        const extra = document.createElement('span');
-        extra.className = 'stream-extra';
-        extra.textContent = extraValue;
-        row.append(extra);
-      }
-      wrap.append(row);
-    });
-    return wrap;
+        const main = document.createElement('span');
+        main.className = 'stream-main';
+        main.textContent = mainText(key, stream);
+
+        row.append(kind, main);
+        const extraValue = extraText(key, stream);
+        if (extraValue) {
+          const extra = document.createElement('span');
+          extra.className = 'stream-extra';
+          extra.textContent = extraValue;
+          row.append(extra);
+        }
+        wrap.append(row);
+      });
+      container.append(wrap);
+    }
+
+    if (keyRows.length) {
+      const keysWrap = document.createElement('div');
+      keysWrap.className = 'streams keys';
+      const keysHeading = document.createElement('div');
+      keysHeading.className = 'streams-head';
+      keysHeading.textContent = 'KEY';
+      keysWrap.append(keysHeading);
+
+      keyRows.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'stream-row key';
+        const kind = document.createElement('span');
+        kind.className = 'stream-kind';
+        kind.textContent = 'KEY';
+        const main = document.createElement('span');
+        main.className = 'stream-main key-value';
+        main.textContent = `${item.kid || ''}:${item.key || ''}`;
+        row.append(kind, main);
+        keysWrap.append(row);
+      });
+      container.append(keysWrap);
+    }
+    return container;
   }
 
   function progressText(item) {
