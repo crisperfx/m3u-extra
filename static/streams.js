@@ -29,9 +29,15 @@
   function build(job) {
     const streams = job && job.streams;
     if (!streams) return null;
+    const available = (streams && streams.available_streams) || {};
+    const sourceFor = (key) => {
+      const avail = Array.isArray(available[key]) ? available[key] : [];
+      if (avail.length) return avail;
+      return Array.isArray(streams[key]) ? streams[key] : [];
+    };
     const rows = [];
     GROUPS.forEach(([key, labelKey]) => {
-      (streams[key] || []).forEach((stream) => {
+      sourceFor(key).forEach((stream) => {
         if (stream && stream.label === 'Video bitrate') return;
         rows.push({ key, label: T(labelKey), stream });
       });
