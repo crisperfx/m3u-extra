@@ -26,8 +26,8 @@ def parse_version(name: str):
     return tuple(int(part) for part in m.group(1).split("."))
 
 
-def tracked_dev_zips() -> list[tuple[tuple[int, ...], str]]:
-    """Lijst met tracked dev-zips: [(versie-tuple, pad_relatief), ...] gesorteerd op versie."""
+def tracked_dev_zips() -> list[tuple[float, tuple[int, ...], str]]:
+    """Lijst met tracked dev-zips: [(mtime, versie-tuple, pad_relatief), ...] gesorteerd op tijd (nieuwst eerst)."""
     result = subprocess.run(
         ["git", "ls-files", "extension/CrisperfxStreamStudio-*-dev.zip"],
         capture_output=True,
@@ -41,9 +41,12 @@ def tracked_dev_zips() -> list[tuple[tuple[int, ...], str]]:
         if not path:
             continue
         version = parse_version(path)
-        if version is not None:
-            zips.append((version, path))
-    zips.sort(key=lambda item: item[0])
+        if version is None:
+            continue
+        full = ROOT / path
+        mtime = full.stat().st_mtime if full.exists() else 0
+        zips.append((mtime, version, path))
+    zips.sort(key=lambda item: item[0], reverse=True)
     return zips
 
 
@@ -57,17 +60,18 @@ def main() -> int:
 
     if len(zips) <= args.keep:
         print(f"nothing to delete ({len(zips)} tracked zips, keep {args.keep})")
-        for _, p in zips:
+        for _, _, p in zips:
             print(f"  [KEEP] {p}")
         return 0
 
-    to_keep = {p for _, p in zips[-args.keep:]}
-    to_delete = [p for _, p in zips[:-args.keep]]
+    to_keep = {p for _, _, p in zips[: args.keep]}
+    to_delete = [p for _, _, p in zips[args.keep :]]
 
     print(f"keeping {len(to_keep)} zips in git, removing {len(to_delete)} from git (files stay on disk):")
-    for version, p in zips:
+    for mtime, version, p in zips:
         mark = "KEEP" if p in to_keep else "REMOVE FROM GIT"
-        print(f"  [{mark}] {p}  (version {'.'.join(str(v) for v in version)})")
+        version_str = ".".join(str(v) for v in version)
+        print(f"  [{mark}] {p}  (version {version_str})")
 
     if args.dry_run:
         return 0
