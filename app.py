@@ -7540,20 +7540,6 @@ class UnshackleJob(Job):
                     "raw": quality,
                 }
             )
-        if video_bitrate:
-            self.streams.video.append(
-                {
-                    "kind": "video",
-                    "label": "Video bitrate",
-                    "name": video_bitrate,
-                    "resolution": None,
-                    "language": None,
-                    "language_code": None,
-                    "track": None,
-                    "details": "",
-                    "raw": video_bitrate,
-                }
-            )
         for kind, value, label in (
             ("audio", audio_langs, "Audio"),
             ("subtitle", subtitle_langs, "Subtitle"),
