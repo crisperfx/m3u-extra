@@ -50,8 +50,7 @@
         }
       });
     });
-    const keyRows = Array.isArray(job && job.keys) ? job.keys : [];
-    if (!rows.length && !keyRows.length) return null;
+    if (!rows.length) return null;
 
     const wrap = document.createElement('div');
     wrap.className = 'streams';
@@ -81,19 +80,6 @@
         extra.textContent = extraValue;
         row.append(extra);
       }
-      wrap.append(row);
-    });
-
-    keyRows.forEach((item) => {
-      const row = document.createElement('div');
-      row.className = 'stream-row key';
-      const kind = document.createElement('span');
-      kind.className = 'stream-kind';
-      kind.textContent = 'KEY';
-      const main = document.createElement('span');
-      main.className = 'stream-main key-value';
-      main.textContent = `${item.kid || ''}:${item.key || ''}`;
-      row.append(kind, main);
       wrap.append(row);
     });
     return wrap;

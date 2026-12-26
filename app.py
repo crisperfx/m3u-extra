@@ -6354,7 +6354,7 @@ class Job:
                 key,
                 source="runtime",
                 provider=self.provider,
-                manifest=extract_manifest_url(self.argv),
+                manifest=self.manifest_url or extract_manifest_url(self.argv),
             )
 
     def info(self):
@@ -7521,6 +7521,7 @@ class UnshackleJob(Job):
         self.key_kids = set()
         self.key_value_kids = {}
         self.manifest_kids = {}
+        self.manifest_url = f"unshackle://{service}/{title}" + (f"/{wanted}" if wanted else "")
         self.streams = StreamCollector()
         self._unshackle_group = None
         self._unshackle_current = None
@@ -7665,6 +7666,27 @@ class UnshackleJob(Job):
                             self.progress_streams[group].append(item)
                             changed = True
                         self._unshackle_current = item
+
+        for candidate in _MANIFEST_URL_RE.findall(line):
+            lowered = candidate.lower()
+            if any(marker in lowered for marker in (".asmx", "getplaybackresources", "/license", "/licence")):
+                continue
+            if not (lowered.endswith((".mpd", ".m3u8", ".ism")) or "manifest" in lowered):
+                continue
+            cleaned_manifest = clean_key_db_manifest(_clean_manifest_url(candidate))
+            if cleaned_manifest and cleaned_manifest != self.manifest_url:
+                self.manifest_url = cleaned_manifest
+                for kid, key in list(self.decryption_keys.items()):
+                    save_key_pair(
+                        self.title_override or self.title,
+                        kid,
+                        key,
+                        source="runtime",
+                        provider=self.provider,
+                        manifest=self.manifest_url,
+                    )
+                changed = True
+            break
 
         for kid, key in KEY_PAIR_PATTERN.findall(line):
             if kid.lower() not in self.decryption_keys:
