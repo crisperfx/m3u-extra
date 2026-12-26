@@ -453,6 +453,11 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .log-page .status-strip { margin-bottom: 14px; }
 .log-page .progress-line { white-space: normal; overflow: visible; text-overflow: clip; }
 .log-page .back { color: var(--accent-2); text-decoration: none; font-size: 12px; }
+.dev-only { margin: 0 0 12px; padding: 9px 12px; border: 1px solid rgba(255, 196, 107, .35); border-radius: 8px; background: rgba(255, 196, 107, .06); }
+.dev-only > summary { cursor: pointer; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--warn); }
+.dev-command { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; }
+.dev-command code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; color: var(--text); }
+.dev-command .btn { flex: none; }
 .top-btn { display: none; }
 
 @media (max-width: 720px) {

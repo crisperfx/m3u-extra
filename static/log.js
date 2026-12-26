@@ -10,6 +10,8 @@ const progressEl = document.getElementById('jobProgress');
 const autoscrollEl = document.getElementById('autoscroll');
 const errorEl = document.getElementById('error');
 const copyLog = document.getElementById('copyLog');
+const copyCommand = document.getElementById('copyCommand');
+const jobCommand = document.getElementById('jobCommand');
 const topBtn = document.getElementById('backToTop');
 
 const T = (key, vars) => (window.t ? window.t(key, vars) : key);
@@ -96,6 +98,8 @@ function setJob(job) {
   updateStatus(job);
   const title = job.title || (job.command ? job.command.slice(0, 90) : T('log.jobFallback', { id: jobId }));
   if (jobTitle.textContent !== title) jobTitle.textContent = title;
+  const command = job.command ? String(job.command) : '';
+  if (jobCommand.textContent !== command) jobCommand.textContent = command;
 }
 
 async function refreshStatus() {
@@ -176,6 +180,16 @@ copyLog.onclick = async () => {
   }
 };
 
+copyCommand.onclick = async () => {
+  try {
+    await copyToClipboard(jobCommand.textContent);
+    copyCommand.textContent = T('action.copied');
+    setTimeout(() => { copyCommand.textContent = T('action.copyCommand'); }, 1200);
+  } catch (e) {
+    errorEl.textContent = TR(e.message);
+  }
+};
+
 function updateTopButton() {
   topBtn.classList.toggle('visible', window.scrollY > 120);
 }
@@ -187,6 +201,7 @@ updateTopButton();
 window.addEventListener('languagechange', () => {
   if (lastJob) setJob(lastJob);
   copyLog.textContent = T('action.copyLog');
+  copyCommand.textContent = T('action.copyCommand');
 });
 
 window.addEventListener('load', refreshLayout);

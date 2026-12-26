@@ -44,6 +44,13 @@
       </div>
       <div id="jobStreams" class="streams-slot"></div>
       <div id="jobProgress" class="streams-slot"></div>
+      <details id="devOnly" class="dev-only" open>
+        <summary data-i18n="log.devOnly">Dev-only</summary>
+        <div class="dev-command">
+          <code id="jobCommand"></code>
+          <button type="button" id="copyCommand" class="btn subtle" data-i18n="action.copyCommand">Kopieer commando</button>
+        </div>
+      </details>
       <pre id="log" data-i18n="log.loadingLog">Log laden...</pre>
       <div class="toolbar">
         <label class="switch"><input type="checkbox" id="autoscroll" checked> <span data-i18n="log.follow">Log volgen</span></label>

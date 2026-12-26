@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.24-dev"
-APP_DISPLAY_VERSION = "2.0.3.24-dev"
+APP_VERSION = "2.0.3.25-dev"
+APP_DISPLAY_VERSION = "2.0.3.25-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6643,6 +6643,9 @@ class Job:
 
     def _run(self):
         self.started = time.time()
+        command_text = str(self.command or "").strip()
+        if command_text:
+            self.append_log(f"[webserver] Commando: {command_text}\n")
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
@@ -6985,6 +6988,9 @@ class YoutubeJob(Job):
 
     def _run(self):
         self.started = time.time()
+        command_text = str(self.command or "").strip()
+        if command_text:
+            self.append_log(f"[webserver] Commando: {command_text}\n")
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
@@ -7448,7 +7454,7 @@ def build_unshackle_argv(
         argv.extend(["-w", wanted])
         argv.append("--no-folder")
     if audio_langs:
-        argv.extend(["-al", audio_langs])
+        argv.extend(["-al", audio_langs, "--warn-only"])
     if subtitle_langs:
         argv.extend(["-sl", subtitle_langs])
     if quality:
@@ -7747,6 +7753,9 @@ class UnshackleJob(Job):
 
     def _run(self):
         self.started = time.time()
+        command_text = str(self.command or "").strip()
+        if command_text:
+            self.append_log(f"[webserver] Commando: {command_text}\n")
         self._before_paths = set(DOWNLOAD_DIR.rglob("*")) if DOWNLOAD_DIR.exists() else set()
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"

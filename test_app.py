@@ -1,6 +1,8 @@
 import atexit
 import base64
 import gzip
+import inspect
+import io
 import json
 import os
 import re
@@ -6663,6 +6665,7 @@ class UnshackleJobTests(unittest.TestCase):
                 "--no-folder",
                 "-al",
                 "en,nl",
+                "--warn-only",
                 "-sl",
                 "en,nl,fr",
                 "-q",
@@ -6676,6 +6679,36 @@ class UnshackleJobTests(unittest.TestCase):
                 "81446288",
             ],
         )
+
+    def test_build_unshackle_argv_warn_only_follows_audio_langs_for_nf_and_amzn(self):
+        for service, title in (("NF", "81446288"), ("AMZN", "0G07RY36V46LRCG3YBQ2Q52A2U")):
+            with self.subTest(service=service):
+                argv = app_module.build_unshackle_argv(
+                    service, title, audio_langs="nl,en", subtitle_langs="nl"
+                )
+                self.assertEqual(
+                    argv[argv.index("-al"):argv.index("-al") + 3],
+                    ["-al", "nl,en", "--warn-only"],
+                )
+                self.assertLess(argv.index("--warn-only"), argv.index("-sl"))
+
+    def test_job_log_starts_with_sent_command_and_log_page_has_dev_only(self):
+        root = Path(app_module.__file__).resolve().parent
+        log_html = (root / "templates" / "log.html").read_text(encoding="utf-8")
+        log_js = (root / "static" / "log.js").read_text(encoding="utf-8")
+        self.assertIn('id="devOnly"', log_html)
+        self.assertIn('id="jobCommand"', log_html)
+        self.assertIn('data-i18n="log.devOnly"', log_html)
+        self.assertIn("jobCommand.textContent = command", log_js)
+        with mock.patch.object(app_module, "log_file_path") as path_for:
+            handle = io.StringIO()
+            path_for.return_value.open.return_value = handle
+            job = app_module.Job("unshackle dl -al nl --warn-only NF 81446288",
+                                 ["unshackle", "dl", "-al", "nl", "--warn-only", "NF", "81446288"])
+            job.append_log("[webserver] Commando: " + job.command + "\n")
+        self.assertTrue(handle.getvalue().startswith("[webserver] Commando: unshackle dl -al nl --warn-only NF 81446288\n"))
+        source = inspect.getsource(app_module.Job._run)
+        self.assertIn('self.append_log(f"[webserver] Commando: {command_text}\\n")', source)
 
     def test_build_unshackle_argv_accepts_original_audio_lang(self):
         with mock.patch.object(
