@@ -81,6 +81,7 @@ UNSHACKLE_LOCAL_PROXY = os.environ.get("UNSHACKLE_LOCAL_PROXY", "true").strip().
     "yes",
     "on",
 )
+UNSHACKLE_VIDEO_BITRATE = os.environ.get("UNSHACKLE_VIDEO_BITRATE", "").strip() or None
 PORT = int(os.environ.get("PORT", "8000"))
 MAX_CONCURRENT = int(os.environ.get("MAX_CONCURRENT", "3"))
 WEB_USER = os.environ.get("WEB_USER")
@@ -7434,6 +7435,7 @@ def build_unshackle_argv(
     audio_langs=None,
     subtitle_langs=None,
     quality=None,
+    video_bitrate=None,
 ):
     service = str(service or "").strip()
     title = str(title or "").strip()
@@ -7449,6 +7451,7 @@ def build_unshackle_argv(
     audio_langs = clean_unshackle_option(audio_langs)
     subtitle_langs = clean_unshackle_option(subtitle_langs)
     quality = clean_unshackle_option(quality)
+    video_bitrate = clean_unshackle_option(video_bitrate)
     argv = [UNSHACKLE_BINARY, "dl"]
     if wanted:
         argv.extend(["-w", wanted])
@@ -7459,6 +7462,8 @@ def build_unshackle_argv(
         argv.extend(["-sl", subtitle_langs])
     if quality:
         argv.extend(["-q", quality])
+    if video_bitrate:
+        argv.extend(["-v", video_bitrate])
     argv.append("--skip-subtitle-errors")
     if remote:
         argv.append("--remote")
@@ -7480,6 +7485,7 @@ class UnshackleJob(Job):
         audio_langs=None,
         subtitle_langs=None,
         quality=None,
+        video_bitrate=None,
         display_title=None,
         provider=None,
     ):
@@ -7506,6 +7512,7 @@ class UnshackleJob(Job):
             "audio_langs": audio_langs,
             "subtitle_langs": subtitle_langs,
             "quality": quality,
+            "video_bitrate": video_bitrate,
             "display_title": display_title,
         }
         self.title = display_title
@@ -7531,6 +7538,20 @@ class UnshackleJob(Job):
                     "track": None,
                     "details": "",
                     "raw": quality,
+                }
+            )
+        if video_bitrate:
+            self.streams.video.append(
+                {
+                    "kind": "video",
+                    "label": "Video bitrate",
+                    "name": video_bitrate,
+                    "resolution": None,
+                    "language": None,
+                    "language_code": None,
+                    "track": None,
+                    "details": "",
+                    "raw": video_bitrate,
                 }
             )
         for kind, value, label in (
@@ -7910,6 +7931,7 @@ def enqueue_unshackle_job(
     audio_langs=None,
     subtitle_langs=None,
     quality=None,
+    video_bitrate=None,
     display_title=None,
 ):
     argv = build_unshackle_argv(
@@ -7921,6 +7943,7 @@ def enqueue_unshackle_job(
         audio_langs=audio_langs,
         subtitle_langs=subtitle_langs,
         quality=quality,
+        video_bitrate=video_bitrate,
     )
     service = str(service or "").strip()
     title = str(title or "").strip()
@@ -7943,6 +7966,7 @@ def enqueue_unshackle_job(
             audio_langs=audio_langs,
             subtitle_langs=subtitle_langs,
             quality=quality,
+            video_bitrate=video_bitrate,
             display_title=display_title,
             provider=UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()),
         )
@@ -8338,6 +8362,7 @@ def create_unshackle_job():
             audio_langs=data.get("audio_langs") or data.get("al"),
             subtitle_langs=data.get("subtitle_langs") or data.get("sl"),
             quality=data.get("quality") or data.get("q"),
+            video_bitrate=data.get("video_bitrate") or data.get("v"),
             display_title=data.get("display_title") or data.get("name"),
         )
     except ValueError as exc:
@@ -8463,6 +8488,7 @@ def extension_submit():
                 audio_langs=unshackle.get("audio_langs") or unshackle.get("al"),
                 subtitle_langs=unshackle.get("subtitle_langs") or unshackle.get("sl"),
                 quality=unshackle.get("quality") or unshackle.get("q"),
+                video_bitrate=unshackle.get("video_bitrate") or unshackle.get("v"),
                 display_title=meta_title or unshackle.get("display_title") or "",
             )
         except ValueError as exc:
@@ -9007,6 +9033,7 @@ def retry_job(job_id):
                 audio_langs=unshackle.get("audio_langs"),
                 subtitle_langs=unshackle.get("subtitle_langs"),
                 quality=unshackle.get("quality"),
+                video_bitrate=unshackle.get("video_bitrate"),
                 display_title=unshackle.get("display_title"),
             )
         except ValueError as exc:

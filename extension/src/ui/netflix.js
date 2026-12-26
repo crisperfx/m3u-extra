@@ -5,7 +5,8 @@
     button_action: "copy_send",
     select_video: "res=^1280x:for=best",
     select_audio: "for=all",
-    select_subtitle: "for=all"
+    select_subtitle: "for=all",
+    video_bitrate: ""
   };
   const KEYS = Object.keys(DEFAULTS);
   const NETFLIX_HOST = /(^|\.)netflix\.com$/i;
@@ -97,7 +98,8 @@
             button_action: values.button_action || DEFAULTS.button_action,
             select_video: values.select_video === undefined ? DEFAULTS.select_video : values.select_video,
             select_audio: values.select_audio === undefined ? DEFAULTS.select_audio : values.select_audio,
-            select_subtitle: values.select_subtitle === undefined ? DEFAULTS.select_subtitle : values.select_subtitle
+            select_subtitle: values.select_subtitle === undefined ? DEFAULTS.select_subtitle : values.select_subtitle,
+            video_bitrate: values.video_bitrate || DEFAULTS.video_bitrate
           });
         });
       } catch (error) {
@@ -485,6 +487,7 @@
             audio_langs: langCodes(cfg.select_audio).join(","),
             subtitle_langs: langCodes(cfg.select_subtitle).join(","),
             quality: qualityFromSelection(cfg.select_video),
+            video_bitrate: cfg.video_bitrate || "",
             remote: true,
             local_proxy: true
           },

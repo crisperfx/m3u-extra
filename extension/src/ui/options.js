@@ -11,7 +11,8 @@ const DEFAULTS = Object.freeze({
     youtube_button_action: "copy_send",
     select_video: "res=^1280x:for=best",
     select_audio: "for=all",
-    select_subtitle: "for=all"
+    select_subtitle: "for=all",
+    video_bitrate: ""
 });
 
 const VIDEO_PRESETS = Object.freeze([
@@ -419,6 +420,7 @@ async function load() {
     setSelection("select_video", values.select_video !== undefined ? values.select_video : DEFAULTS.select_video);
     setSelection("select_audio", values.select_audio !== undefined ? values.select_audio : DEFAULTS.select_audio);
     setSelection("select_subtitle", values.select_subtitle !== undefined ? values.select_subtitle : DEFAULTS.select_subtitle);
+    byId("video_bitrate").value = values.video_bitrate || "";
     syncVideoPreset();
 }
 
@@ -441,7 +443,8 @@ function readForm() {
         youtube_button_action,
         select_video: composeSelection("select_video"),
         select_audio: composeSelection("select_audio"),
-        select_subtitle: composeSelection("select_subtitle")
+        select_subtitle: composeSelection("select_subtitle"),
+        video_bitrate: byId("video_bitrate").value.trim()
     };
 }
 
@@ -504,6 +507,7 @@ function reset() {
     setSelection("select_video", DEFAULTS.select_video);
     setSelection("select_audio", DEFAULTS.select_audio);
     setSelection("select_subtitle", DEFAULTS.select_subtitle);
+    byId("video_bitrate").value = DEFAULTS.video_bitrate;
     syncVideoPreset();
     setStatus(tr("options.statusDefaults", "Standaardwaarden geladen; vul server en token in"));
 }
