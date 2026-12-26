@@ -286,7 +286,7 @@ function renderJobItem(job, isFinishedList) {
     };
     actions.append(stopJobBtn);
   }
-  if (job.status === 'failed') {
+  if (job.status === 'failed' || job.status === 'interrupted') {
     const retryBtn = document.createElement('button');
     retryBtn.className = 'btn tiny';
     retryBtn.textContent = T('action.retry');
