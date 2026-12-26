@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.32-dev"
-APP_DISPLAY_VERSION = "2.0.3.32-dev"
+APP_VERSION = "2.0.3.33-dev"
+APP_DISPLAY_VERSION = "2.0.3.33-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7566,6 +7566,7 @@ class UnshackleJob(Job):
                         "track": None,
                         "details": "",
                         "raw": code,
+                        "requested": True,
                     }
                 )
         self.save_dir = DOWNLOAD_DIR
@@ -7653,6 +7654,9 @@ class UnshackleJob(Job):
                 parsed = parse_unshackle_stream_line(cleaned, group)
                 if parsed:
                     bucket = self.streams.buckets()[group]
+                    if any(item.get("requested") for item in bucket):
+                        bucket[:] = [item for item in bucket if not item.get("requested")]
+                        changed = True
                     if parsed not in bucket:
                         bucket.append(parsed)
                         changed = True
