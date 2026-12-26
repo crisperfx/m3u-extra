@@ -725,6 +725,7 @@ select:focus, .text-box:focus {
 
 .kv-copy:hover { color: var(--text); border-color: var(--border-btn-hover); }
 .kv-copy.copied { color: var(--ok); border-color: var(--ok); }
+.kv-copy.subtle { color: var(--text-mute); border-style: dashed; padding: 0 5px !important; }
 
 /* Manifest type badge */
 .badge {

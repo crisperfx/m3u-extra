@@ -6762,7 +6762,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.15")
+        self.assertEqual(manifest["version"], "2.0.3.16")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6801,6 +6801,9 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertEqual(i18n.count('"popup.prime": "Prime Video"'), 3)
         self.assertEqual(i18n.count('"prime.action": "Unshackle Prime Video"'), 3)
         self.assertEqual(i18n.count('"prime.titleId":'), 3)
+        self.assertIn('id="prime-save-cookies"', popup)
+        self.assertIn('<script src="cookies.js"></script>', popup)
+        self.assertEqual(i18n.count('"prime.saveCookies":'), 3)
 
         with (
             mock.patch.object(app_module, "EXT_TOKEN", "token"),
@@ -7139,3 +7142,55 @@ class UnshackleConfigTests(unittest.TestCase):
                     yaml.safe_load(cfg.read_text(encoding="utf-8"))["services"]["NETFLIX"]["enabled"],
                     True,
                 )
+
+
+class ExtensionCookieSyncTests(unittest.TestCase):
+    def test_cookie_sync_writes_default_txt_per_service(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            cookies = (
+                "# Netscape HTTP Cookie File\n"
+                ".netflix.com\tTRUE\t/\tTRUE\t1893456000\tsession\tABC123\n"
+            )
+            with mock.patch.object(app_module, "EXT_TOKEN", "token"), mock.patch.object(
+                app_module, "UNSHACKLE_COOKIES_DIR", base
+            ):
+                client = app_module.app.test_client()
+                response = client.post(
+                    "/api/extension/cookies",
+                    json={"token": "bad", "service": "NF", "cookies": cookies},
+                )
+                self.assertEqual(response.status_code, 401)
+                response = client.post(
+                    "/api/extension/cookies",
+                    json={"token": "token", "service": "EVIL", "cookies": cookies},
+                )
+                self.assertEqual(response.status_code, 400)
+                for service, text in (
+                    ("NF", cookies),
+                    ("AMZN", ".primevideo.com\tTRUE\t/\tTRUE\t1893456000\tubid-main\tXYZ789\n"),
+                ):
+                    response = client.post(
+                        "/api/extension/cookies",
+                        json={"token": "token", "service": service, "cookies": text},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    body = response.get_json()
+                    self.assertTrue(body["ok"])
+                    self.assertEqual(body["count"], 1)
+                    target = base / service / "default.txt"
+                    self.assertEqual(Path(body["path"]), target)
+                    self.assertIn(text.strip(), target.read_text(encoding="utf-8"))
+
+    def test_cookie_sync_rejects_malformed_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(app_module, "EXT_TOKEN", "token"), mock.patch.object(
+                app_module, "UNSHACKLE_COOKIES_DIR", Path(directory)
+            ):
+                client = app_module.app.test_client()
+                response = client.post(
+                    "/api/extension/cookies",
+                    json={"token": "token", "service": "AMZN", "cookies": "not a cookie\n"},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(list(Path(directory).glob("**/default.txt")))

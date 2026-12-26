@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.15-dev"
-APP_DISPLAY_VERSION = "2.0.3.15-dev"
+APP_VERSION = "2.0.3.16-dev"
+APP_DISPLAY_VERSION = "2.0.3.16-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -61,6 +61,11 @@ UNSHACKLE_BINARY = os.environ.get("UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
 UNSHACKLE_CONFIG_FILE = Path(
     os.environ.get("UNSHACKLE_CONFIG_FILE", "/unshackle/unshackle.yaml")
 )
+UNSHACKLE_COOKIES_DIR = Path(
+    os.environ.get("UNSHACKLE_COOKIES_DIR", "/unshackle/Cookies")
+)
+UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN"}
+EXT_COOKIE_MAX_BYTES = 2 * 1024 * 1024
 SHAKA_PACKAGER_BINARY = os.environ.get(
     "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
 )
@@ -873,7 +878,7 @@ TRACK_HINT_PATTERN = re.compile(r"^(?:video|audio|stream|text|sub)[A-Za-z0-9_=:-
 
 @app.before_request
 def require_auth():
-    if request.path == "/api/extension/submit":
+    if request.path in {"/api/extension/submit", "/api/extension/cookies"}:
         return None
     if not WEB_USER or not WEB_PASSWORD:
         return None
@@ -8367,6 +8372,64 @@ def youtube_info():
             "title": youtube_oembed_title(url),
         }
     )
+
+
+def save_extension_cookies(service, text):
+    service = str(service or "").strip().upper()
+    if service not in UNSHACKLE_COOKIE_SERVICES:
+        raise ValueError("Ongeldige cookie-service")
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not raw:
+        raise ValueError("Geen cookies ontvangen")
+    encoded = raw.encode("utf-8")
+    if len(encoded) > EXT_COOKIE_MAX_BYTES:
+        raise ValueError("Cookies te groot")
+    count = 0
+    lines = ["# Netscape HTTP Cookie File"]
+    for line in raw.split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 7:
+            raise ValueError("Ongeldig cookie-formaat")
+        domain, flag, path, secure, expiry, name, value = fields
+        if not domain or not name or not re.fullmatch(r"\d+", expiry):
+            raise ValueError("Ongeldige cookie-regel")
+        lines.append("\t".join(fields))
+        count += 1
+    if not count:
+        raise ValueError("Geen cookies ontvangen")
+    base = UNSHACKLE_COOKIES_DIR.resolve()
+    target_dir = (base / service).resolve()
+    if target_dir.parent != base:
+        raise ValueError("Ongeldig cookie-pad")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "default.txt"
+    fd, temp = tempfile.mkstemp(prefix=".cookies-", suffix=".tmp", dir=str(target_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("\n".join(lines) + "\n")
+        os.chmod(temp, 0o644)
+        os.replace(temp, target)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+    return target, count
+
+
+@app.post("/api/extension/cookies")
+def extension_cookies():
+    data = request.get_json(silent=True) or {}
+    token = str(data.get("token", ""))
+    if not EXT_TOKEN or token != EXT_TOKEN:
+        return jsonify({"error": "Ongeldige token"}), 401
+    try:
+        path, count = save_extension_cookies(data.get("service"), data.get("cookies"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError as exc:
+        return jsonify({"error": f"Opslaan mislukt: {exc}"}), 500
+    return jsonify({"ok": True, "path": str(path), "count": count})
 
 
 @app.post("/api/extension/submit")
