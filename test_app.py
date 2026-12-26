@@ -6762,7 +6762,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.20")
+        self.assertEqual(manifest["version"], "2.0.3.21")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6828,6 +6828,9 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('id="prime-save-cookies"', popup)
         self.assertIn('<script src="cookies.js"></script>', popup)
         self.assertEqual(i18n.count('"prime.saveCookies":'), 3)
+        self.assertIn('id="prime-preview"', popup)
+        self.assertIn('id="netflix-preview"', popup)
+        self.assertIn('movieBase + " (" + year + ")"', prime)
 
         with (
             mock.patch.object(app_module, "EXT_TOKEN", "token"),
@@ -6898,6 +6901,38 @@ class UnshackleJobTests(unittest.TestCase):
             quality=None,
             display_title="Percy Jackson and the Olympians S01E01 The Lightning Thief",
         )
+
+    def test_extension_submit_meta_year_wins_over_short_display_title(self):
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "amzn-movie"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "AMZN",
+                        "title": "0QBSDFLIXCPQXJBBI08YUSE4ST",
+                        "display_title": "De film",
+                    },
+                    "meta": {
+                        "title": "Prime Video: De film",
+                        "provider": "prime-video",
+                        "is_episodic": False,
+                        "show_title": "De film",
+                        "year": "2018",
+                        "season": "",
+                        "episode": "",
+                        "wanted": "",
+                        "pageUrl": "https://www.primevideo.com/region/eu/detail/0QBSDFLIXCPQXJBBI08YUSE4ST",
+                    },
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(enqueue.call_args.kwargs["display_title"], "De film (2018)")
 
     def test_parse_unshackle_stream_line(self):
         parsed = app_module.parse_unshackle_stream_line(

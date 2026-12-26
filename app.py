@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.20-dev"
-APP_DISPLAY_VERSION = "2.0.3.20-dev"
+APP_VERSION = "2.0.3.21-dev"
+APP_DISPLAY_VERSION = "2.0.3.21-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8442,6 +8442,8 @@ def extension_submit():
     if str(data.get("kind", "")).lower() == "unshackle":
         unshackle = data.get("unshackle") if isinstance(data.get("unshackle"), dict) else data
         try:
+            # Full meta (including year) wins over the extension's short display_title.
+            meta_title = display_title_from_meta(data.get("meta"))
             job = enqueue_unshackle_job(
                 unshackle.get("service") or "NF",
                 unshackle.get("title") or unshackle.get("id"),
@@ -8452,8 +8454,7 @@ def extension_submit():
                 audio_langs=unshackle.get("audio_langs") or unshackle.get("al"),
                 subtitle_langs=unshackle.get("subtitle_langs") or unshackle.get("sl"),
                 quality=unshackle.get("quality") or unshackle.get("q"),
-                display_title=unshackle.get("display_title")
-                or display_title_from_meta(data.get("meta")),
+                display_title=meta_title or unshackle.get("display_title") or "",
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400

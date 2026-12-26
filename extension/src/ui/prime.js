@@ -56,6 +56,8 @@
   const episodeEl = document.getElementById("prime-episode");
   const actionEl = document.getElementById("prime-unshackle");
   const statusEl = document.getElementById("prime-status");
+  const previewEl = document.getElementById("prime-preview");
+  let lastMeta = null;
 
   function tr(key, fallback, vars) {
     if (window.ssI18n) return window.ssI18n.t(key, vars);
@@ -403,9 +405,14 @@
       : (isEpisodic && season ? "S" + pad(season) : "");
     showTitle = cleanTitle(showTitle);
 
+    const movieBase = cleanTitle(showTitle || pageTitle);
+    const movieTitle =
+      year && movieBase && !new RegExp("\\b" + year + "\\b").test(movieBase)
+        ? clean(movieBase + " (" + year + ")")
+        : movieBase;
     const displayTitle = isEpisodic && showTitle
       ? clean([showTitle, episodeLabel, episodeTitle].filter(Boolean).join(" "))
-      : (showTitle || pageTitle);
+      : movieTitle;
 
     return {
       isEpisodic,
@@ -468,10 +475,31 @@
     return codes;
   }
 
+  function previewText(meta, wanted) {
+    if (!meta) return "";
+    if (meta.isEpisodic) {
+      return String(
+        [meta.showTitle, wanted || meta.episodeLabel, meta.episodeTitle]
+          .filter(Boolean)
+          .join(" ")
+      ).trim();
+    }
+    return String(meta.displayTitle || meta.showTitle || "").trim();
+  }
+
+  function setPreview(meta, wanted) {
+    if (!previewEl) return;
+    const text = previewText(meta, wanted);
+    previewEl.textContent = text;
+    previewEl.title = text;
+  }
+
   async function loadForTab(tab) {
     if (!section) return;
     if (!tab || !isPrimeUrl(tab.url)) {
       section.hidden = true;
+      lastMeta = null;
+      setPreview(null, "");
       return;
     }
     section.hidden = false;
@@ -479,7 +507,9 @@
     const title = titleIdFromUrl(tab.url);
     if (titleEl) titleEl.value = title;
     const meta = await pageMeta(tab);
+    lastMeta = meta;
     if (episodeEl) episodeEl.value = meta.episodeLabel;
+    setPreview(meta, episodeEl && episodeEl.value);
   }
 
   async function submit() {
@@ -500,7 +530,9 @@
         return;
       }
       const meta = await pageMeta(tab);
+      lastMeta = meta;
       const wanted = String((episodeEl && episodeEl.value.trim()) || meta.episodeLabel || "");
+      setPreview(meta, wanted);
       const response = await fetch(endpoint(cfg.server_url), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -556,6 +588,11 @@
   async function init() {
     if (!section || !actionEl) return;
     actionEl.addEventListener("click", submit);
+    if (episodeEl) {
+      episodeEl.addEventListener("input", () => {
+        setPreview(lastMeta, episodeEl.value);
+      });
+    }
     try {
       const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
       await loadForTab(tabs && tabs[0]);
