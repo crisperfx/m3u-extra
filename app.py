@@ -325,7 +325,12 @@ def read_archived_info(job_id):
     if not valid_job_id(job_id):
         return None
     try:
-        return json.loads(find_metadata_file(job_id).read_text(encoding="utf-8"))
+        info = json.loads(find_metadata_file(job_id).read_text(encoding="utf-8"))
+        if isinstance(info, dict) and info.get("status") in ("running", "queued", "needs_selection"):
+            info["status"] = "interrupted"
+            info["phase"] = "onderbroken"
+            info["archived"] = True
+        return info
     except (OSError, ValueError):
         return None
 
@@ -7982,6 +7987,10 @@ def enqueue_unshackle_job(
             job.status = "running"
             job.phase = "initialiseren"
         _jobs[job.id] = job
+    try:
+        write_archived_info(job)
+    except Exception:
+        pass
     if not queue:
         job.launch()
     return job
@@ -8315,6 +8324,10 @@ def enqueue_youtube_job(
             job.status = "running"
             job.phase = "initialiseren"
         _jobs[job.id] = job
+    try:
+        write_archived_info(job)
+    except Exception:
+        pass
     if not queue:
         job.launch()
     return job
