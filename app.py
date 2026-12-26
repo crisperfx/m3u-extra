@@ -7463,7 +7463,7 @@ def build_unshackle_argv(
     if quality:
         argv.extend(["-q", quality])
     if video_bitrate:
-        argv.extend(["-v", video_bitrate])
+        argv.extend(["-vb-range", video_bitrate])
     argv.append("--skip-subtitle-errors")
     if remote:
         argv.append("--remote")
