@@ -849,6 +849,7 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: auto;
   padding: 20px;
   background: rgba(6, 10, 16, .72);
 }

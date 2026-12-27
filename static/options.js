@@ -990,7 +990,6 @@ function yamlAvailableBlocks(targetPath) {
   const prefix = targetPath ? `${targetPath}.` : '';
   return Object.keys(unshackleMetadata)
     .filter(full => full.startsWith(prefix) && full !== targetPath)
-    .filter(full => pathGet(unshackleData, full.split('.')) === undefined)
     .map(full => ({ full, meta: unshackleMetadata[full] }))
     .sort((a, b) => a.full.localeCompare(b.full));
 }
@@ -1073,17 +1072,18 @@ function renderYamlAddForm() {
   yamlAddMetaEl.textContent = bits.join(' · ');
   yamlAddNoteEl.textContent = meta.note || '';
   yamlAddNoteEl.hidden = !meta.note;
-  yamlAddDraft = yamlAddValueControl(meta);
+  const existing = pathGet(unshackleData, block.full.split('.'));
+  yamlAddDraft = { value: existing === undefined ? yamlDefaultValue(meta.default) : cloneValue(existing) };
+  yamlAddValueControl(meta, yamlAddDraft);
   yamlAddControlEl.textContent = '';
   yamlAddControlEl.append(yamlAddDraft.root);
   if (yamlAddConfirmBtn) yamlAddConfirmBtn.disabled = false;
 }
 
-function yamlAddValueControl(meta) {
+function yamlAddValueControl(meta, draft) {
   const widget = String(meta.widget || '').toLowerCase();
   const options = Array.isArray(meta.options_list) ? meta.options_list : parseYamlOptionList(meta.options);
   const fallback = yamlDefaultValue(meta.default);
-  const draft = { value: fallback };
   const root = document.createElement('div');
   root.className = 'yaml-add-control';
   const set = value => { draft.value = value; };
@@ -1268,7 +1268,8 @@ function yamlAddValueControl(meta) {
     input.addEventListener('input', () => set(input.value));
     root.append(input);
   }
-  return { root, getValue: () => cloneValue(draft.value) };
+  draft.root = root;
+  return draft;
 }
 
 function yamlEnsurePath(root, segments) {
@@ -1313,7 +1314,7 @@ function confirmYamlAdd() {
   const segments = yamlAddSelected.full.split('.');
   const parent = yamlEnsurePath(unshackleData, segments.slice(0, -1));
   if (parent === null) return;
-  pathSet(unshackleData, segments, yamlAddDraft.getValue());
+  pathSet(unshackleData, segments, cloneValue(yamlAddDraft.value));
   markUnshackleDirty();
   renderUnshackleEditor();
   closeYamlAddModal();
