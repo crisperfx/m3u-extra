@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.48-dev"
-APP_DISPLAY_VERSION = "2.0.3.48-dev"
+APP_VERSION = "2.0.3.49-dev"
+APP_DISPLAY_VERSION = "2.0.3.49-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7185,7 +7185,10 @@ def load_unshackle_config():
             pending_comments = []
             continue
         if stripped.startswith("#"):
-            pending_comments.append(stripped.lstrip("#").strip())
+            body = stripped.lstrip("#").strip()
+            if body and set(body) <= set("=-*_ #"):
+                continue
+            pending_comments.append(body)
             continue
         if line and not line.startswith((" ", "\t")) and ":" in line:
             key = line.split(":", 1)[0].strip()

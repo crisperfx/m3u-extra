@@ -5290,6 +5290,8 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="yamlSectionNav"', html)
         self.assertIn('id="appSearch"', html)
         self.assertIn('id="yamlSearch"', html)
+        self.assertIn('id="yamlSectionTitle"', html)
+        self.assertLess(html.index('id="yamlSearch"'), html.index('id="yamlWorkspace"'))
         self.assertNotIn('id="appStats"', html)
         self.assertNotIn('id="yamlStats"', html)
         self.assertNotIn('config-stats', html)
@@ -5303,6 +5305,7 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn(".section-head", css)
         self.assertIn(".yaml-secret", css)
         self.assertIn("function renderYamlNav()", js)
+        self.assertIn("yamlSectionTitle", js)
         self.assertNotIn("function renderYamlStats()", js)
         self.assertNotIn("function renderAppStats()", js)
         self.assertIn("function filterAppOptions()", js)
@@ -5317,6 +5320,7 @@ class StaticAssetTests(unittest.TestCase):
             "options.yamlSecretNotice",
             "options.yamlSearch",
             "options.yamlOverview",
+            "options.yamlSearchResults",
             "options.yamlUnsaved",
             "options.unshackleHint",
         ):
@@ -6791,7 +6795,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn('[data-uia="video-title"]', netflix)
         self.assertIn('[data-uia="episode-pane-item-now-playing"]', netflix)
         self.assertIn('[data-uia="selector-episode-header"]', netflix)
-        self.assertIn('"nl-be": "nl"', netflix)
+        self.assertIn('"nl-be": "nl-be"', netflix)
         self.assertIn('LANG_ALIASES[base] || base', netflix)
         self.assertIn('id="netflix-unshackle" class="kv-copy" data-i18n="netflix.action"', popup)
         self.assertIn('<script src="netflix.js"></script>', popup)
@@ -6799,7 +6803,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.40")
+        self.assertEqual(manifest["version"], "2.0.3.42")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -7255,6 +7259,39 @@ class UnshackleConfigTests(unittest.TestCase):
                     yaml.safe_load(cfg.read_text(encoding="utf-8"))["services"]["NETFLIX"]["enabled"],
                     True,
                 )
+
+    def test_unshackle_section_heads_and_descriptions(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "unshackle.yaml"
+            cfg.write_text(
+                "# ====================================================================\n"
+                "# 01 | GENERAL SETTINGS\n"
+                "# ====================================================================\n"
+                "# De uploader-tag die achter de titel komt\n"
+                "tag: CrFX\n"
+                "tag_group_name: CrFX\n"
+                "\n"
+                "# ====================================================================\n"
+                "# 02 | DOWNLOAD SETTINGS\n"
+                "# ====================================================================\n"
+                "output_dir: /downloads\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(app_module, "UNSHACKLE_CONFIG_FILE", cfg):
+                data = app_module.load_unshackle_config()
+        self.assertEqual(
+            data["sections"],
+            [
+                {"title": "01 | GENERAL SETTINGS", "keys": ["tag", "tag_group_name"]},
+                {"title": "02 | DOWNLOAD SETTINGS", "keys": ["output_dir"]},
+            ],
+        )
+        self.assertEqual(
+            data["descriptions"],
+            {"tag": "De uploader-tag die achter de titel komt"},
+        )
 
 
 class ExtensionCookieSyncTests(unittest.TestCase):

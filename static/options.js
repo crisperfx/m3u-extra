@@ -520,28 +520,86 @@ function renderYamlNav() {
   });
 }
 
+function buildSectionBlock(title, nodes) {
+  const block = document.createElement('div');
+  block.className = 'yaml-group';
+  const head = document.createElement('div');
+  head.className = 'section-head';
+  const h = document.createElement('h4');
+  h.textContent = title;
+  head.append(h);
+  block.append(head);
+  const fields = document.createElement('div');
+  fields.className = 'yaml-fields';
+  nodes.forEach(node => fields.append(node));
+  block.append(fields);
+  return block;
+}
+
+function collectSectionBlocks(query) {
+  const blocks = [];
+  const seen = new Set();
+  unshackleSections.forEach(section => {
+    const keys = section.keys || [];
+    const nodes = keys
+      .map(key => fieldNode(key, unshackleData[key], [key], query))
+      .filter(Boolean);
+    if (nodes.length) blocks.push({ title: section.title, nodes });
+    keys.forEach(key => seen.add(key));
+  });
+  const unsectioned = Object.keys(unshackleData).filter(key => !seen.has(key));
+  const extraNodes = unsectioned
+    .map(key => fieldNode(key, unshackleData[key], [key], query))
+    .filter(Boolean);
+  if (extraNodes.length) blocks.push({ title: T('options.yamlOverview'), nodes: extraNodes });
+  return blocks;
+}
+
 function renderUnshackleEditor() {
   if (!unshackleEditorEl) return;
   renderYamlNav();
+  const isOverview = unshackleActive === '__overview';
+  if (!isOverview && unshackleSections.length && !unshackleSections.some(s => s.title === unshackleActive)) {
+    unshackleActive = unshackleSections[0].title;
+  }
+  const activeSection = Array.isArray(unshackleSections)
+    ? unshackleSections.find(s => s.title === unshackleActive)
+    : null;
+  const sectionTitleEl = document.getElementById('yamlSectionTitle');
+  if (sectionTitleEl) {
+    if (unshackleQuery) sectionTitleEl.textContent = T('options.yamlSearchResults');
+    else if (isOverview) sectionTitleEl.textContent = T('options.yamlOverview');
+    else sectionTitleEl.textContent = activeSection ? activeSection.title : unshackleActive;
+  }
   unshackleEditorEl.textContent = '';
   if (!isPlainObject(unshackleData)) unshackleData = {};
-  const section = Array.isArray(unshackleSections) ? unshackleSections.find(s => s.title === unshackleActive) : null;
-  const keys = unshackleActive === '__overview'
-    ? Object.keys(unshackleData)
-    : (section ? (section.keys || []) : (unshackleData[unshackleActive] !== undefined ? [unshackleActive] : []));
-  const nodes = keys
-    .map(key => fieldNode(key, unshackleData[key], [key], unshackleQuery))
-    .filter(Boolean);
+  let blocks = [];
+  let nodes = [];
+  if (unshackleQuery || isOverview) {
+    blocks = collectSectionBlocks(unshackleQuery);
+    nodes = blocks.flatMap(block => block.nodes);
+  } else {
+    const keys = activeSection
+      ? (activeSection.keys || [])
+      : (unshackleData[unshackleActive] !== undefined ? [unshackleActive] : []);
+    nodes = keys
+      .map(key => fieldNode(key, unshackleData[key], [key], unshackleQuery))
+      .filter(Boolean);
+  }
   if (!nodes.length) {
     const empty = document.createElement('div');
     empty.className = 'yaml-empty';
     empty.textContent = unshackleQuery ? T('options.yamlNoResults') : T('options.yamlEmpty');
     unshackleEditorEl.append(empty);
+  } else if (unshackleQuery || isOverview) {
+    blocks.forEach(block => unshackleEditorEl.append(buildSectionBlock(block.title, block.nodes)));
   } else {
     nodes.forEach(node => unshackleEditorEl.append(node));
   }
   if (yamlStatusEl) {
-    yamlStatusEl.textContent = unshackleQuery ? `${nodes.length}/${keys.length}` : (unshackleLoaded ? labelize(unshackleActive) : '');
+    yamlStatusEl.textContent = unshackleQuery
+      ? `${nodes.length}/${Object.keys(unshackleData).length}`
+      : (unshackleLoaded ? labelize(unshackleActive) : '');
   }
   if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !(unshackleQuery || (activeOptionsTab === 'app' && appSearchEl?.value));
 }
@@ -611,6 +669,9 @@ async function loadUnshackleConfig(force = false) {
     unshackleData = isPlainObject(data.data) ? cloneValue(data.data) : {};
     unshackleSections = Array.isArray(data.sections) ? data.sections : [];
     unshackleDescriptions = isPlainObject(data.descriptions) ? data.descriptions : {};
+    if (!unshackleLoaded && unshackleSections.length) {
+      unshackleActive = unshackleSections[0].title;
+    }
     if (unshacklePathEl) unshacklePathEl.textContent = data.path || '';
     if (data.exists === false) {
       unshackleErrorEl.textContent = T('options.unshackleMissing');
