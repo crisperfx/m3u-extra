@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.61-dev"
-APP_DISPLAY_VERSION = "2.0.3.61-dev"
+APP_VERSION = "2.0.3.62-dev"
+APP_DISPLAY_VERSION = "2.0.3.62-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -9183,6 +9183,11 @@ def pump_queue_once(kind="ndl"):
                         job.status == "needs_selection"
                         and getattr(job, "auto_selection_retry", False)
                     ):
+                        continue
+                    # --list jobs wachten op stream-selectie via de editor
+                    # (update_streams verwijdert --list en zet op queued);
+                    # lanceren niet als directe download.
+                    if getattr(job, "list_mode", False):
                         continue
                     job.needs_stream_selection = False
                     job.status = "running"
