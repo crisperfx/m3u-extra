@@ -163,8 +163,7 @@ const unshacklePathEl = document.getElementById('unshackleConfigPath');
 const saveUnshackleBtn = document.getElementById('saveUnshackleConfig');
 const secretKey = /(api[_-]?key|token|secret|password|passwd|credential|username|client[_-]?id)/i;
 let unshackleSections = [];
-let unshackleData = {};
-let unshackleLoaded = false;
+let unshackleDescriptions = {};
 let unshackleSaveTimer = null;
 let unshackleActive = '__overview';
 let unshackleQuery = '';
@@ -427,6 +426,12 @@ function fieldNode(key, value, path, filter) {
   pathEl.className = 'yaml-path';
   pathEl.textContent = full;
   label.append(pathEl);
+  if (path.length === 1 && unshackleDescriptions && unshackleDescriptions[key]) {
+    const desc = document.createElement('div');
+    desc.className = 'yaml-description';
+    desc.textContent = unshackleDescriptions[key];
+    wrap.append(desc);
+  }
   const control = document.createElement('div');
   control.className = 'yaml-control yaml-inline';
   control.append(scalarControl(value, path, key));
@@ -603,6 +608,7 @@ async function loadUnshackleConfig(force = false) {
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     unshackleData = isPlainObject(data.data) ? cloneValue(data.data) : {};
     unshackleSections = Array.isArray(data.sections) ? data.sections : [];
+    unshackleDescriptions = isPlainObject(data.descriptions) ? data.descriptions : {};
     if (unshacklePathEl) unshacklePathEl.textContent = data.path || '';
     if (data.exists === false) {
       unshackleErrorEl.textContent = T('options.unshackleMissing');
