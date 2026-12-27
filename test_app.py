@@ -5293,11 +5293,19 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="yamlSectionTitle"', html)
         self.assertNotIn('id="yamlStatus"', html)
         self.assertIn('id="yamlSecretDismiss"', html)
+        self.assertIn('id="yamlAdvanced"', html)
+        self.assertIn('options.yamlAdvanced', html)
         self.assertIn('crisperfx.yamlSecretNoticeDismissed', js)
         self.assertIn('yaml-heading-desc', js)
+        self.assertIn('yamlMetaBlock(full)', js)
+        self.assertIn("yamlAdvanced = localStorage.getItem('crisperfx.yamlAdvanced')", js)
+        self.assertIn('return yamlPasswordControl(value, path)', js)
         self.assertIn("yamlDescriptionText(full)", js)
         self.assertIn("row.classList.add('has-delete')", js)
         self.assertIn('.yaml-field-row.has-delete', css)
+        self.assertIn('.yaml-advanced', css)
+        self.assertIn('.yaml-meta', css)
+        self.assertIn('.yaml-note', css)
         self.assertIn("field.append(row);\n  const description = yamlDescription(full)", js)
         self.assertLess(html.index('id="yamlSearch"'), html.index('id="yamlWorkspace"'))
         self.assertNotIn('id="appStats"', html)
@@ -5330,6 +5338,11 @@ class StaticAssetTests(unittest.TestCase):
             "options.yamlOverview",
             "options.yamlSearchResults",
             "options.yamlUnsaved",
+            "options.yamlAdvanced",
+            "options.yamlType",
+            "options.yamlOptions",
+            "options.yamlDefault",
+            "options.yamlWidget",
             "options.unshackleHint",
         ):
             self.assertEqual(i18n.count(f"'{key}':"), 3)
@@ -7300,6 +7313,65 @@ class UnshackleConfigTests(unittest.TestCase):
             data["descriptions"],
             {"tag": "De uploader-tag die achter de titel komt"},
         )
+
+    def test_unshackle_metadata_blocks_and_hidden_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "unshackle.yaml"
+            cfg.write_text(
+                "# ====================================================================\n"
+                "# 01 | DOWNLOAD SETTINGS\n"
+                "# ====================================================================\n"
+                "# Description: Convert subtitles to a preferred format.\n"
+                "# Type: string\n"
+                "# Options: [\"original\", \"srt\", \"vtt\", \"ass\", \"ssa\", \"ttml\", \"smi\", \"sub\", \"mpl2\", \"tmp\"]\n"
+                "# Default: unset\n"
+                "# Widget: select\n"
+                "# Note: Names/aliases are case-insensitive.\n"
+                "# Status: experimental\n"
+                "sub_format: srt\n"
+                "\n"
+                "# Description: SDH/CC cue handling.\n"
+                "# Type: boolean | string\n"
+                "# Options: [true, false, \"replace\"]\n"
+                "# Default: true\n"
+                "# Widget: select\n"
+                "# Note: Forced tracks are retained.\n"
+                "# Status: beta\n"
+                "strip_sdh: true\n"
+                "\n"
+                "# Description: Sensitive login data.\n"
+                "# Type: string | list | mapping\n"
+                "# Options: username:password[:extra]\n"
+                "# Widget: password\n"
+                "# Sensitive: true\n"
+                "# Status: secret\n"
+                "credentials:\n"
+                "  # Description: CR login data.\n"
+                "  # Type: string | list | mapping\n"
+                "  # Options: username:password[:extra]\n"
+                "  # Widget: password\n"
+                "  # Sensitive: true\n"
+                "  # Status: secret\n"
+                "  CR: username:password\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(app_module, "UNSHACKLE_CONFIG_FILE", cfg):
+                data = app_module.load_unshackle_config()
+        self.assertEqual(data["descriptions"]["sub_format"], "Convert subtitles to a preferred format.")
+        self.assertEqual(data["metadata"]["sub_format"]["type"], "string")
+        self.assertEqual(data["metadata"]["sub_format"]["widget"], "select")
+        self.assertEqual(data["metadata"]["strip_sdh"]["type"], "boolean | string")
+        self.assertEqual(data["metadata"]["strip_sdh"]["widget"], "select")
+        self.assertEqual(data["metadata"]["credentials.CR"]["widget"], "password")
+        self.assertTrue(data["metadata"]["credentials.CR"]["sensitive"])
+        self.assertEqual(data["metadata"]["credentials.CR"]["description"], "CR login data.")
+        for entry in (
+            data["metadata"]["sub_format"],
+            data["metadata"]["strip_sdh"],
+            data["metadata"]["credentials.CR"],
+        ):
+            self.assertNotIn("status", json.dumps(entry, ensure_ascii=False).lower())
+        self.assertNotIn("experimental", json.dumps(data["descriptions"], ensure_ascii=False))
 
     def test_unshackle_nested_descriptions_and_blank_line_reset(self):
         with tempfile.TemporaryDirectory() as directory:

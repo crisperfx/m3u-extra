@@ -716,6 +716,8 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 }
 .notice-close:hover { background: rgba(255, 255, 255, .08); }
 .config-toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 18px; flex-wrap: wrap; }
+.yaml-advanced { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
+.yaml-advanced input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
 .search { flex: 1 1 280px; min-width: 220px; position: relative; }
 .search input {
   width: 100%;
@@ -834,6 +836,8 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .yaml-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .yaml-secret { display: flex; gap: 7px; }
 .yaml-secret .yaml-input { min-width: 0; flex: 1 1 auto; }
+.yaml-meta { color: var(--muted); font-size: 11px; margin-top: 5px; overflow-wrap: anywhere; }
+.yaml-note { color: #cbd5e5; font-size: 12px; margin-top: 6px; padding: 8px 10px; border-left: 2px solid #3b4659; background: #0f1520; border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
 .yaml-list { display: grid; gap: 10px; padding: 12px 17px; }
 .yaml-list-item {
   border: 1px solid #2a3547;

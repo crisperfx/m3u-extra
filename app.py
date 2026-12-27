@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.52-dev"
-APP_DISPLAY_VERSION = "2.0.3.52-dev"
+APP_VERSION = "2.0.3.53-dev"
+APP_DISPLAY_VERSION = "2.0.3.53-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7157,8 +7157,11 @@ def update_settings():
     return jsonify(save_settings(request.get_json(silent=True) or {}))
 
 
+_UNSHACKLE_SECTION_HEADER_RE = re.compile(r"^#\s*\d+\s*\|")
+
+
 def _unshackle_is_section_header(stripped):
-    return stripped.startswith("#") and "|" in stripped
+    return bool(_UNSHACKLE_SECTION_HEADER_RE.match(stripped))
 
 
 def _unshackle_is_divider(stripped):
@@ -7193,10 +7196,39 @@ def _unshackle_parse_sections(raw, data):
     return sections
 
 
-def _unshackle_parse_descriptions(raw):
+_UNSHACKLE_META_KEYS = {"description", "type", "options", "default", "widget", "note", "sensitive"}
+
+
+def _unshackle_parse_meta_block(lines):
+    meta = {}
+    other = []
+    recognized = False
+    for line in lines:
+        if ":" in line:
+            key, value = line.split(":", 1)
+            key = key.strip().lower()
+            if key == "status":
+                continue
+            if key in _UNSHACKLE_META_KEYS:
+                meta[key] = value.strip()
+                recognized = True
+                continue
+        other.append(line)
+    if not recognized:
+        return {}
+    if "description" not in meta and other:
+        meta["description"] = " ".join(other).strip()
+    if "sensitive" in meta:
+        meta["sensitive"] = meta["sensitive"].strip().lower() in ("true", "yes", "1", "on")
+    else:
+        meta["sensitive"] = False
+    return meta
+
+
+def _unshackle_parse_annotations(raw):
     root = yaml.compose(raw)
     if root is None:
-        return {}
+        return {}, {}
     key_by_line = {}
 
     def collect(node, path):
@@ -7213,6 +7245,7 @@ def _unshackle_parse_descriptions(raw):
     collect(root, "")
 
     descriptions = {}
+    metadata = {}
     pending = []
     for line_no, line in enumerate(raw.splitlines(), start=1):
         stripped = line.strip()
@@ -7223,16 +7256,25 @@ def _unshackle_parse_descriptions(raw):
             if _unshackle_is_section_header(stripped) or _unshackle_is_divider(stripped):
                 pending = []
             else:
-                pending.append(stripped.lstrip("#").strip())
+                body = stripped.lstrip("#").strip()
+                if body.lower().startswith("status:"):
+                    continue
+                pending.append(body)
             continue
         if line_no in key_by_line:
-            text = " ".join(pending).strip()
+            full = key_by_line[line_no]
+            meta = _unshackle_parse_meta_block(pending)
+            if meta:
+                metadata[full] = meta
+                text = meta.get("description", "")
+            else:
+                text = " ".join(pending).strip()
             if text:
-                descriptions[key_by_line[line_no]] = text
+                descriptions[full] = text
             pending = []
         else:
             pending = []
-    return descriptions
+    return descriptions, metadata
 
 
 def load_unshackle_config():
@@ -7246,8 +7288,8 @@ def load_unshackle_config():
     if not isinstance(data, dict):
         raise ValueError("unshackle.yaml moet een YAML-object (mapping) zijn")
     sections = _unshackle_parse_sections(raw, data)
-    descriptions = _unshackle_parse_descriptions(raw)
-    return {"path": str(path), "exists": True, "data": data, "sections": sections, "descriptions": descriptions}
+    descriptions, metadata = _unshackle_parse_annotations(raw)
+    return {"path": str(path), "exists": True, "data": data, "sections": sections, "descriptions": descriptions, "metadata": metadata}
 
 
 def save_unshackle_config(data):
