@@ -428,11 +428,11 @@ function fieldNode(key, value, path, filter) {
   pathEl.className = 'yaml-path';
   pathEl.textContent = full;
   label.append(pathEl);
-  if (path.length === 1 && unshackleDescriptions && unshackleDescriptions[key]) {
+  if (unshackleDescriptions && unshackleDescriptions[key]) {
     const desc = document.createElement('div');
     desc.className = 'yaml-description';
     desc.textContent = unshackleDescriptions[key];
-    wrap.append(desc);
+    field.append(desc);
   }
   const control = document.createElement('div');
   control.className = 'yaml-control yaml-inline';
