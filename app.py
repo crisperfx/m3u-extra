@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.58-dev"
-APP_DISPLAY_VERSION = "2.0.3.58-dev"
+APP_VERSION = "2.0.3.59-dev"
+APP_DISPLAY_VERSION = "2.0.3.59-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -527,6 +527,8 @@ def _read_key_db():
                 updated_at = float(entry.get("updated_at") or time.time())
             except (TypeError, ValueError):
                 updated_at = time.time()
+            pssh = str(entry.get("pssh") or "").strip() or None
+            drm_type = str(entry.get("drm_type") or "").strip().lower() or None
             items.append(
                 {
                     "kid": kid,
@@ -534,6 +536,8 @@ def _read_key_db():
                     "source": clean_key_db_title(entry.get("source")) or "onbekend",
                     "provider": normalize_provider(entry.get("provider")) or "other",
                     "manifest": clean_key_db_manifest(entry.get("manifest")),
+                    "pssh": pssh,
+                    "drm_type": drm_type,
                     "updated_at": updated_at,
                 }
             )
@@ -561,13 +565,15 @@ def _write_key_db(db):
         pass
 
 
-def save_key_pairs(title, pairs, source="onbekend", provider=None, manifest=None):
+def save_key_pairs(title, pairs, source="onbekend", provider=None, manifest=None, pssh=None, drm_type=None):
     title = clean_key_db_title(title)
     if not title or not isinstance(pairs, dict):
         return False
     source = clean_key_db_title(source) or "onbekend"
     provider = normalize_provider(provider) or "other"
     manifest = clean_key_db_manifest(manifest)
+    pssh = str(pssh or "").strip() or None
+    drm_type = str(drm_type or "").strip().lower() or None
     updates = {}
     for raw_kid, raw_key in pairs.items():
         kid = normalize_kid(raw_kid)
@@ -576,6 +582,10 @@ def save_key_pairs(title, pairs, source="onbekend", provider=None, manifest=None
             update = {"key": key, "source": source, "provider": provider, "updated_at": time.time()}
             if manifest:
                 update["manifest"] = manifest
+            if pssh:
+                update["pssh"] = pssh
+            if drm_type:
+                update["drm_type"] = drm_type
             updates[kid] = update
     if not updates:
         return False
@@ -627,8 +637,8 @@ def save_key_pairs(title, pairs, source="onbekend", provider=None, manifest=None
         return changed
 
 
-def save_key_pair(title, kid, key, source="onbekend", provider=None, manifest=None):
-    return save_key_pairs(title, {kid: key}, source, provider, manifest)
+def save_key_pair(title, kid, key, source="onbekend", provider=None, manifest=None, pssh=None, drm_type=None):
+    return save_key_pairs(title, {kid: key}, source, provider, manifest, pssh, drm_type)
 
 
 def save_command_key_pairs(command, title=None, source="onbekend", provider=None, manifest=None):
