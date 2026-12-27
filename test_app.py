@@ -4946,7 +4946,7 @@ class StaticAssetTests(unittest.TestCase):
             "streamz",
         )
         job = app_module.UnshackleJob(
-            ["unshackle", "dl", "NF", "80057281"],
+            ["unshackle", "--debug", "dl", "NF", "80057281"],
             "NF",
             "80057281",
             True,
@@ -6430,6 +6430,7 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
+                "--debug",
                 "dl",
                 "--skip-subtitle-errors",
                 "--remote",
@@ -6452,6 +6453,7 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
+                "--debug",
                 "dl",
                 "-w",
                 "S02E05",
@@ -6659,6 +6661,7 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
+                "--debug",
                 "dl",
                 "-w",
                 "S02E05",
@@ -6704,7 +6707,7 @@ class UnshackleJobTests(unittest.TestCase):
             handle = io.StringIO()
             path_for.return_value.open.return_value = handle
             job = app_module.Job("unshackle dl -al nl --warn-only NF 81446288",
-                                 ["unshackle", "dl", "-al", "nl", "--warn-only", "NF", "81446288"])
+                                 ["unshackle", "--debug", "dl", "-al", "nl", "--warn-only", "NF", "81446288"])
             job.append_log("[webserver] Commando: " + job.command + "\n")
         self.assertTrue(handle.getvalue().startswith("[webserver] Commando: unshackle dl -al nl --warn-only NF 81446288\n"))
         source = inspect.getsource(app_module.Job._run)
@@ -6796,7 +6799,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.37")
+        self.assertEqual(manifest["version"], "2.0.3.40")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -6814,6 +6817,7 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 app_module.UNSHACKLE_BINARY,
+                "--debug",
                 "dl",
                 "--skip-subtitle-errors",
                 "--output",
@@ -7137,7 +7141,7 @@ class UnshackleJobTests(unittest.TestCase):
                 ),
             ):
                 job = app_module.UnshackleJob(
-                    ["/usr/local/bin/unshackle", "dl", "NF", "80218003"], "NF", "80218003", True, True
+                    ["/usr/local/bin/unshackle", "--debug", "dl", "NF", "80218003"], "NF", "80218003", True, True
                 )
                 job._run()
             os.close(read_fd)
@@ -7203,7 +7207,7 @@ class UnshackleJobTests(unittest.TestCase):
                 ),
             ):
                 job = app_module.UnshackleJob(
-                    ["/usr/local/bin/unshackle", "dl", "NF", "80218003"], "NF", "80218003", True, True
+                    ["/usr/local/bin/unshackle", "--debug", "dl", "NF", "80218003"], "NF", "80218003", True, True
                 )
                 job._run()
             os.close(read_fd)
