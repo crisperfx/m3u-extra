@@ -22,7 +22,7 @@
     nl: "nl",
     nld: "nl",
     dut: "nl",
-    "nl-be": "nl",
+    "nl-be": "nl-be",
     en: "en",
     eng: "en",
     fr: "fr",
