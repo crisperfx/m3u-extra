@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.60-dev"
-APP_DISPLAY_VERSION = "2.0.3.60-dev"
+APP_VERSION = "2.0.3.61-dev"
+APP_DISPLAY_VERSION = "2.0.3.61-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2192,7 +2192,11 @@ def has_option(tokens, names):
 
 def probe_argv(argv):
     tokens = list(argv or [])
-    if not has_option(tokens, {"--skip-download"}):
+    if has_option(tokens, {"--list"}):
+        # --list enumerateert tracks zonder download; --skip-download zou de
+        # list-uitvoer kunnen onderdrukken, dus niet toevoegen in list-mode.
+        pass
+    elif not has_option(tokens, {"--skip-download"}):
         tokens.append("--skip-download")
     if has_option(tokens, {"--list"}):
         # --list mode enumerates every available track: drop stream selectors so
@@ -8324,6 +8328,11 @@ def enqueue_job(
         queue = not bool(load_settings().get("auto_start", True))
     if probe_now is None:
         probe_now = queue or has_option(argv, {"--list"})
+    # --list moet altijd als probe draaien (tracklijst opbouwen), dus forceer
+    # de wachtrij-pad ook wanneer auto_start aan staat.
+    if has_option(argv, {"--list"}):
+        queue = True
+        probe_now = True
     with _jobs_lock:
         if not queue:
             active = running_count("ndl")
