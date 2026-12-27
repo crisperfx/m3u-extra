@@ -344,8 +344,12 @@ function matchesFilter(key, fullPath, value, filter) {
   return `${key} ${fullPath} ${typeof value === 'object' ? '' : String(value)}`.toLowerCase().includes(filter);
 }
 
+function yamlDescriptionText(full) {
+  return unshackleDescriptions && unshackleDescriptions[full] ? unshackleDescriptions[full] : null;
+}
+
 function yamlDescription(full) {
-  const text = unshackleDescriptions && unshackleDescriptions[full];
+  const text = yamlDescriptionText(full);
   if (!text) return null;
   const desc = document.createElement('div');
   desc.className = 'group-hint';
@@ -353,7 +357,7 @@ function yamlDescription(full) {
   return desc;
 }
 
-function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd) {
+function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd, descriptionText) {
   const head = document.createElement('div');
   head.className = 'section-head';
   const left = document.createElement('div');
@@ -365,6 +369,12 @@ function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd) {
     pathEl.className = 'yaml-path';
     pathEl.textContent = path.map(String).join('.');
     left.append(pathEl);
+  }
+  if (descriptionText) {
+    const description = document.createElement('span');
+    description.className = 'yaml-heading-desc';
+    description.textContent = descriptionText;
+    left.append(description);
   }
   const actions = document.createElement('div');
   actions.className = 'yaml-actions';
@@ -395,9 +405,7 @@ function fieldNode(key, value, path, filter) {
       .map(([childKey, childValue]) => fieldNode(childKey, childValue, path.concat(childKey), filter))
       .filter(Boolean);
     if (filter && !children.length) return null;
-    wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddField'), () => addMapField(path)));
-    const description = yamlDescription(full);
-    if (description) wrap.append(description);
+    wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddField'), () => addMapField(path), yamlDescriptionText(full)));
     if (!children.length) {
       const empty = document.createElement('div');
       empty.className = 'yaml-empty';
@@ -416,9 +424,7 @@ function fieldNode(key, value, path, filter) {
       .map((item, index) => arrayEntryNode(item, path.concat(index), index, filter))
       .filter(Boolean);
     if (filter && !entries.length) return null;
-    wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddItem'), () => addListItem(path)));
-    const description = yamlDescription(full);
-    if (description) wrap.append(description);
+    wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddItem'), () => addListItem(path), yamlDescriptionText(full)));
     if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'yaml-empty';
@@ -441,8 +447,6 @@ function fieldNode(key, value, path, filter) {
   pathEl.className = 'yaml-path';
   pathEl.textContent = full;
   label.append(pathEl);
-  const description = yamlDescription(full);
-  if (description) field.append(description);
   const control = document.createElement('div');
   control.className = 'yaml-control yaml-inline';
   control.append(scalarControl(value, path, key));
@@ -455,6 +459,8 @@ function fieldNode(key, value, path, filter) {
   }
   row.append(label, control);
   field.append(row);
+  const description = yamlDescription(full);
+  if (description) field.append(description);
   return field;
 }
 

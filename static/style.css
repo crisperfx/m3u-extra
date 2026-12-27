@@ -814,6 +814,7 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .yaml-field-row { border-bottom: 0; padding: 0; gap: 20px; }
 .yaml-label { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .yaml-path { display: block; color: #78869b; font-size: 11px; font-weight: 400; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.yaml-heading-desc { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
 .yaml-control { min-width: 0; }
 .yaml-input, .yaml-select, .yaml-textarea {
   width: 100%;
