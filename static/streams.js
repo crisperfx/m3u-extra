@@ -32,9 +32,14 @@
     const available = (streams && streams.available_streams) || {};
     const sourceFor = (key) => {
       const selected = Array.isArray(streams[key]) ? streams[key] : [];
-      if (selected.length) return selected;
+      const real = selected.filter(
+        (stream) => stream && stream.track != null && String(stream.track).trim() !== ''
+      );
+      if (real.length) return real;
       const avail = Array.isArray(available[key]) ? available[key] : [];
-      return avail;
+      return avail.filter(
+        (stream) => stream && stream.track != null && String(stream.track).trim() !== ''
+      );
     };
     const rows = [];
     GROUPS.forEach(([key, labelKey]) => {

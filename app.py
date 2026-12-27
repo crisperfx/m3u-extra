@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.59-dev"
-APP_DISPLAY_VERSION = "2.0.3.59-dev"
+APP_VERSION = "2.0.3.60-dev"
+APP_DISPLAY_VERSION = "2.0.3.60-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2194,13 +2194,41 @@ def probe_argv(argv):
     tokens = list(argv or [])
     if not has_option(tokens, {"--skip-download"}):
         tokens.append("--skip-download")
+    if has_option(tokens, {"--list"}):
+        # --list mode enumerates every available track: drop stream selectors so
+        # the list is not narrowed down to the originally requested audio/subtitles.
+        for option in STREAM_OPTIONS["audio"] + STREAM_OPTIONS["subtitle"] + STREAM_OPTIONS["video"]:
+            tokens = strip_option(tokens, option)
     has_selectors = any(
         has_option(tokens, set(options)) for options in STREAM_OPTIONS.values()
     )
     if not has_selectors and not has_option(tokens, {"--auto-select"}):
-        for options in STREAM_OPTIONS.values():
-            tokens += [options[0], "all"]
+        if not has_option(tokens, {"--list"}):
+            for options in STREAM_OPTIONS.values():
+                tokens += [options[0], "all"]
     return tokens
+
+
+_LIST_FLAG_RE = re.compile(r"(?<!\S)--list(?!\S)")
+
+
+def strip_list_flag(command):
+    try:
+        tokens = shlex.split(command or "", posix=True)
+    except ValueError:
+        return command
+    return shlex.join([token for token in tokens if token != "--list"])
+
+
+def prepare_real_download(job):
+    if not getattr(job, "list_mode", False):
+        return
+    job.command = strip_list_flag(job.command or "")
+    job.list_mode = False
+    try:
+        job.argv = parse_command(job.command, title_override=job.title_override)
+    except ValueError:
+        pass
 
 
 def manifest_input_pairs(tokens):
@@ -6314,6 +6342,12 @@ class Job:
         self.argv = argv
         self.title_override = title_override
         self.license_auth = None
+        self.list_mode = has_option(self.argv, {"--list"})
+        self.list_selectors = {
+            kind: value
+            for kind, value in stream_selectors(self.argv).items()
+            if value
+        }
         self.key_kids = decryption_key_kids(argv)
         self.key_value_kids = dict.fromkeys(decryption_key_value_kids(argv))
         self.decryption_keys = dict(decryption_key_map(argv))
@@ -6327,7 +6361,7 @@ class Job:
         self.manifest_kids = manifest_kid_map(argv) if self.key_kids else {}
         self.manifest_url = extract_manifest_url(argv)
         self._kid_checks = set()
-        self.needs_stream_selection = bool(probe_streams)
+        self.needs_stream_selection = bool(probe_streams) or self.list_mode
         self.no_matched_streams = False
         self.selected_streams_seen = False
         self.auto_selection_retry = False
@@ -6559,6 +6593,7 @@ class Job:
         threading.Thread(target=self._run, daemon=True, name=f"job-{self.id}").start()
 
     def start(self):
+        prepare_real_download(self)
         with _jobs_lock:
             if self.status != "queued":
                 return False
@@ -6604,6 +6639,7 @@ class Job:
             setattr(self.streams, kind, [dict(item) for item in chosen])
 
     def update_streams(self, selectors, external_subtitles=None):
+        prepare_real_download(self)
         selectors = dict(selectors)
         if load_settings().get("avoid_dv_video", True):
             swapped = prefer_non_dv_selectors(
@@ -6657,6 +6693,30 @@ class Job:
                 self.status = "queued"
                 self.phase = "queued"
         return self.info()
+
+    def _apply_list_selectors(self):
+        if not self.list_mode or not self.list_selectors:
+            return
+        available = self.streams.available
+        for kind in ("video", "audio", "subtitle"):
+            selector = self.list_selectors.get(kind)
+            if not selector:
+                continue
+            text = str(selector).strip().lower()
+            if text.startswith("for=all"):
+                continue
+            wanted = set(code.strip() for code in text.split(",") if code.strip())
+            pool = available.get(kind) or list(getattr(self.streams, kind))
+            chosen = []
+            for item in pool:
+                haystack = " ".join(
+                    str(item.get(field) or "")
+                    for field in ("language_code", "language", "name", "details")
+                ).lower()
+                if any(code in haystack for code in wanted):
+                    chosen.append(item)
+            if chosen:
+                setattr(self.streams, kind, [dict(item) for item in chosen])
 
     def _run(self):
         self.started = time.time()
@@ -6737,6 +6797,8 @@ class Job:
                                         self.detail = "Enige beschikbare audiotrack automatisch geselecteerd."
                                     except ValueError:
                                         pass
+                        if self.list_mode:
+                            self._apply_list_selectors()
                         self.status = "needs_selection"
                     else:
                         if missing_audio_selection:
@@ -8261,7 +8323,7 @@ def enqueue_job(
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
     if probe_now is None:
-        probe_now = queue
+        probe_now = queue or has_option(argv, {"--list"})
     with _jobs_lock:
         if not queue:
             active = running_count("ndl")
@@ -9116,6 +9178,7 @@ def pump_queue_once(kind="ndl"):
                     job.needs_stream_selection = False
                     job.status = "running"
                     job.phase = "initialiseren"
+                    prepare_real_download(job)
                     capacity -= 1
                     to_start.append(job)
             remaining = queued_count(kind)
