@@ -430,7 +430,7 @@ function fieldNode(key, value, path, filter) {
   label.append(pathEl);
   if (unshackleDescriptions && unshackleDescriptions[key]) {
     const desc = document.createElement('div');
-    desc.className = 'yaml-description';
+    desc.className = 'group-hint';
     desc.textContent = unshackleDescriptions[key];
     field.append(desc);
   }
