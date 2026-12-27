@@ -136,7 +136,7 @@ COPY templates/ ./templates/
 COPY static/ ./static/
 
 RUN pip install --no-cache-dir ruamel.yaml
- && chmod 0755 /usr/local/bin/start-app.sh
+RUN chmod 0755 /usr/local/bin/start-app.sh
 
 EXPOSE 8000 7681
 

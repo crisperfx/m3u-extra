@@ -6734,7 +6734,6 @@ class Job:
                         else:
                             self.status = "done" if self.returncode == 0 else "failed"
                         write_archived_info(self)
-                            write_archived_info(self)
                         retry_for_selection = bool(
                             self.status == "failed"
                             and (self.no_matched_streams or missing_audio_selection)
