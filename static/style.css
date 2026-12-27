@@ -812,6 +812,8 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .yaml-fields { padding: 4px 17px 12px; }
 .yaml-field { border-bottom: 1px solid #222b3a; padding: 13px 0; }
 .yaml-field-row { border-bottom: 0; padding: 0; gap: 20px; }
+.yaml-field-row.has-delete { grid-template-columns: minmax(160px, .8fr) minmax(220px, 1.2fr) auto; }
+.yaml-field-row.has-delete > .yaml-btn { justify-self: end; }
 .yaml-label { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .yaml-path { display: block; color: #78869b; font-size: 11px; font-weight: 400; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .yaml-heading-desc { display: block; color: var(--muted); font-size: 12px; margin-top: 4px; }
@@ -865,6 +867,8 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
   .side-label, .side-bottom { display: none; }
   .config-main { padding: 20px 14px 45px; }
   .option-item, .yaml-field-row { grid-template-columns: 1fr; gap: 7px; }
+  .yaml-field-row.has-delete { grid-template-columns: 1fr; }
+  .yaml-field-row.has-delete > .yaml-btn { justify-self: start; }
   .config-topbar { align-items: flex-start; flex-direction: column; }
   .top-actions { width: 100%; }
 }

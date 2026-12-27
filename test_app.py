@@ -5296,6 +5296,8 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('crisperfx.yamlSecretNoticeDismissed', js)
         self.assertIn('yaml-heading-desc', js)
         self.assertIn("yamlDescriptionText(full)", js)
+        self.assertIn("row.classList.add('has-delete')", js)
+        self.assertIn('.yaml-field-row.has-delete', css)
         self.assertIn("field.append(row);\n  const description = yamlDescription(full)", js)
         self.assertLess(html.index('id="yamlSearch"'), html.index('id="yamlWorkspace"'))
         self.assertNotIn('id="appStats"', html)

@@ -450,7 +450,7 @@ function fieldNode(key, value, path, filter) {
   const control = document.createElement('div');
   control.className = 'yaml-control yaml-inline';
   control.append(scalarControl(value, path, key));
-  if (path.length > 1) {
+  if (path.length > 1 && type === 'boolean') {
     control.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
       pathDelete(unshackleData, path);
       markUnshackleDirty();
@@ -458,6 +458,14 @@ function fieldNode(key, value, path, filter) {
     }));
   }
   row.append(label, control);
+  if (path.length > 1 && type !== 'boolean') {
+    row.classList.add('has-delete');
+    row.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
+      pathDelete(unshackleData, path);
+      markUnshackleDirty();
+      renderUnshackleEditor();
+    }));
+  }
   field.append(row);
   const description = yamlDescription(full);
   if (description) field.append(description);
