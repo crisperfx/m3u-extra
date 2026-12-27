@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.35-dev"
-APP_DISPLAY_VERSION = "2.0.3.35-dev"
+APP_VERSION = "2.0.3.36-dev"
+APP_DISPLAY_VERSION = "2.0.3.36-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6733,6 +6733,8 @@ class Job:
                             self.status = "failed"
                         else:
                             self.status = "done" if self.returncode == 0 else "failed"
+                        write_archived_info(self)
+                            write_archived_info(self)
                         retry_for_selection = bool(
                             self.status == "failed"
                             and (self.no_matched_streams or missing_audio_selection)
@@ -7914,6 +7916,7 @@ class UnshackleJob(Job):
                 if self.returncode == 0:
                     self.apply_unshackle_tags()
                     self.status = "done"
+                    write_archived_info(self)
                     self.phase = "klaar"
                     self.progress = 100
                 else:
