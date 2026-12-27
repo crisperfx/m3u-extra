@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.62-dev"
-APP_DISPLAY_VERSION = "2.0.3.62-dev"
+APP_VERSION = "2.0.3.63-dev"
+APP_DISPLAY_VERSION = "2.0.3.63-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8348,8 +8348,14 @@ def enqueue_job(
             job.status = "running"
             job.phase = "initialiseren"
         elif probe_now:
-            job.status = "running"
-            job.phase = "streams controleren"
+            if has_option(argv, {"--list"}):
+                # --list job wordt als probe gelanceerd door pump_queue_once,
+                # niet direct hier. Blijft op "queued" met needs_stream_selection.
+                job.status = "queued"
+                job.phase = "streams controleren"
+            else:
+                job.status = "running"
+                job.phase = "streams controleren"
         _jobs[job.id] = job
         job.license_auth = license_auth
         detected = detect_provider(
@@ -8468,7 +8474,14 @@ def enqueue_job(
     if not queue:
         job.launch()
     elif probe_now:
-        job.run_probe()
+        if has_option(argv, {"--list"}):
+            # --list probe draait direct in de achtergrond (niet-blocking),
+            # zodat de tracklijst meteen beschikbaar is voor stream-edit.
+            threading.Thread(
+                target=job.run_probe, daemon=True, name=f"job-{job.id}-probe"
+            ).start()
+        else:
+            job.run_probe()
     return job
 
 
@@ -9184,10 +9197,9 @@ def pump_queue_once(kind="ndl"):
                         and getattr(job, "auto_selection_retry", False)
                     ):
                         continue
-                    # --list jobs wachten op stream-selectie via de editor
-                    # (update_streams verwijdert --list en zet op queued);
-                    # lanceren niet als directe download.
                     if getattr(job, "list_mode", False):
+                        # --list wordt al als probe gelanceerd bij enqueue_job;
+                        # pump_queue_once slaat het over (dubbele lancering voorkomen).
                         continue
                     job.needs_stream_selection = False
                     job.status = "running"
