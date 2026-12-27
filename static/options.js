@@ -104,6 +104,16 @@ const yamlAdvancedEl = document.getElementById('yamlAdvanced');
 const yamlSearchEl = document.getElementById('yamlSearch');
 const yamlSectionNavEl = document.getElementById('yamlSectionNav');
 const reloadUnshackleBtn = document.getElementById('reloadUnshackleConfig');
+const yamlAddBackdrop = document.getElementById('yamlAddBackdrop');
+const yamlAddBlocksEl = document.getElementById('yamlAddBlocks');
+const yamlAddPathEl = document.getElementById('yamlAddPath');
+const yamlAddDescriptionEl = document.getElementById('yamlAddDescription');
+const yamlAddMetaEl = document.getElementById('yamlAddMeta');
+const yamlAddControlEl = document.getElementById('yamlAddControl');
+const yamlAddNoteEl = document.getElementById('yamlAddNote');
+const yamlAddConfirmBtn = document.getElementById('yamlAddConfirm');
+const yamlAddCancelBtn = document.getElementById('yamlAddCancel');
+const yamlAddCloseBtn = document.getElementById('yamlAddClose');
 let activeOptionsTab = 'app';
 
 function labelize(value) {
@@ -173,6 +183,10 @@ let unshackleSaveTimer = null;
 let unshackleActive = '__overview';
 let unshackleQuery = '';
 let yamlAdvanced = false;
+let yamlAddTarget = '';
+let yamlAddBlocks = [];
+let yamlAddSelected = null;
+let yamlAddDraft = null;
 
 function showUnshackleSaved() {
   if (!unshackleSavedEl) return;
@@ -972,22 +986,287 @@ function promptType(defaultType = 'string') {
   return 'string';
 }
 
-function addMapField(path) {
-  const target = pathGet(unshackleData, path);
-  if (!isPlainObject(target)) return;
-  const name = window.prompt(T('options.yamlKeyPrompt'));
-  if (name === null) return;
-  const key = name.trim();
-  if (!key) return;
-  if (Object.prototype.hasOwnProperty.call(target, key)) {
-    window.alert(T('options.yamlKeyExists'));
+function yamlAvailableBlocks(targetPath) {
+  const prefix = targetPath ? `${targetPath}.` : '';
+  return Object.keys(unshackleMetadata)
+    .filter(full => full.startsWith(prefix) && full !== targetPath)
+    .filter(full => pathGet(unshackleData, full.split('.')) === undefined)
+    .map(full => ({ full, meta: unshackleMetadata[full] }))
+    .sort((a, b) => a.full.localeCompare(b.full));
+}
+
+function yamlBlockMetaLine(meta) {
+  const bits = [];
+  if (meta.widget) bits.push(String(meta.widget));
+  if (meta.type) bits.push(String(meta.type));
+  const options = Array.isArray(meta.options_list) ? meta.options_list : parseYamlOptionList(meta.options);
+  if (options && options.length) bits.push(`${options.length} options`);
+  return bits.join(' · ');
+}
+
+function yamlRenderBlockList() {
+  yamlAddBlocksEl.textContent = '';
+  if (!yamlAddBlocks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'yaml-empty';
+    empty.textContent = T('options.yamlNoBlocks');
+    yamlAddBlocksEl.append(empty);
     return;
   }
-  const type = promptType('string');
-  if (type === null) return;
-  target[key] = defaultForType(type);
+  const groups = new Map();
+  yamlAddBlocks.forEach(block => {
+    const rest = block.full.slice(yamlAddTarget.length + 1).split('.');
+    const group = rest[0] || '';
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(block);
+  });
+  Array.from(groups.keys()).sort().forEach(group => {
+    const header = document.createElement('div');
+    header.className = 'yaml-block-group';
+    header.textContent = group;
+    yamlAddBlocksEl.append(header);
+    groups.get(group).forEach(block => {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'yaml-block-item' + (yamlAddSelected && yamlAddSelected.full === block.full ? ' active' : '');
+      const key = document.createElement('span');
+      key.className = 'yaml-block-key';
+      key.textContent = block.full.slice(yamlAddTarget.length + 1);
+      const desc = document.createElement('span');
+      desc.className = 'yaml-block-desc';
+      desc.textContent = block.meta.description || '';
+      const meta = document.createElement('span');
+      meta.className = 'yaml-block-meta';
+      meta.textContent = yamlBlockMetaLine(block.meta);
+      item.append(key, desc, meta);
+      item.addEventListener('click', () => {
+        yamlAddSelected = block;
+        yamlAddBlocksEl.querySelectorAll('.yaml-block-item').forEach(el => el.classList.remove('active'));
+        item.classList.add('active');
+        renderYamlAddForm();
+      });
+      yamlAddBlocksEl.append(item);
+    });
+  });
+}
+
+function renderYamlAddForm() {
+  if (!yamlAddSelected) {
+    yamlAddPathEl.textContent = '';
+    yamlAddDescriptionEl.textContent = '';
+    yamlAddMetaEl.textContent = '';
+    yamlAddControlEl.textContent = '';
+    yamlAddNoteEl.hidden = true;
+    if (yamlAddConfirmBtn) yamlAddConfirmBtn.disabled = true;
+    return;
+  }
+  const block = yamlAddSelected;
+  const meta = block.meta;
+  yamlAddPathEl.textContent = block.full;
+  yamlAddDescriptionEl.textContent = meta.description || '';
+  const options = Array.isArray(meta.options_list) ? meta.options_list : parseYamlOptionList(meta.options);
+  const bits = [];
+  if (meta.type) bits.push(`${T('options.yamlType')}: ${meta.type}`);
+  if (meta.widget) bits.push(`${T('options.yamlWidget')}: ${meta.widget}`);
+  if (options && options.length) bits.push(`${T('options.yamlOptions')}: ${options.map(String).join(', ')}`);
+  if (meta.default !== undefined && meta.default !== '') bits.push(`${T('options.yamlDefault')}: ${meta.default}`);
+  yamlAddMetaEl.textContent = bits.join(' · ');
+  yamlAddNoteEl.textContent = meta.note || '';
+  yamlAddNoteEl.hidden = !meta.note;
+  yamlAddDraft = yamlAddValueControl(meta);
+  yamlAddControlEl.textContent = '';
+  yamlAddControlEl.append(yamlAddDraft.root);
+  if (yamlAddConfirmBtn) yamlAddConfirmBtn.disabled = false;
+}
+
+function yamlAddValueControl(meta) {
+  const widget = String(meta.widget || '').toLowerCase();
+  const options = Array.isArray(meta.options_list) ? meta.options_list : parseYamlOptionList(meta.options);
+  const fallback = yamlDefaultValue(meta.default);
+  const draft = { value: fallback };
+  const root = document.createElement('div');
+  root.className = 'yaml-add-control';
+  const set = value => { draft.value = value; };
+
+  const combobox = () => {
+    const wrap = document.createElement('div');
+    wrap.className = 'yaml-combo';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'yaml-input';
+    input.value = draft.value === undefined || draft.value === null ? '' : String(draft.value);
+    input.autocomplete = 'off';
+    const list = document.createElement('datalist');
+    const id = `yaml-add-datalist-${Math.random().toString(36).slice(2)}`;
+    input.setAttribute('list', id);
+    yamlSuggestions(meta).forEach(suggestion => {
+      const option = document.createElement('option');
+      option.value = suggestion;
+      list.append(option);
+    });
+    input.addEventListener('input', () => set(input.value));
+    wrap.append(input, list);
+    root.append(wrap);
+  };
+
+  if (widget === 'select' && options && options.length) {
+    const select = document.createElement('select');
+    select.className = 'yaml-select';
+    let matched = options.find(option => option === fallback);
+    if (!matched && draft.value !== undefined && options.find(option => option === draft.value)) matched = draft.value;
+    options.forEach((option, index) => {
+      const element = document.createElement('option');
+      element.value = String(index);
+      element.textContent = String(option);
+      element.selected = Boolean(matched !== undefined && option === matched);
+      select.append(element);
+    });
+    if (!matched) {
+      const custom = document.createElement('option');
+      custom.value = String(options.length);
+      custom.textContent = draft.value === undefined || draft.value === null ? '' : String(draft.value);
+      custom.selected = true;
+      select.append(custom);
+    }
+    select.addEventListener('change', () => {
+      const index = Number(select.value);
+      set(index < options.length ? options[index] : draft.value);
+    });
+    root.append(select);
+  } else if (widget === 'combobox' || (widget === 'select' && (!options || !options.length))) {
+    combobox();
+  } else if (widget === 'toggle' && (typeof fallback === 'boolean' || String(meta.type || '').includes('boolean'))) {
+    const label = document.createElement('label');
+    label.className = 'yaml-inline';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'toggle';
+    input.checked = draft.value === true;
+    input.addEventListener('change', () => set(input.checked));
+    label.append(input);
+    root.append(label);
+  } else if (widget === 'password' || meta.sensitive === true) {
+    const wrap = document.createElement('div');
+    wrap.className = 'yaml-secret';
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.className = 'yaml-input';
+    input.value = meta.sensitive === true ? '' : String(draft.value === undefined || draft.value === null ? '' : draft.value);
+    input.autocomplete = 'off';
+    input.addEventListener('input', () => set(input.value));
+    const reveal = makeButton(T('options.yamlShow'), 'btn subtle tiny yaml-btn', () => {
+      input.type = input.type === 'password' ? 'text' : 'password';
+      reveal.textContent = input.type === 'password' ? T('options.yamlShow') : T('options.yamlHide');
+    });
+    wrap.append(input, reveal);
+    root.append(wrap);
+  } else if (widget === 'number') {
+    const wrap = document.createElement('div');
+    wrap.className = 'yaml-number';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'yaml-input';
+    const numeric = Number(draft.value);
+    input.value = String(Number.isFinite(numeric) ? numeric : '');
+    const min = meta.min !== undefined ? Number(meta.min) : null;
+    const max = meta.max !== undefined ? Number(meta.max) : null;
+    if (Number.isFinite(min)) input.min = String(min);
+    if (Number.isFinite(max)) input.max = String(max);
+    input.addEventListener('change', () => {
+      const raw = input.value.trim();
+      if (raw === '') { set(''); return; }
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) { input.value = String(draft.value ?? ''); return; }
+      let resolved = parsed;
+      if (Number.isFinite(min) && resolved < min) resolved = min;
+      if (Number.isFinite(max) && resolved > max) resolved = max;
+      set(resolved);
+      input.value = String(resolved);
+    });
+    wrap.append(input);
+    if (meta.unit) {
+      const unit = document.createElement('span');
+      unit.className = 'yaml-unit';
+      unit.textContent = meta.unit;
+      wrap.append(unit);
+    }
+    root.append(wrap);
+  } else if (widget === 'map' || widget === 'group') {
+    const empty = document.createElement('div');
+    empty.className = 'yaml-empty';
+    empty.textContent = T('options.yamlEmptyContainer');
+    root.append(empty);
+    draft.value = {};
+  } else if (widget === 'list' || widget === 'repeater') {
+    const empty = document.createElement('div');
+    empty.className = 'yaml-empty';
+    empty.textContent = T('options.yamlEmptyContainer');
+    root.append(empty);
+    draft.value = [];
+  } else {
+    const str = draft.value === undefined || draft.value === null ? '' : String(draft.value);
+    const isMultiline = str.length > 100 || str.includes('\n');
+    const input = document.createElement(isMultiline ? 'textarea' : 'input');
+    if (!isMultiline) input.type = 'text';
+    input.className = isMultiline ? 'yaml-textarea' : 'yaml-input';
+    input.spellcheck = false;
+    input.value = str;
+    input.addEventListener('input', () => set(input.value));
+    root.append(input);
+  }
+  return { root, getValue: () => cloneValue(draft.value) };
+}
+
+function yamlEnsurePath(root, segments) {
+  let cur = root;
+  for (const segment of segments) {
+    const value = cur[segment];
+    if (value === undefined || value === null) {
+      cur[segment] = {};
+      cur = cur[segment];
+    } else if (isPlainObject(value)) {
+      cur = value;
+    } else {
+      return null;
+    }
+  }
+  return cur;
+}
+
+function openYamlAddModal(targetPath) {
+  yamlAddTarget = targetPath || '';
+  yamlAddBlocks = yamlAvailableBlocks(yamlAddTarget);
+  yamlAddSelected = yamlAddBlocks[0] || null;
+  yamlRenderBlockList();
+  renderYamlAddForm();
+  if (yamlAddBackdrop) yamlAddBackdrop.hidden = false;
+  document.body.classList.add('yaml-modal-open');
+  if (yamlAddConfirmBtn) yamlAddConfirmBtn.disabled = !yamlAddSelected;
+  const first = yamlAddBlocksEl.querySelector('.yaml-block-item');
+  if (first) first.focus();
+}
+
+function closeYamlAddModal() {
+  if (!yamlAddBackdrop || yamlAddBackdrop.hidden) return;
+  yamlAddBackdrop.hidden = true;
+  document.body.classList.remove('yaml-modal-open');
+  yamlAddSelected = null;
+  yamlAddDraft = null;
+}
+
+function confirmYamlAdd() {
+  if (!yamlAddSelected || !yamlAddDraft) return;
+  const segments = yamlAddSelected.full.split('.');
+  const parent = yamlEnsurePath(unshackleData, segments.slice(0, -1));
+  if (parent === null) return;
+  pathSet(unshackleData, segments, yamlAddDraft.getValue());
   markUnshackleDirty();
   renderUnshackleEditor();
+  closeYamlAddModal();
+}
+
+function addMapField(path) {
+  openYamlAddModal(path.join('.'));
 }
 
 function addListItem(path) {
@@ -1065,6 +1344,17 @@ async function saveUnshackleConfig() {
 
 if (reloadUnshackleBtn) reloadUnshackleBtn.addEventListener('click', () => loadUnshackleConfig(true));
 if (saveUnshackleBtn) saveUnshackleBtn.addEventListener('click', saveUnshackleConfig);
+if (yamlAddBackdrop) {
+  yamlAddBackdrop.addEventListener('mousedown', event => {
+    if (event.target === yamlAddBackdrop) closeYamlAddModal();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !yamlAddBackdrop.hidden) closeYamlAddModal();
+  });
+}
+if (yamlAddCancelBtn) yamlAddCancelBtn.addEventListener('click', closeYamlAddModal);
+if (yamlAddCloseBtn) yamlAddCloseBtn.addEventListener('click', closeYamlAddModal);
+if (yamlAddConfirmBtn) yamlAddConfirmBtn.addEventListener('click', confirmYamlAdd);
 if (yamlSearchEl) {
   yamlSearchEl.addEventListener('input', () => {
     unshackleQuery = yamlSearchEl.value.trim().toLowerCase();

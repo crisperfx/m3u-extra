@@ -5294,6 +5294,9 @@ class StaticAssetTests(unittest.TestCase):
         self.assertNotIn('id="yamlStatus"', html)
         self.assertIn('id="yamlSecretDismiss"', html)
         self.assertIn('id="yamlAdvanced"', html)
+        self.assertIn('id="yamlAddBackdrop"', html)
+        self.assertIn('id="yamlAddBlocks"', html)
+        self.assertIn('id="yamlAddControl"', html)
         self.assertIn('options.yamlAdvanced', html)
         self.assertIn('crisperfx.yamlSecretNoticeDismissed', js)
         self.assertIn('yaml-heading-desc', js)
@@ -5306,6 +5309,12 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('yamlNumberControl', js)
         self.assertIn('yamlUrlControl', js)
         self.assertIn('yamlTemplateControl', js)
+        self.assertIn('openYamlAddModal', js)
+        self.assertIn('yamlAddValueControl', js)
+        self.assertIn('yamlAvailableBlocks', js)
+        self.assertIn('yamlEnsurePath', js)
+        self.assertIn('yamlRenderBlockList', js)
+        self.assertNotIn("window.prompt(T('options.yamlKeyPrompt')", js)
         self.assertIn("yamlAdvanced = localStorage.getItem('crisperfx.yamlAdvanced')", js)
         self.assertIn('return yamlPasswordControl(value, path)', js)
         self.assertIn("yamlDescriptionText(full)", js)
@@ -5315,6 +5324,8 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('.yaml-list-actions', css)
         self.assertIn('.yaml-unit', css)
         self.assertIn('.yaml-combo', css)
+        self.assertIn('.yaml-modal', css)
+        self.assertIn('.yaml-block-item', css)
         self.assertIn('.yaml-note', css)
         self.assertIn("field.append(row);\n  const description = yamlDescription(full)", js)
         self.assertLess(html.index('id="yamlSearch"'), html.index('id="yamlWorkspace"'))
@@ -5355,6 +5366,10 @@ class StaticAssetTests(unittest.TestCase):
             "options.yamlWidget",
             "options.yamlReset",
             "options.yamlInvalidUrl",
+            "options.yamlAddTitle",
+            "options.yamlValue",
+            "options.yamlNoBlocks",
+            "options.yamlEmptyContainer",
             "options.unshackleHint",
         ):
             self.assertEqual(i18n.count(f"'{key}':"), 3)

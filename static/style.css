@@ -842,6 +842,105 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .yaml-template .yaml-btn { white-space: nowrap; }
 .yaml-list-actions { display: flex; align-items: center; gap: 6px; }
 .yaml-note { color: #cbd5e5; font-size: 12px; margin-top: 6px; padding: 8px 10px; border-left: 2px solid #3b4659; background: #0f1520; border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
+.yaml-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 10, 16, .72);
+}
+.yaml-modal-backdrop[hidden] { display: none; }
+.yaml-modal {
+  width: min(920px, 100%);
+  max-height: min(82vh, 760px);
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  overflow: hidden;
+  background: #121722;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+}
+.yaml-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 17px;
+  background: #151c28;
+  border-bottom: 1px solid var(--line);
+}
+.yaml-modal-head h3 { margin: 0; font-size: 14px; }
+.yaml-modal-body {
+  display: grid;
+  grid-template-columns: minmax(240px, .85fr) 1.15fr;
+  min-height: 0;
+  overflow: hidden;
+}
+.yaml-block-list {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 10px;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+.yaml-block-group {
+  position: sticky;
+  top: 0;
+  padding: 8px 2px 4px;
+  background: #121722;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.yaml-block-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 9px 10px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.yaml-block-item:hover { background: #172033; }
+.yaml-block-item.active { border-color: var(--accent); background: #1a2436; }
+.yaml-block-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #cbd5e5; }
+.yaml-block-desc { font-size: 12px; color: var(--muted); }
+.yaml-block-meta { font-size: 11px; color: #78869b; }
+.yaml-modal-form {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 16px 17px;
+  overflow: auto;
+}
+.yaml-modal-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #78869b; overflow-wrap: anywhere; }
+.yaml-modal-desc { font-size: 13px; }
+.yaml-modal-meta { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.yaml-modal-label { font-size: 12px; color: var(--muted); }
+.yaml-modal-note { font-size: 12px; color: #cbd5e5; padding: 8px 10px; border-left: 2px solid #3b4659; background: #0f1520; border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
+.yaml-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 17px;
+  background: #151c28;
+  border-top: 1px solid var(--line);
+}
+.yaml-add-control { min-width: 0; }
+@media (max-width: 760px) {
+  .yaml-modal-body { grid-template-columns: 1fr; }
+  .yaml-block-list { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
+}
 .yaml-list { display: grid; gap: 10px; padding: 12px 17px; }
 .yaml-list-item {
   border: 1px solid #2a3547;

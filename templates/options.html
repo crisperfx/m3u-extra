@@ -195,6 +195,29 @@
               </div>
             </div>
           </section>
+          <div class="yaml-modal-backdrop" id="yamlAddBackdrop" hidden>
+            <div class="yaml-modal" role="dialog" aria-modal="true" aria-labelledby="yamlAddTitle">
+              <div class="yaml-modal-head">
+                <h3 id="yamlAddTitle" data-i18n="options.yamlAddTitle">Add block</h3>
+                <button type="button" class="notice-close" id="yamlAddClose" aria-label="Close">×</button>
+              </div>
+              <div class="yaml-modal-body">
+                <div class="yaml-block-list" id="yamlAddBlocks" role="listbox" aria-label="Blocks"></div>
+                <div class="yaml-modal-form">
+                  <div class="yaml-modal-path" id="yamlAddPath"></div>
+                  <div class="yaml-modal-desc" id="yamlAddDescription"></div>
+                  <div class="yaml-modal-meta" id="yamlAddMeta"></div>
+                  <label class="yaml-modal-label" for="yamlAddControl" data-i18n="options.yamlValue">Value</label>
+                  <div id="yamlAddControl"></div>
+                  <div class="yaml-modal-note" id="yamlAddNote" hidden></div>
+                </div>
+              </div>
+              <div class="yaml-modal-foot">
+                <button type="button" class="btn subtle" id="yamlAddCancel" data-i18n="action.cancel">Cancel</button>
+                <button type="button" class="btn primary" id="yamlAddConfirm" data-i18n="options.yamlAddTitle">Add block</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
