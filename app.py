@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.63-dev"
-APP_DISPLAY_VERSION = "2.0.3.63-dev"
+APP_VERSION = "2.0.3.64-dev"
+APP_DISPLAY_VERSION = "2.0.3.64-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7581,6 +7581,9 @@ def unshackle_tokens(command):
     if executable not in ("unshackle", "unshackle.exe"):
         raise ValueError("Geen unshackle-commando")
     index += 1
+    # Voorliggende opties (bijv. --debug, --list) overslaan tot 'dl' subcommando.
+    while index < len(tokens) and tokens[index].startswith("-") and tokens[index] != "--":
+        index += 1
     if index >= len(tokens) or tokens[index].lower() != "dl":
         raise ValueError("unshackle-commando moet 'dl' bevatten")
     return tokens[index + 1 :]
@@ -7605,8 +7608,9 @@ def parse_unshackle_command(command):
     )
     set_flags = {"--remote": "remote", "--local-proxy": "local_proxy"}
     ignored_value_flags = {"--output", "--save-dir"}
-    ignored_set_flags = {"--skip-subtitle-errors", "--no-folder"}
+    ignored_set_flags = {"--skip-subtitle-errors", "--no-folder", "--debug"}
     values = {}
+    list_mode = False
     positionals = []
     index = 0
     while index < len(tokens):
@@ -7634,6 +7638,10 @@ def parse_unshackle_command(command):
             values[set_flags[token]] = True
             index += 1
             continue
+        if token == "--list":
+            list_mode = True
+            index += 1
+            continue
         if token in ignored_set_flags:
             index += 1
             continue
@@ -7654,7 +7662,7 @@ def parse_unshackle_command(command):
         index += 1
     if len(positionals) < 2:
         raise ValueError("unshackle-commando moet service en titel bevatten")
-    return {
+    result = {
         "service": positionals[0],
         "title": " ".join(positionals[1:]),
         "remote": values.get("remote"),
@@ -7665,6 +7673,9 @@ def parse_unshackle_command(command):
         "quality": values.get("quality"),
         "display_title": values.get("display_title"),
     }
+    if list_mode:
+        result["list_mode"] = True
+    return result
 
 
 def build_unshackle_argv(
@@ -7732,6 +7743,7 @@ class UnshackleJob(Job):
         video_bitrate=None,
         display_title=None,
         provider=None,
+        list_mode=False,
     ):
         display_title = clean_display_title(display_title)
         if not display_title:
@@ -7758,10 +7770,13 @@ class UnshackleJob(Job):
             "quality": quality,
             "video_bitrate": video_bitrate,
             "display_title": display_title,
+            "list_mode": list_mode,
         }
         self.title = display_title
         self.title_override = display_title
-        self.needs_stream_selection = False
+        self.list_mode = list_mode or self.list_mode
+        if not self.list_mode:
+            self.needs_stream_selection = False
         self.key_kids = set()
         self.key_value_kids = {}
         self.manifest_kids = {}
@@ -8147,11 +8162,17 @@ class UnshackleJob(Job):
             self.returncode = self.proc.wait()
             if self.status != "cancelled":
                 if self.returncode == 0:
-                    self.apply_unshackle_tags()
-                    self.status = "done"
-                    write_archived_info(self)
-                    self.phase = "klaar"
-                    self.progress = 100
+                    if self.list_mode:
+                        # --list probe: tracklijst is opgebouwd, wacht op selectie.
+                        self.status = "needs_selection"
+                        self.phase = "streams controleren"
+                        self.progress = None
+                    else:
+                        self.apply_unshackle_tags()
+                        self.status = "done"
+                        write_archived_info(self)
+                        self.phase = "klaar"
+                        self.progress = 100
                 else:
                     self.status = "failed"
                     self.phase = "gefaald"
@@ -8190,6 +8211,7 @@ def enqueue_unshackle_job(
     quality=None,
     video_bitrate=None,
     display_title=None,
+    list_mode=False,
 ):
     argv = build_unshackle_argv(
         service,
@@ -8202,6 +8224,8 @@ def enqueue_unshackle_job(
         quality=quality,
         video_bitrate=video_bitrate,
     )
+    if list_mode:
+        argv.append("--list")
     service = str(service or "").strip()
     title = str(title or "").strip()
     remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
@@ -8210,6 +8234,10 @@ def enqueue_unshackle_job(
         remote = True
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
+    # --list draait altijd als probe in de wachtrij (tracklijst opslaan),
+    # dus forceer queue-pad en start niet direct.
+    if list_mode:
+        queue = True
     with _jobs_lock:
         if not queue and running_count("ndl") >= MAX_CONCURRENT:
             return None
@@ -8226,10 +8254,15 @@ def enqueue_unshackle_job(
             video_bitrate=video_bitrate,
             display_title=display_title,
             provider=UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()),
+            list_mode=list_mode,
         )
         if not queue:
             job.status = "running"
             job.phase = "initialiseren"
+        elif list_mode:
+            job.status = "queued"
+            job.phase = "streams controleren"
+            job.needs_stream_selection = True
         _jobs[job.id] = job
     try:
         write_archived_info(job)
