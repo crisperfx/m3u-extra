@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.65-dev"
-APP_DISPLAY_VERSION = "2.0.3.65-dev"
+APP_VERSION = "2.0.3.66-dev"
+APP_DISPLAY_VERSION = "2.0.3.66-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8224,8 +8224,12 @@ def enqueue_unshackle_job(
         quality=quality,
         video_bitrate=video_bitrate,
     )
-    if list_mode:
+    service_upper = str(service or "").strip().upper()
+    # --list alleen wanneer de taak naar de wachtrij gaat (auto_start uit),
+    # zodat de tracklijst eerst wordt opgesomd (dry-run) voor stream-edit.
+    if (service_upper in ("NF", "AMZN") or list_mode) and queue:
         argv.append("--list")
+        list_mode = True
     service = str(service or "").strip()
     title = str(title or "").strip()
     remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
