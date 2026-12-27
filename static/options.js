@@ -164,6 +164,7 @@ const saveUnshackleBtn = document.getElementById('saveUnshackleConfig');
 const secretKey = /(api[_-]?key|token|secret|password|passwd|credential|username|client[_-]?id)/i;
 let unshackleSections = [];
 let unshackleData = {};
+let unshackleLoaded = false;
 let unshackleSaveTimer = null;
 let unshackleActive = '__overview';
 let unshackleQuery = '';
