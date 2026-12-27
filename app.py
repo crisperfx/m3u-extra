@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.66-dev"
-APP_DISPLAY_VERSION = "2.0.3.66-dev"
+APP_VERSION = "2.0.3.67-dev"
+APP_DISPLAY_VERSION = "2.0.3.67-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -2202,7 +2202,7 @@ def probe_argv(argv):
         # --list mode enumerates every available track: drop stream selectors so
         # the list is not narrowed down to the originally requested audio/subtitles.
         for option in STREAM_OPTIONS["audio"] + STREAM_OPTIONS["subtitle"] + STREAM_OPTIONS["video"]:
-            tokens = strip_option(tokens, option)
+            tokens, _ = strip_option(tokens, option)
     has_selectors = any(
         has_option(tokens, set(options)) for options in STREAM_OPTIONS.values()
     )
@@ -7912,6 +7912,9 @@ class UnshackleJob(Job):
                         changed = True
                     if parsed not in bucket:
                         bucket.append(parsed)
+                        available_bucket = self.streams.available.setdefault(group, [])
+                        if parsed not in available_bucket:
+                            available_bucket.append(dict(parsed))
                         changed = True
                     if group in self.progress_streams:
                         item = self._unshackle_items.get(parsed["raw"])
@@ -8227,8 +8230,17 @@ def enqueue_unshackle_job(
     service_upper = str(service or "").strip().upper()
     # --list alleen wanneer de taak naar de wachtrij gaat (auto_start uit),
     # zodat de tracklijst eerst wordt opgesomd (dry-run) voor stream-edit.
+    # --list meteen na 'dl' (unshackle verwacht de flag daar).
     if (service_upper in ("NF", "AMZN") or list_mode) and queue:
-        argv.append("--list")
+        dl_index = None
+        for i, tok in enumerate(argv):
+            if tok == "dl":
+                dl_index = i
+                break
+        if dl_index is not None:
+            argv.insert(dl_index + 1, "--list")
+        else:
+            argv.append("--list")
         list_mode = True
     service = str(service or "").strip()
     title = str(title or "").strip()

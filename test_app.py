@@ -6557,6 +6557,57 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("--local-proxy", info["command"])
         self.assertEqual(info["unshackle"]["service"], "NF")
 
+    def test_unshackle_list_job_starts_probe_and_sets_needs_selection(self):
+        class FakeStdout:
+            def __iter__(self):
+                return iter([
+                    "1 Video\n",
+                    "  ├── 1080p | 5000 Kbps | avc1.640028 | eng | 358 Segments | Main | ~22m52s\n",
+                    "2 Audio\n",
+                    "  ├── Nederlands | nl | 128 Kbps | 15 | aac | 358 Segments | Main\n",
+                    "  └── English | en | 128 Kbps | 16 | aac | 358 Segments | Main\n",
+                ])
+
+        class FakeProc:
+            stdout = FakeStdout()
+
+            def wait(self):
+                return 0
+
+        import time
+
+        with (
+            mock.patch.object(app_module, "_jobs", {}),
+            mock.patch.object(app_module.subprocess, "Popen", return_value=FakeProc()),
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+            mock.patch.object(app_module, "pump_queue_once"),
+            mock.patch.object(app_module, "write_archived_info"),
+            mock.patch.object(app_module, "load_settings", return_value={"auto_start": True}),
+            mock.patch.object(app_module, "pty", None),
+        ):
+            job = app_module.enqueue_unshackle_job(
+                "NF", "80218003", remote=True, local_proxy=True, queue=True
+            )
+
+            self.addCleanup(job.close_log)
+            self.addCleanup(
+                lambda: app_module.log_file_path(job.id).unlink(missing_ok=True)
+            )
+
+            # Wacht tot de probe-thread de status heeft bijgewerkt naar needs_selection
+            for _ in range(200):
+                if job.status == "needs_selection":
+                    break
+                if job.status == "failed":
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(job.status, "needs_selection")
+            self.assertTrue(job.needs_stream_selection)
+            self.assertGreater(len(job.streams.available.get("video", [])), 0)
+            self.assertGreater(len(job.streams.available.get("audio", [])), 0)
+            self.assertIn("--list", job.command)
+
     def test_index_has_no_separate_unshackle_tab(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
