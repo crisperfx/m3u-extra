@@ -1203,6 +1203,60 @@ function yamlAddValueControl(meta) {
     empty.textContent = T('options.yamlEmptyContainer');
     root.append(empty);
     draft.value = [];
+  } else if (widget === 'url') {
+    const wrap = document.createElement('div');
+    wrap.className = 'yaml-url';
+    const input = document.createElement('input');
+    input.type = 'url';
+    input.className = 'yaml-input';
+    input.spellcheck = false;
+    const initial = draft.value === undefined || draft.value === null ? '' : String(draft.value);
+    input.value = initial;
+    let lastGood = initial;
+    const error = document.createElement('span');
+    error.className = 'yaml-error';
+    error.hidden = true;
+    const validate = () => {
+      const raw = input.value.trim();
+      if (raw === '') { lastGood = ''; error.hidden = true; set(''); return; }
+      try {
+        new URL(raw);
+      } catch (e) {
+        error.textContent = T('options.yamlInvalidUrl');
+        error.hidden = false;
+        input.value = lastGood;
+        return;
+      }
+      lastGood = raw;
+      error.hidden = true;
+      set(raw);
+    };
+    input.addEventListener('change', validate);
+    wrap.append(input, error);
+    root.append(wrap);
+  } else if (widget === 'template') {
+    const wrap = document.createElement('div');
+    wrap.className = 'yaml-template';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'yaml-input';
+    const initial = draft.value === undefined || draft.value === null ? '' : String(draft.value);
+    input.value = initial;
+    const insert = token => {
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const next = input.value.slice(0, start) + token + input.value.slice(end);
+      input.value = next;
+      input.setSelectionRange(start + token.length, start + token.length);
+      set(next);
+      input.focus();
+    };
+    yamlPlaceholderValues(meta).forEach(placeholder => {
+      wrap.append(makeButton(placeholder, 'btn subtle tiny yaml-btn', () => insert(placeholder)));
+    });
+    input.addEventListener('input', () => set(input.value));
+    wrap.append(input);
+    root.append(wrap);
   } else {
     const str = draft.value === undefined || draft.value === null ? '' : String(draft.value);
     const isMultiline = str.length > 100 || str.includes('\n');
