@@ -31,9 +31,10 @@
     if (!streams) return null;
     const available = (streams && streams.available_streams) || {};
     const sourceFor = (key) => {
+      const selected = Array.isArray(streams[key]) ? streams[key] : [];
+      if (selected.length) return selected;
       const avail = Array.isArray(available[key]) ? available[key] : [];
-      if (avail.length) return avail;
-      return Array.isArray(streams[key]) ? streams[key] : [];
+      return avail;
     };
     const rows = [];
     GROUPS.forEach(([key, labelKey]) => {
