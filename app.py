@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.36-dev"
-APP_DISPLAY_VERSION = "2.0.3.36-dev"
+APP_VERSION = "2.0.3.37-dev"
+APP_DISPLAY_VERSION = "2.0.3.37-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7176,15 +7176,36 @@ def save_unshackle_config(data):
         raise ValueError("Configuratie moet een YAML-object zijn")
     path = UNSHACKLE_CONFIG_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = yaml.safe_dump(
-        data,
-        sort_keys=False,
-        allow_unicode=True,
-        default_flow_style=False,
-        width=4096,
-    )
-    path.write_text(text, encoding="utf-8")
-    return {"path": str(path), "exists": True, "data": data}
+    try:
+        from ruamel.yaml import YAML
+        yaml_rt = YAML()
+        yaml_rt.preserve_quotes = True
+        if path.exists():
+            existing = yaml_rt.load(path.read_text(encoding="utf-8")) or {}
+        else:
+            existing = {}
+        if not isinstance(existing, dict):
+            existing = {}
+        def merge(dst, src):
+            for key, value in src.items():
+                if isinstance(value, dict) and isinstance(dst.get(key), dict):
+                    merge(dst[key], value)
+                else:
+                    dst[key] = value
+        merge(existing, data)
+        with path.open("w", encoding="utf-8") as handle:
+            yaml_rt.dump(existing, handle)
+        return {"path": str(path), "exists": True, "data": dict(existing)}
+    except Exception:
+        text = yaml.safe_dump(
+            data,
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+            width=4096,
+        )
+        path.write_text(text, encoding="utf-8")
+        return {"path": str(path), "exists": True, "data": data}
 
 
 @app.get("/api/unshackle/config")

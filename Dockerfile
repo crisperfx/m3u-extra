@@ -135,7 +135,7 @@ COPY start-app.sh /usr/local/bin/start-app.sh
 COPY templates/ ./templates/
 COPY static/ ./static/
 
-RUN mkdir -p /downloads /settings /unshackle \
+RUN pip install --no-cache-dir ruamel.yaml
  && chmod 0755 /usr/local/bin/start-app.sh
 
 EXPOSE 8000 7681
