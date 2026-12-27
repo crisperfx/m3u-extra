@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.45-dev"
-APP_DISPLAY_VERSION = "2.0.3.45-dev"
+APP_VERSION = "2.0.3.46-dev"
+APP_DISPLAY_VERSION = "2.0.3.46-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7187,18 +7187,14 @@ def load_unshackle_config():
         if stripped.startswith("#"):
             pending_comments.append(stripped.lstrip("#").strip())
             continue
-        if current_title is not None and line and not line.startswith((" ", "\t")) and ":" in line:
+        if line and not line.startswith((" ", "\t")) and ":" in line:
             key = line.split(":", 1)[0].strip()
             if key and key in data:
-                current_keys.append(key)
+                if current_title is not None:
+                    current_keys.append(key)
                 if pending_comments:
                     descriptions[key] = " ".join(pending_comments).strip()
             pending_comments = []
-        elif line and not line.startswith((" ", "\t")) and ":" in line:
-            key = line.split(":", 1)[0].strip()
-            if key and key in data and pending_comments:
-                descriptions[key] = " ".join(pending_comments).strip()
-            pending_comments = [] if key in data else pending_comments
     if current_title is not None:
         sections.append({"title": current_title, "keys": current_keys})
     if not sections:
