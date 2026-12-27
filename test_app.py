@@ -5291,6 +5291,9 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('id="appSearch"', html)
         self.assertIn('id="yamlSearch"', html)
         self.assertIn('id="yamlSectionTitle"', html)
+        self.assertNotIn('id="yamlStatus"', html)
+        self.assertIn('id="yamlSecretDismiss"', html)
+        self.assertIn('crisperfx.yamlSecretNoticeDismissed', js)
         self.assertLess(html.index('id="yamlSearch"'), html.index('id="yamlWorkspace"'))
         self.assertNotIn('id="appStats"', html)
         self.assertNotIn('id="yamlStats"', html)
@@ -7292,6 +7295,37 @@ class UnshackleConfigTests(unittest.TestCase):
             data["descriptions"],
             {"tag": "De uploader-tag die achter de titel komt"},
         )
+
+    def test_unshackle_nested_descriptions_and_blank_line_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "unshackle.yaml"
+            cfg.write_text(
+                "# ====================================================================\n"
+                "# 01 | GENERAL SETTINGS\n"
+                "# ====================================================================\n"
+                "# Directories\n"
+                "directories:\n"
+                "  # Cache folder\n"
+                "  cache: /cache/\n"
+                "\n"
+                "# Stale comment\n"
+                "\n"
+                "dl:\n"
+                "  # Subtitle format\n"
+                "  sub_format: srt\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(app_module, "UNSHACKLE_CONFIG_FILE", cfg):
+                data = app_module.load_unshackle_config()
+        self.assertEqual(
+            data["descriptions"],
+            {
+                "directories": "Directories",
+                "directories.cache": "Cache folder",
+                "dl.sub_format": "Subtitle format",
+            },
+        )
+        self.assertNotIn("====", " ".join(data["descriptions"].values()))
 
 
 class ExtensionCookieSyncTests(unittest.TestCase):

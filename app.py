@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.49-dev"
-APP_DISPLAY_VERSION = "2.0.3.49-dev"
+APP_VERSION = "2.0.3.50-dev"
+APP_DISPLAY_VERSION = "2.0.3.50-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7157,6 +7157,84 @@ def update_settings():
     return jsonify(save_settings(request.get_json(silent=True) or {}))
 
 
+def _unshackle_is_section_header(stripped):
+    return stripped.startswith("#") and "|" in stripped
+
+
+def _unshackle_is_divider(stripped):
+    body = stripped.lstrip("#").strip()
+    return bool(body) and set(body) <= set("=-*_ #")
+
+
+def _unshackle_parse_sections(raw, data):
+    sections = []
+    current_title = None
+    current_keys = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if _unshackle_is_section_header(stripped):
+            if current_title is not None:
+                sections.append({"title": current_title, "keys": current_keys})
+            current_title = stripped.lstrip("#").strip()
+            current_keys = []
+            continue
+        if stripped.startswith("#"):
+            continue
+        if line and not line.startswith((" ", "\t")) and ":" in line:
+            key = line.split(":", 1)[0].strip()
+            if key and key in data and current_title is not None:
+                current_keys.append(key)
+    if current_title is not None:
+        sections.append({"title": current_title, "keys": current_keys})
+    if not sections:
+        sections = [{"title": "Config", "keys": list(data.keys())}]
+    return sections
+
+
+def _unshackle_parse_descriptions(raw):
+    root = yaml.compose(raw)
+    if root is None:
+        return {}
+    key_by_line = {}
+
+    def collect(node, path):
+        if isinstance(node, yaml.MappingNode):
+            for key_node, value_node in node.value:
+                key = str(key_node.value)
+                current = f"{path}.{key}" if path else key
+                key_by_line[key_node.start_mark.line + 1] = current
+                collect(value_node, current)
+        elif isinstance(node, yaml.SequenceNode):
+            for index, item in enumerate(node.value):
+                collect(item, f"{path}.{index}" if path else str(index))
+
+    collect(root, "")
+
+    descriptions = {}
+    pending = []
+    for line_no, line in enumerate(raw.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped:
+            pending = []
+            continue
+        if stripped.startswith("#"):
+            if _unshackle_is_section_header(stripped) or _unshackle_is_divider(stripped):
+                pending = []
+            else:
+                pending.append(stripped.lstrip("#").strip())
+            continue
+        if line_no in key_by_line:
+            text = " ".join(pending).strip()
+            if text:
+                descriptions[key_by_line[line_no]] = text
+            pending = []
+        else:
+            pending = []
+    return descriptions
+
+
 def load_unshackle_config():
     path = UNSHACKLE_CONFIG_FILE
     if not path.exists():
@@ -7167,41 +7245,8 @@ def load_unshackle_config():
         data = {}
     if not isinstance(data, dict):
         raise ValueError("unshackle.yaml moet een YAML-object (mapping) zijn")
-    sections = []
-    descriptions = {}
-    current_title = None
-    current_keys = []
-    pending_comments = []
-    for line in raw.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            pending_comments = []
-            continue
-        if stripped.startswith("#") and "|" in stripped:
-            if current_title is not None:
-                sections.append({"title": current_title, "keys": current_keys})
-            current_title = stripped.lstrip("#").strip()
-            current_keys = []
-            pending_comments = []
-            continue
-        if stripped.startswith("#"):
-            body = stripped.lstrip("#").strip()
-            if body and set(body) <= set("=-*_ #"):
-                continue
-            pending_comments.append(body)
-            continue
-        if line and not line.startswith((" ", "\t")) and ":" in line:
-            key = line.split(":", 1)[0].strip()
-            if key and key in data:
-                if current_title is not None:
-                    current_keys.append(key)
-                if pending_comments:
-                    descriptions[key] = " ".join(pending_comments).strip()
-            pending_comments = []
-    if current_title is not None:
-        sections.append({"title": current_title, "keys": current_keys})
-    if not sections:
-        sections = [{"title": "Config", "keys": list(data.keys())}]
+    sections = _unshackle_parse_sections(raw, data)
+    descriptions = _unshackle_parse_descriptions(raw)
     return {"path": str(path), "exists": True, "data": data, "sections": sections, "descriptions": descriptions}
 
 

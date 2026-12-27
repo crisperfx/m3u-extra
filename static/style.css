@@ -692,6 +692,9 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .subtitle { color: var(--muted); margin: 0; }
 .subtitle code { color: var(--accent-2); }
 .notice {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
   padding: 12px 14px;
   border: 1px solid #3c4b68;
   background: #172238;
@@ -699,6 +702,19 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
   color: #bdcbee;
   margin-bottom: 18px;
 }
+.notice-text { flex: 1; }
+.notice-close {
+  flex: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.notice-close:hover { background: rgba(255, 255, 255, .08); }
 .config-toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 18px; flex-wrap: wrap; }
 .search { flex: 1 1 280px; min-width: 220px; position: relative; }
 .search input {

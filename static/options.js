@@ -97,8 +97,9 @@ const optionsPanels = {
 const optionsCrumbEl = document.getElementById('optionsCrumb');
 const optionsResetSearchBtn = document.getElementById('optionsResetSearch');
 const appStatusEl = document.getElementById('appStatus');
-const yamlStatusEl = document.getElementById('yamlStatus');
 const appSearchEl = document.getElementById('appSearch');
+const yamlNoticeEl = document.getElementById('yamlSecretNotice');
+const yamlNoticeDismissBtn = document.getElementById('yamlSecretDismiss');
 const yamlSearchEl = document.getElementById('yamlSearch');
 const yamlSectionNavEl = document.getElementById('yamlSectionNav');
 const reloadUnshackleBtn = document.getElementById('reloadUnshackleConfig');
@@ -179,7 +180,6 @@ function showUnshackleSaved() {
 
 function markUnshackleDirty() {
   if (unshackleSavedEl) unshackleSavedEl.hidden = true;
-  if (yamlStatusEl) yamlStatusEl.textContent = T('options.yamlUnsaved');
 }
 
 function isPlainObject(value) {
@@ -344,6 +344,15 @@ function matchesFilter(key, fullPath, value, filter) {
   return `${key} ${fullPath} ${typeof value === 'object' ? '' : String(value)}`.toLowerCase().includes(filter);
 }
 
+function yamlDescription(full) {
+  const text = unshackleDescriptions && unshackleDescriptions[full];
+  if (!text) return null;
+  const desc = document.createElement('div');
+  desc.className = 'group-hint';
+  desc.textContent = text;
+  return desc;
+}
+
 function sectionHeader(titleKey, value, path, allowDelete, addLabel, onAdd) {
   const head = document.createElement('div');
   head.className = 'section-head';
@@ -387,6 +396,8 @@ function fieldNode(key, value, path, filter) {
       .filter(Boolean);
     if (filter && !children.length) return null;
     wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddField'), () => addMapField(path)));
+    const description = yamlDescription(full);
+    if (description) wrap.append(description);
     if (!children.length) {
       const empty = document.createElement('div');
       empty.className = 'yaml-empty';
@@ -406,6 +417,8 @@ function fieldNode(key, value, path, filter) {
       .filter(Boolean);
     if (filter && !entries.length) return null;
     wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddItem'), () => addListItem(path)));
+    const description = yamlDescription(full);
+    if (description) wrap.append(description);
     if (!entries.length) {
       const empty = document.createElement('div');
       empty.className = 'yaml-empty';
@@ -428,12 +441,8 @@ function fieldNode(key, value, path, filter) {
   pathEl.className = 'yaml-path';
   pathEl.textContent = full;
   label.append(pathEl);
-  if (unshackleDescriptions && unshackleDescriptions[key]) {
-    const desc = document.createElement('div');
-    desc.className = 'group-hint';
-    desc.textContent = unshackleDescriptions[key];
-    field.append(desc);
-  }
+  const description = yamlDescription(full);
+  if (description) field.append(description);
   const control = document.createElement('div');
   control.className = 'yaml-control yaml-inline';
   control.append(scalarControl(value, path, key));
@@ -596,11 +605,6 @@ function renderUnshackleEditor() {
   } else {
     nodes.forEach(node => unshackleEditorEl.append(node));
   }
-  if (yamlStatusEl) {
-    yamlStatusEl.textContent = unshackleQuery
-      ? `${nodes.length}/${Object.keys(unshackleData).length}`
-      : (unshackleLoaded ? labelize(unshackleActive) : '');
-  }
   if (optionsResetSearchBtn) optionsResetSearchBtn.hidden = !(unshackleQuery || (activeOptionsTab === 'app' && appSearchEl?.value));
 }
 
@@ -730,12 +734,30 @@ if (optionsResetSearchBtn) {
 
 window.addEventListener('languagechange', () => {
   savedEl.textContent = T('options.saved');
+  if (yamlNoticeDismissBtn) yamlNoticeDismissBtn.setAttribute('aria-label', T('options.yamlSecretDismiss'));
   const unshackleSavedEl = document.getElementById('unshackleSaved');
   if (unshackleSavedEl) unshackleSavedEl.textContent = T('options.saved');
   if (optionsCrumbEl) optionsCrumbEl.textContent = labelize(T(activeOptionsTab === 'app' ? 'options.tabApp' : 'options.tabUnshackle')).toUpperCase();
   filterAppOptions();
   renderUnshackleEditor();
 });
+
+function initYamlNotice() {
+  if (!yamlNoticeEl) return;
+  if (yamlNoticeDismissBtn) {
+    const label = T('options.yamlSecretDismiss');
+    yamlNoticeDismissBtn.setAttribute('aria-label', label);
+    yamlNoticeDismissBtn.title = label;
+    yamlNoticeDismissBtn.addEventListener('click', () => {
+      yamlNoticeEl.hidden = true;
+      try { localStorage.setItem('crisperfx.yamlSecretNoticeDismissed', '1'); } catch (e) {}
+    });
+  }
+  try {
+    if (localStorage.getItem('crisperfx.yamlSecretNoticeDismissed') === '1') yamlNoticeEl.hidden = true;
+  } catch (e) {}
+}
+initYamlNotice();
 
 switchOptionsTab('app');
 loadOptions();
