@@ -5297,14 +5297,24 @@ class StaticAssetTests(unittest.TestCase):
         self.assertIn('options.yamlAdvanced', html)
         self.assertIn('crisperfx.yamlSecretNoticeDismissed', js)
         self.assertIn('yaml-heading-desc', js)
-        self.assertIn('yamlMetaBlock(full)', js)
+        self.assertIn('yamlEffectiveWidget', js)
+        self.assertIn('yamlOptionValues', js)
+        self.assertIn('option === value', js)
+        self.assertIn('yamlResetButton', js)
+        self.assertIn('pathMove', js)
+        self.assertIn('yamlComboboxControl', js)
+        self.assertIn('yamlNumberControl', js)
+        self.assertIn('yamlUrlControl', js)
+        self.assertIn('yamlTemplateControl', js)
         self.assertIn("yamlAdvanced = localStorage.getItem('crisperfx.yamlAdvanced')", js)
         self.assertIn('return yamlPasswordControl(value, path)', js)
         self.assertIn("yamlDescriptionText(full)", js)
         self.assertIn("row.classList.add('has-delete')", js)
         self.assertIn('.yaml-field-row.has-delete', css)
         self.assertIn('.yaml-advanced', css)
-        self.assertIn('.yaml-meta', css)
+        self.assertIn('.yaml-list-actions', css)
+        self.assertIn('.yaml-unit', css)
+        self.assertIn('.yaml-combo', css)
         self.assertIn('.yaml-note', css)
         self.assertIn("field.append(row);\n  const description = yamlDescription(full)", js)
         self.assertLess(html.index('id="yamlSearch"'), html.index('id="yamlWorkspace"'))
@@ -5343,6 +5353,8 @@ class StaticAssetTests(unittest.TestCase):
             "options.yamlOptions",
             "options.yamlDefault",
             "options.yamlWidget",
+            "options.yamlReset",
+            "options.yamlInvalidUrl",
             "options.unshackleHint",
         ):
             self.assertEqual(i18n.count(f"'{key}':"), 3)
@@ -7372,6 +7384,38 @@ class UnshackleConfigTests(unittest.TestCase):
         ):
             self.assertNotIn("status", json.dumps(entry, ensure_ascii=False).lower())
         self.assertNotIn("experimental", json.dumps(data["descriptions"], ensure_ascii=False))
+
+    def test_unshackle_metadata_typed_options_and_extra_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "unshackle.yaml"
+            cfg.write_text(
+                "# Description: SDH handling.\n"
+                "# Type: boolean | string\n"
+                "# Options: [true, false, \"replace\"]\n"
+                "# Default: true\n"
+                "# Widget: select\n"
+                "# Examples: replace, blur\n"
+                "# Min: 0\n"
+                "# Max: 2\n"
+                "# Unit: tracks\n"
+                "# Placeholders: {id}, {language}\n"
+                "# Source: https://example.com/docs\n"
+                "strip_sdh: replace\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(app_module, "UNSHACKLE_CONFIG_FILE", cfg):
+                data = app_module.load_unshackle_config()
+        meta = data["metadata"]["strip_sdh"]
+        self.assertEqual(meta["options_list"], [True, False, "replace"])
+        self.assertIsInstance(meta["options_list"][0], bool)
+        self.assertIsInstance(meta["options_list"][1], bool)
+        self.assertIsInstance(meta["options_list"][2], str)
+        self.assertEqual(meta["examples"], "replace, blur")
+        self.assertEqual(meta["min"], "0")
+        self.assertEqual(meta["max"], "2")
+        self.assertEqual(meta["unit"], "tracks")
+        self.assertEqual(meta["placeholders"], "{id}, {language}")
+        self.assertEqual(meta["source"], "https://example.com/docs")
 
     def test_unshackle_nested_descriptions_and_blank_line_reset(self):
         with tempfile.TemporaryDirectory() as directory:

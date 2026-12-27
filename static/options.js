@@ -254,6 +254,19 @@ function pathDelete(root, path) {
   return root;
 }
 
+function pathMove(root, path, offset) {
+  if (!path.length) return;
+  const index = Number(path[path.length - 1]);
+  const list = pathGet(root, path.slice(0, -1));
+  if (!Array.isArray(list)) return;
+  const target = index + offset;
+  if (target < 0 || target >= list.length) return;
+  const [item] = list.splice(index, 1);
+  list.splice(target, 0, item);
+  markUnshackleDirty();
+  renderUnshackleEditor();
+}
+
 function makeButton(label, className, onClick) {
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -299,11 +312,105 @@ function parseYamlOptionList(text) {
   });
 }
 
+function yamlOptionValues(meta) {
+  if (meta && Array.isArray(meta.options_list)) return meta.options_list;
+  return parseYamlOptionList(meta && meta.options);
+}
+
+function yamlExampleValues(meta) {
+  const raw = String((meta && meta.examples) ?? '').trim();
+  if (!raw) return [];
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    const parsed = parseYamlOptionList(raw);
+    if (parsed) return parsed.map(String);
+  }
+  return raw.split(/[,;]/).map(part => part.trim()).filter(Boolean);
+}
+
+function yamlPlaceholderValues(meta) {
+  const raw = String((meta && meta.placeholders) ?? '').trim();
+  if (!raw) return [];
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    const parsed = parseYamlOptionList(raw);
+    if (parsed) return parsed.map(String);
+  }
+  return raw.split(/[,;]/).map(part => part.trim()).filter(Boolean);
+}
+
+function yamlSuggestions(meta) {
+  if (!meta) return [];
+  const fromOptions = yamlOptionValues(meta);
+  const source = fromOptions && fromOptions.length ? fromOptions : yamlExampleValues(meta);
+  return source.map(String).filter((item, index, arr) => arr.indexOf(item) === index);
+}
+
+function yamlEffectiveWidget(value, key, meta) {
+  if (meta && meta.widget) return String(meta.widget).toLowerCase();
+  if (meta && (meta.sensitive === true || meta.sensitive === 'true')) return 'password';
+  if (secretKey.test(key || '')) return 'password';
+  const type = typeOfValue(value);
+  if (type === 'boolean') return 'toggle';
+  if (type === 'number') return 'number';
+  if (type === 'map') return 'group';
+  if (type === 'list') {
+    if (Array.isArray(value) && value.length && isPlainObject(value[0])) return 'repeater';
+    return 'textlist';
+  }
+  return 'text';
+}
+
+function yamlDefaultValue(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return '';
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (raw === 'null' || raw === '~') return null;
+  if (/^-?\d+(\.\d+)?$/.test(raw)) return Number(raw);
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) return raw.slice(1, -1);
+  return raw;
+}
+
+function yamlResetButton(path, meta) {
+  if (!meta || meta.default === undefined || meta.default === null || meta.default === '') return null;
+  const button = makeButton('↺', 'btn subtle tiny yaml-btn', () => {
+    pathSet(unshackleData, path, cloneValue(yamlDefaultValue(meta.default)));
+    markUnshackleDirty();
+    renderUnshackleEditor();
+  });
+  button.title = T('options.yamlReset');
+  button.setAttribute('aria-label', T('options.yamlReset'));
+  return button;
+}
+
+function yamlNoteBlock(full) {
+  const meta = yamlMeta(full);
+  if (!meta || !meta.note) return null;
+  const note = document.createElement('div');
+  note.className = 'yaml-note';
+  note.textContent = meta.note;
+  note.hidden = !yamlAdvanced;
+  return note;
+}
+
+function yamlToggleControl(value, path) {
+  const wrap = document.createElement('label');
+  wrap.className = 'yaml-inline';
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.className = 'toggle';
+  input.checked = Boolean(value);
+  input.addEventListener('change', () => {
+    pathSet(unshackleData, path, input.checked);
+    markUnshackleDirty();
+  });
+  wrap.append(input);
+  return wrap;
+}
+
 function yamlSelectControl(value, path, options) {
   const select = document.createElement('select');
   select.className = 'yaml-select';
-  const current = String(value ?? '');
-  const matched = options.find(option => String(option) === current);
+  const matched = options.find(option => option === value);
   options.forEach((option, index) => {
     const element = document.createElement('option');
     element.value = String(index);
@@ -314,17 +421,173 @@ function yamlSelectControl(value, path, options) {
   if (!matched) {
     const custom = document.createElement('option');
     custom.value = String(options.length);
-    custom.textContent = current;
+    custom.textContent = String(value ?? '');
     custom.selected = true;
     select.append(custom);
   }
   select.addEventListener('change', () => {
     const index = Number(select.value);
-    const resolved = index < options.length ? options[index] : current;
+    const resolved = index < options.length ? options[index] : value;
     pathSet(unshackleData, path, resolved);
     markUnshackleDirty();
   });
   return select;
+}
+
+function yamlComboboxControl(value, path, meta) {
+  const wrap = document.createElement('div');
+  wrap.className = 'yaml-combo';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'yaml-input';
+  input.value = String(value ?? '');
+  input.autocomplete = 'off';
+  const list = document.createElement('datalist');
+  const id = `yaml-datalist-${Math.random().toString(36).slice(2)}`;
+  input.setAttribute('list', id);
+  yamlSuggestions(meta).forEach(suggestion => {
+    const option = document.createElement('option');
+    option.value = suggestion;
+    list.append(option);
+  });
+  input.addEventListener('input', () => {
+    pathSet(unshackleData, path, input.value);
+    markUnshackleDirty();
+  });
+  wrap.append(input, list);
+  return wrap;
+}
+
+function yamlNumberControl(value, path, meta) {
+  const wrap = document.createElement('div');
+  wrap.className = 'yaml-number';
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.className = 'yaml-input';
+  const numeric = Number(value);
+  input.value = String(Number.isFinite(numeric) ? numeric : '');
+  const integer = typeof value === 'number' && Number.isInteger(value);
+  input.step = integer ? '1' : 'any';
+  const min = meta && meta.min !== undefined ? Number(meta.min) : null;
+  const max = meta && meta.max !== undefined ? Number(meta.max) : null;
+  if (Number.isFinite(min)) input.min = String(min);
+  if (Number.isFinite(max)) input.max = String(max);
+  const apply = () => {
+    const raw = input.value.trim();
+    if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) { input.value = String(value); return; }
+    let resolved = parsed;
+    if (Number.isFinite(min) && resolved < min) resolved = min;
+    if (Number.isFinite(max) && resolved > max) resolved = max;
+    pathSet(unshackleData, path, resolved);
+    input.value = String(resolved);
+    markUnshackleDirty();
+  };
+  input.addEventListener('change', apply);
+  wrap.append(input);
+  if (meta && meta.unit) {
+    const unit = document.createElement('span');
+    unit.className = 'yaml-unit';
+    unit.textContent = meta.unit;
+    wrap.append(unit);
+  }
+  return wrap;
+}
+
+function yamlUrlControl(value, path) {
+  const wrap = document.createElement('div');
+  wrap.className = 'yaml-url';
+  const input = document.createElement('input');
+  input.type = 'url';
+  input.className = 'yaml-input';
+  input.spellcheck = false;
+  input.value = String(value ?? '');
+  let lastGood = String(value ?? '');
+  const error = document.createElement('span');
+  error.className = 'yaml-error';
+  error.hidden = true;
+  const validate = () => {
+    const raw = input.value.trim();
+    if (raw === '') {
+      lastGood = '';
+      error.hidden = true;
+      pathSet(unshackleData, path, '');
+      markUnshackleDirty();
+      return;
+    }
+    try {
+      new URL(raw);
+    } catch (e) {
+      error.textContent = T('options.yamlInvalidUrl');
+      error.hidden = false;
+      input.value = lastGood;
+      return;
+    }
+    lastGood = raw;
+    error.hidden = true;
+    pathSet(unshackleData, path, raw);
+    markUnshackleDirty();
+  };
+  input.addEventListener('change', validate);
+  wrap.append(input, error);
+  return wrap;
+}
+
+function yamlPathControl(value, path) {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'yaml-input';
+  input.spellcheck = false;
+  input.value = String(value ?? '');
+  input.addEventListener('input', () => {
+    pathSet(unshackleData, path, input.value);
+    markUnshackleDirty();
+  });
+  return input;
+}
+
+function yamlTextControl(value, path) {
+  const str = String(value ?? '');
+  const isMultiline = str.length > 100 || str.includes('\n');
+  const input = document.createElement(isMultiline ? 'textarea' : 'input');
+  if (!isMultiline) input.type = 'text';
+  input.className = isMultiline ? 'yaml-textarea' : 'yaml-input';
+  input.spellcheck = false;
+  input.value = str;
+  input.addEventListener('input', () => {
+    pathSet(unshackleData, path, input.value);
+    markUnshackleDirty();
+  });
+  return input;
+}
+
+function yamlTemplateControl(value, path, meta) {
+  const wrap = document.createElement('div');
+  wrap.className = 'yaml-template';
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'yaml-input';
+  input.value = String(value ?? '');
+  const insert = token => {
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    const next = input.value.slice(0, start) + token + input.value.slice(end);
+    input.value = next;
+    input.setSelectionRange(start + token.length, start + token.length);
+    pathSet(unshackleData, path, next);
+    markUnshackleDirty();
+    input.focus();
+  };
+  yamlPlaceholderValues(meta).forEach(placeholder => {
+    wrap.append(makeButton(placeholder, 'btn subtle tiny yaml-btn', () => insert(placeholder)));
+  });
+  input.addEventListener('input', () => {
+    pathSet(unshackleData, path, input.value);
+    markUnshackleDirty();
+  });
+  wrap.append(input);
+  return wrap;
 }
 
 function yamlPasswordControl(value, path) {
@@ -347,68 +610,17 @@ function yamlPasswordControl(value, path) {
   return wrap;
 }
 
-function yamlMetaBlock(full) {
+function yamlNoteBlock(full) {
   const meta = yamlMeta(full);
-  if (!meta) return null;
-  const parts = [];
-  if (meta.type) parts.push(`${T('options.yamlType')}: ${meta.type}`);
-  if (meta.options) parts.push(`${T('options.yamlOptions')}: ${meta.options}`);
-  if (meta.default) parts.push(`${T('options.yamlDefault')}: ${meta.default}`);
-  if (meta.widget) parts.push(`${T('options.yamlWidget')}: ${meta.widget}`);
-  if (!parts.length && !meta.note) return null;
-  const wrap = document.createElement('div');
-  if (parts.length) {
-    const metaEl = document.createElement('div');
-    metaEl.className = 'yaml-meta';
-    metaEl.textContent = parts.join(' · ');
-    wrap.append(metaEl);
-  }
-  if (meta.note) {
-    const note = document.createElement('div');
-    note.className = 'yaml-note';
-    note.textContent = meta.note;
-    note.hidden = !yamlAdvanced;
-    wrap.append(note);
-  }
-  return wrap;
+  if (!meta || !meta.note) return null;
+  const note = document.createElement('div');
+  note.className = 'yaml-note';
+  note.textContent = meta.note;
+  note.hidden = !yamlAdvanced;
+  return note;
 }
 
 function scalarControl(value, path, key, meta) {
-  const type = typeOfValue(value);
-  if (type === 'boolean') {
-    const wrap = document.createElement('label');
-    wrap.className = 'yaml-inline';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.className = 'toggle';
-    input.checked = Boolean(value);
-    input.addEventListener('change', () => {
-      pathSet(unshackleData, path, input.checked);
-      markUnshackleDirty();
-    });
-    wrap.append(input);
-    return wrap;
-  }
-  if (type === 'number') {
-    const input = document.createElement('input');
-    input.type = 'number';
-    input.step = Number.isInteger(value) ? '1' : 'any';
-    input.className = 'yaml-input';
-    input.value = String(value);
-    input.addEventListener('input', () => {
-      const raw = input.value;
-      if (raw === '' || raw === '-' || raw === '.' || raw === '-.') return;
-      const num = Number(raw);
-      if (!Number.isNaN(num)) { pathSet(unshackleData, path, num); markUnshackleDirty(); }
-    });
-    input.addEventListener('change', () => {
-      const raw = input.value.trim();
-      if (raw === '') { pathSet(unshackleData, path, 0); input.value = '0'; markUnshackleDirty(); return; }
-      const num = Number(raw);
-      if (!Number.isNaN(num)) { pathSet(unshackleData, path, num); input.value = String(num); markUnshackleDirty(); }
-    });
-    return input;
-  }
   if (value === null) {
     const select = document.createElement('select');
     select.className = 'yaml-select';
@@ -427,22 +639,21 @@ function scalarControl(value, path, key, meta) {
     });
     return select;
   }
-  if (meta && meta.widget === 'select') {
-    const options = parseYamlOptionList(meta.options);
+  const widget = yamlEffectiveWidget(value, key, meta);
+  if (widget === 'toggle') return yamlToggleControl(value, path);
+  if (widget === 'select') {
+    const options = yamlOptionValues(meta);
     if (options && options.length) return yamlSelectControl(value, path, options);
+    return yamlComboboxControl(value, path, meta);
   }
-  if (meta && (meta.widget === 'password' || meta.sensitive === true || meta.sensitive === 'true') && type === 'string') {
-    return yamlPasswordControl(value, path);
-  }
-  const str = String(value ?? '');
-  const isMultiline = str.length > 100 || str.includes('\n');
-  if (secretKey.test(key || '')) return yamlPasswordControl(value, path);
-  const input = document.createElement(isMultiline ? 'textarea' : 'input');
-  if (!isMultiline) input.type = 'text';
-  input.className = isMultiline ? 'yaml-textarea' : 'yaml-input';
-  input.value = str;
-  input.addEventListener('input', () => { pathSet(unshackleData, path, input.value); markUnshackleDirty(); });
-  return input;
+  if (widget === 'combobox') return yamlComboboxControl(value, path, meta);
+  if (widget === 'number') return yamlNumberControl(value, path, meta);
+  if (widget === 'password') return yamlPasswordControl(value, path);
+  if (widget === 'url') return yamlUrlControl(value, path);
+  if (widget === 'path') return yamlPathControl(value, path);
+  if (widget === 'path-list') return yamlPathControl(value, path);
+  if (widget === 'template') return yamlTemplateControl(value, path, meta);
+  return yamlTextControl(value, path);
 }
 
 function matchesFilter(key, fullPath, value, filter) {
@@ -529,10 +740,12 @@ function fieldNode(key, value, path, filter) {
   }
 
   if (type === 'list') {
+    const meta = yamlMeta(full);
+    const reorderable = yamlEffectiveWidget(value, key, meta) === 'repeater';
     const list = document.createElement('div');
     list.className = 'yaml-list';
     const entries = value
-      .map((item, index) => arrayEntryNode(item, path.concat(index), index, filter))
+      .map((item, index) => arrayEntryNode(item, path.concat(index), index, filter, reorderable))
       .filter(Boolean);
     if (filter && !entries.length) return null;
     wrap.append(sectionHeader(key, value, path, path.length > 1, T('options.yamlAddItem'), () => addListItem(path), yamlDescriptionText(full)));
@@ -558,10 +771,13 @@ function fieldNode(key, value, path, filter) {
   pathEl.className = 'yaml-path';
   pathEl.textContent = full;
   label.append(pathEl);
+  const meta = yamlMeta(full);
   const control = document.createElement('div');
   control.className = 'yaml-control yaml-inline';
-  control.append(scalarControl(value, path, key, yamlMeta(full)));
+  control.append(scalarControl(value, path, key, meta));
+  const reset = yamlResetButton(path, meta);
   if (path.length > 1 && type === 'boolean') {
+    if (reset) control.append(reset);
     control.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
       pathDelete(unshackleData, path);
       markUnshackleDirty();
@@ -571,6 +787,7 @@ function fieldNode(key, value, path, filter) {
   row.append(label, control);
   if (path.length > 1 && type !== 'boolean') {
     row.classList.add('has-delete');
+    if (reset) row.append(reset);
     row.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
       pathDelete(unshackleData, path);
       markUnshackleDirty();
@@ -580,23 +797,30 @@ function fieldNode(key, value, path, filter) {
   field.append(row);
   const description = yamlDescription(full);
   if (description) field.append(description);
-  const meta = yamlMetaBlock(full);
-  if (meta) field.append(meta);
+  const note = yamlNoteBlock(full);
+  if (note) field.append(note);
   return field;
 }
 
-function arrayEntryNode(value, path, index, filter) {
+function arrayEntryNode(value, path, index, filter, reorderable) {
   const item = document.createElement('div');
   item.className = 'yaml-list-item';
   const title = document.createElement('div');
   title.className = 'yaml-list-title';
   const name = document.createElement('span');
   name.textContent = `${T('options.yamlItem')} ${index + 1}`;
-  title.append(name, makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
+  const actions = document.createElement('div');
+  actions.className = 'yaml-list-actions';
+  if (reorderable) {
+    actions.append(makeButton('↑', 'btn subtle tiny yaml-btn', () => pathMove(unshackleData, path, -1)));
+    actions.append(makeButton('↓', 'btn subtle tiny yaml-btn', () => pathMove(unshackleData, path, 1)));
+  }
+  actions.append(makeButton(T('action.delete'), 'btn danger tiny yaml-btn', () => {
     pathDelete(unshackleData, path);
     markUnshackleDirty();
     renderUnshackleEditor();
   }));
+  title.append(name, actions);
   const body = document.createElement('div');
   body.className = 'yaml-list-body';
   if (isPlainObject(value)) {
@@ -606,7 +830,7 @@ function arrayEntryNode(value, path, index, filter) {
     });
   } else if (Array.isArray(value)) {
     value.forEach((childValue, childIndex) => {
-      const child = arrayEntryNode(childValue, path.concat(childIndex), childIndex, filter);
+      const child = arrayEntryNode(childValue, path.concat(childIndex), childIndex, filter, false);
       if (child) body.append(child);
     });
   } else {

@@ -814,7 +814,7 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .yaml-fields { padding: 4px 17px 12px; }
 .yaml-field { border-bottom: 1px solid #222b3a; padding: 13px 0; }
 .yaml-field-row { border-bottom: 0; padding: 0; gap: 20px; }
-.yaml-field-row.has-delete { grid-template-columns: minmax(160px, .8fr) minmax(220px, 1.2fr) auto; }
+.yaml-field-row.has-delete { grid-template-columns: minmax(160px, .8fr) minmax(220px, 1.2fr) auto auto; }
 .yaml-field-row.has-delete > .yaml-btn { justify-self: end; }
 .yaml-label { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .yaml-path { display: block; color: #78869b; font-size: 11px; font-weight: 400; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
@@ -836,7 +836,11 @@ body.log-page { min-height: 100vh; min-height: 100dvh; }
 .yaml-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .yaml-secret { display: flex; gap: 7px; }
 .yaml-secret .yaml-input { min-width: 0; flex: 1 1 auto; }
-.yaml-meta { color: var(--muted); font-size: 11px; margin-top: 5px; overflow-wrap: anywhere; }
+.yaml-combo, .yaml-number, .yaml-url, .yaml-template { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; }
+.yaml-unit { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.yaml-error { color: #ff6f86; font-size: 11px; }
+.yaml-template .yaml-btn { white-space: nowrap; }
+.yaml-list-actions { display: flex; align-items: center; gap: 6px; }
 .yaml-note { color: #cbd5e5; font-size: 12px; margin-top: 6px; padding: 8px 10px; border-left: 2px solid #3b4659; background: #0f1520; border-radius: 0 8px 8px 0; overflow-wrap: anywhere; }
 .yaml-list { display: grid; gap: 10px; padding: 12px 17px; }
 .yaml-list-item {

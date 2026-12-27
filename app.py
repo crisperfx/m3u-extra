@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.53-dev"
-APP_DISPLAY_VERSION = "2.0.3.53-dev"
+APP_VERSION = "2.0.3.54-dev"
+APP_DISPLAY_VERSION = "2.0.3.54-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7196,7 +7196,18 @@ def _unshackle_parse_sections(raw, data):
     return sections
 
 
-_UNSHACKLE_META_KEYS = {"description", "type", "options", "default", "widget", "note", "sensitive"}
+_UNSHACKLE_META_KEYS = {"description", "type", "options", "default", "widget", "note", "sensitive", "examples", "min", "max", "unit", "placeholders", "source"}
+
+
+def _unshackle_parse_option_list(text):
+    raw = (text or "").strip()
+    if not (raw.startswith("[") and raw.endswith("]")):
+        return None
+    try:
+        parsed = yaml.safe_load(raw)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, list) else None
 
 
 def _unshackle_parse_meta_block(lines):
@@ -7222,6 +7233,10 @@ def _unshackle_parse_meta_block(lines):
         meta["sensitive"] = meta["sensitive"].strip().lower() in ("true", "yes", "1", "on")
     else:
         meta["sensitive"] = False
+    if "options" in meta:
+        options = _unshackle_parse_option_list(meta.get("options"))
+        if options:
+            meta["options_list"] = options
     return meta
 
 
