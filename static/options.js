@@ -162,8 +162,7 @@ const unshackleSavedEl = document.getElementById('unshackleSaved');
 const unshacklePathEl = document.getElementById('unshackleConfigPath');
 const saveUnshackleBtn = document.getElementById('saveUnshackleConfig');
 const secretKey = /(api[_-]?key|token|secret|password|passwd|credential|username|client[_-]?id)/i;
-let unshackleData = {};
-let unshackleLoaded = false;
+let unshackleSections = [];
 let unshackleSaveTimer = null;
 let unshackleActive = '__overview';
 let unshackleQuery = '';
@@ -480,7 +479,6 @@ function renderYamlNav() {
   if (!yamlSectionNavEl) return;
   yamlSectionNavEl.textContent = '';
   if (activeOptionsTab !== 'unshackle') return;
-  const keys = Object.keys(unshackleData);
   const makeNavBtn = (sectionKey, icon, label, count) => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -502,9 +500,13 @@ function renderYamlNav() {
     });
     return btn;
   };
+  const sections = Array.isArray(unshackleSections) && unshackleSections.length
+    ? unshackleSections
+    : [{ title: 'Config', keys: Object.keys(unshackleData) }];
   yamlSectionNavEl.append(makeNavBtn('__overview', '◈', T('options.yamlOverview'), countLeaves(unshackleData)));
-  keys.forEach(key => {
-    yamlSectionNavEl.append(makeNavBtn(key, iconFor(key), labelize(key), countLeaves(unshackleData[key])));
+  sections.forEach(section => {
+    const count = (section.keys || []).reduce((sum, key) => sum + countLeaves(unshackleData[key]), 0);
+    yamlSectionNavEl.append(makeNavBtn(section.title, '§', section.title, count));
   });
 }
 
@@ -513,9 +515,10 @@ function renderUnshackleEditor() {
   renderYamlNav();
   unshackleEditorEl.textContent = '';
   if (!isPlainObject(unshackleData)) unshackleData = {};
+  const section = Array.isArray(unshackleSections) ? unshackleSections.find(s => s.title === unshackleActive) : null;
   const keys = unshackleActive === '__overview'
     ? Object.keys(unshackleData)
-    : (unshackleData[unshackleActive] !== undefined ? [unshackleActive] : []);
+    : (section ? (section.keys || []) : (unshackleData[unshackleActive] !== undefined ? [unshackleActive] : []));
   const nodes = keys
     .map(key => fieldNode(key, unshackleData[key], [key], unshackleQuery))
     .filter(Boolean);
@@ -596,6 +599,7 @@ async function loadUnshackleConfig(force = false) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     unshackleData = isPlainObject(data.data) ? cloneValue(data.data) : {};
+    unshackleSections = Array.isArray(data.sections) ? data.sections : [];
     if (unshacklePathEl) unshacklePathEl.textContent = data.path || '';
     if (data.exists === false) {
       unshackleErrorEl.textContent = T('options.unshackleMissing');

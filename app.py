@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.37-dev"
-APP_DISPLAY_VERSION = "2.0.3.37-dev"
+APP_VERSION = "2.0.3.38-dev"
+APP_DISPLAY_VERSION = "2.0.3.38-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7160,14 +7160,33 @@ def update_settings():
 def load_unshackle_config():
     path = UNSHACKLE_CONFIG_FILE
     if not path.exists():
-        return {"path": str(path), "exists": False, "data": {}}
+        return {"path": str(path), "exists": False, "data": {}, "sections": []}
     raw = path.read_text(encoding="utf-8")
     data = yaml.safe_load(raw)
     if data is None:
         data = {}
     if not isinstance(data, dict):
         raise ValueError("unshackle.yaml moet een YAML-object (mapping) zijn")
-    return {"path": str(path), "exists": True, "data": data}
+    sections = []
+    current_title = None
+    current_keys = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#") and "|" in stripped:
+            if current_title is not None:
+                sections.append({"title": current_title, "keys": current_keys})
+            current_title = stripped.lstrip("#").strip()
+            current_keys = []
+            continue
+        if current_title is not None and line and not line.startswith((" ", "\t")) and ":" in line:
+            key = line.split(":", 1)[0].strip()
+            if key and key in data:
+                current_keys.append(key)
+    if current_title is not None:
+        sections.append({"title": current_title, "keys": current_keys})
+    if not sections:
+        sections = [{"title": "Config", "keys": list(data.keys())}]
+    return {"path": str(path), "exists": True, "data": data, "sections": sections}
 
 
 def save_unshackle_config(data):
