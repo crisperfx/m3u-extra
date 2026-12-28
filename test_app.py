@@ -318,17 +318,16 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(active["kind"], "audio")
         self.assertEqual(active["current"], 5)
 
-    def test_finish_phase_marks_all_streams_complete(self):
+    def test_finish_phase_clears_progress_state(self):
         job = app_module.Job("x", ["N_m3u8DL-RE"])
         job.observe("Vid 1920x1080 | en | h264 --- 108/1000 10.82% 1.23MB/s\n")
+        self.assertEqual(len(job.info()["progress_streams"]["video"]), 1)
         job.status = "done"
         job.finish_phase()
         info = job.info()
-        stream = info["progress_streams"]["video"][0]
-        self.assertEqual(stream["current"], stream["total"])
-        self.assertEqual(stream["percent"], 100.0)
         self.assertEqual(info["progress"], 100)
-        self.assertEqual(info["active_stream"]["percent"], 100.0)
+        self.assertEqual(info["progress_streams"], {"video": [], "audio": [], "subtitle": []})
+        self.assertIsNone(info["active_stream"])
 
     def _youtube_job(self):
         return app_module.YoutubeJob(
@@ -4864,6 +4863,12 @@ class StaticAssetTests(unittest.TestCase):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         self.assertIn(f">{app_module.APP_DISPLAY_VERSION}<", html)
 
+    def test_progress_widgets_only_render_for_running_jobs(self):
+        js = app_module.STATIC_DIR.joinpath("streams.js").read_text(encoding="utf-8")
+        self.assertEqual(js.count("job.status !== 'running'"), 2)
+        self.assertIn("function buildProgress(job) {\n    if (!job || job.status !== 'running') return null;", js)
+        self.assertIn("function buildActive(job) {\n    if (!job || job.status !== 'running') return null;", js)
+
     def test_index_has_terminal_tab(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
@@ -7760,6 +7765,10 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                     [item["track"] for item in info["streams"]["available_streams"]["video"]],
                     ["2"],
                 )
+                self.assertEqual(
+                    info["progress_streams"], {"video": [], "audio": [], "subtitle": []}
+                )
+                self.assertIsNone(info["active_stream"])
                 job.close_log()
 
     def test_skip_dl_save_removes_probe_flags_and_runs_real_download(self):
@@ -7802,6 +7811,10 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.assertEqual(info["status"], "queued")
                 self.assertEqual(info["phase"], "queued")
                 self.assertFalse(info["needs_stream_selection"])
+                self.assertEqual(
+                    info["progress_streams"], {"video": [], "audio": [], "subtitle": []}
+                )
+                self.assertIsNone(info["active_stream"])
                 for flag in ("--list", "--skip-dl", "--skip-download"):
                     self.assertNotIn(flag, info["command"])
                     self.assertNotIn(flag, job.argv)
@@ -7882,6 +7895,10 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.assertEqual(available["subtitle"][0]["track"], "s1")
                 self.assertEqual(info["streams"]["audio"], [])
                 self.assertEqual(info["streams"]["subtitle"], [])
+                self.assertEqual(
+                    info["progress_streams"], {"video": [], "audio": [], "subtitle": []}
+                )
+                self.assertIsNone(info["active_stream"])
                 self.assertEqual(job._unshackle_original_language, "en")
                 self.assertEqual(
                     job.list_track_map["audio"]["a1"]["language_code"], "en"
@@ -7987,6 +8004,10 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                     [item["track"] for item in available["subtitle"]], ["s1", "s2"]
                 )
                 self.assertEqual(job.list_track_map["audio"]["a1"]["bitrate"], 640.0)
+                self.assertEqual(
+                    info["progress_streams"], {"video": [], "audio": [], "subtitle": []}
+                )
+                self.assertIsNone(info["active_stream"])
                 client = app_module.app.test_client()
                 response = client.post(
                     f"/api/jobs/{job.id}/streams",
@@ -7998,6 +8019,53 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.assertEqual(job.argv[job.argv.index("-sl") + 1], "nl,en")
                 self.assertEqual(job.argv[job.argv.index("-ab") + 1], "640")
                 self.assertEqual(job.argv[job.argv.index("-c") + 1], "5.1")
+                job.close_log()
+
+    def test_finished_and_cancelled_unshackle_jobs_clear_progress_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(self.SKIP_DL_OUTPUT),
+                ),
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "pump_queue_once"),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.UnshackleJob(
+                    ["unshackle", "dl", "NF", "81666228"],
+                    "NF",
+                    "81666228",
+                    True,
+                    True,
+                )
+                self.addCleanup(job.close_log)
+                job._run()
+                self.assertEqual(job.status, "done")
+                info = job.info()
+                self.assertEqual(
+                    info["progress_streams"], {"video": [], "audio": [], "subtitle": []}
+                )
+                self.assertIsNone(info["active_stream"])
+
+                item = {"kind": "video", "label": "720p", "percent": 15.0}
+                job.active_stream = dict(item)
+                job.progress_streams["video"] = [dict(item)]
+                job.status = "running"
+                job.proc = None
+                job.cancel()
+                info = job.info()
+                self.assertEqual(info["status"], "cancelled")
+                self.assertEqual(
+                    info["progress_streams"], {"video": [], "audio": [], "subtitle": []}
+                )
+                self.assertIsNone(info["active_stream"])
                 job.close_log()
 
     def test_frontend_more_streams_button_uses_endpoint_for_unshackle(self):

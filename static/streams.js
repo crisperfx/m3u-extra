@@ -139,7 +139,8 @@
   }
 
   function buildProgress(job) {
-    const streams = job && job.progress_streams;
+    if (!job || job.status !== 'running') return null;
+    const streams = job.progress_streams;
     if (!streams) return null;
     const rows = [];
     GROUPS.forEach(([key, labelKey]) => {
@@ -182,7 +183,8 @@
   }
 
   function buildActive(job) {
-    const item = job && job.active_stream;
+    if (!job || job.status !== 'running') return null;
+    const item = job.active_stream;
     if (!item) return null;
     const wrap = document.createElement('div');
     wrap.className = 'streams active-stream';

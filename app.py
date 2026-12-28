@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.71-dev"
-APP_DISPLAY_VERSION = "2.0.3.71-dev"
+APP_VERSION = "2.0.3.72-dev"
+APP_DISPLAY_VERSION = "2.0.3.72-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6589,20 +6589,23 @@ class Job:
         if changed:
             self.output.put(("status", self.info()))
 
+    def clear_progress_state(self):
+        self.active_stream = None
+        self.progress_streams = {"video": [], "audio": [], "subtitle": []}
+        self._unshackle_items = {}
+        self._unshackle_current = None
+
     def finish_phase(self):
         if self.status == "done":
             self.phase = "klaar"
             self.progress = 100
-            for items in self.progress_streams.values():
-                for item in items:
-                    item["current"] = item.get("total", item.get("current", 0))
-                    item["percent"] = 100.0
         elif self.status == "failed":
             self.phase = "gefaald"
         elif self.status == "cancelled":
             self.phase = "geannuleerd"
         elif self.status == "needs_selection":
             self.phase = "needsSelection"
+        self.clear_progress_state()
         self.output.put(("status", self.info()))
 
     def append_log(self, text):
@@ -6842,6 +6845,7 @@ class Job:
                             self.status = "failed"
                         else:
                             self.status = "done" if self.returncode == 0 else "failed"
+                        self.clear_progress_state()
                         write_archived_info(self)
                         retry_for_selection = bool(
                             self.status == "failed"
@@ -6872,6 +6876,7 @@ class Job:
             self.finished = time.time()
             self.close_log()
             if self.status in ("done", "failed", "cancelled"):
+                self.clear_progress_state()
                 write_archived_info(self)
             self.output.put(("end", None))
             pump_queue_once(self.kind)
@@ -8085,8 +8090,7 @@ class UnshackleJob(Job):
             self.detail = ""
             self.selected_streams_seen = False
             self.no_matched_streams = False
-            self.progress_streams = {"video": [], "audio": [], "subtitle": []}
-            self.active_stream = None
+            self.clear_progress_state()
             for kind in ("video", "audio", "subtitle"):
                 if kind in chosen:
                     self.streams.buckets()[kind][:] = [dict(item) for item in chosen[kind]]
@@ -8449,6 +8453,7 @@ class UnshackleJob(Job):
                     for line in self.proc.stdout:
                         handle_line(line)
             self.returncode = self.proc.wait()
+            self.clear_progress_state()
             if self.status != "cancelled":
                 if self.returncode == 0:
                     if is_probe_job(self):
@@ -8484,6 +8489,7 @@ class UnshackleJob(Job):
                     pass
             self.finished = time.time()
             self.close_log()
+            self.clear_progress_state()
             self.output.put(("status", self.info()))
             self.output.put(("end", None))
             pump_queue_once(self.kind)
@@ -9649,8 +9655,7 @@ def more_job_streams(job_id):
         job.detail = ""
         job.selected_streams_seen = False
         job.no_matched_streams = False
-        job.progress_streams = {"video": [], "audio": [], "subtitle": []}
-        job.active_stream = None
+        job.clear_progress_state()
         job.streams = StreamCollector()
         job.list_track_map = {}
         job._unshackle_branch_map = {}
