@@ -6489,8 +6489,6 @@ class UnshackleJobTests(unittest.TestCase):
                 "/usr/local/bin/unshackle",
                 "dl",
                 "--skip-subtitle-errors",
-                "--remote",
-                "--local-proxy",
                 "--output",
                 "/downloads",
                 "NF",
@@ -6514,8 +6512,6 @@ class UnshackleJobTests(unittest.TestCase):
                 "S02E05",
                 "--no-folder",
                 "--skip-subtitle-errors",
-                "--remote",
-                "--local-proxy",
                 "--output",
                 "/downloads",
                 "NF",
@@ -6530,8 +6526,8 @@ class UnshackleJobTests(unittest.TestCase):
             argv = app_module.build_unshackle_argv(
                 "NF", "81446288", remote=False, local_proxy=True
             )
-        self.assertIn("--remote", argv)
-        self.assertIn("--local-proxy", argv)
+        self.assertNotIn("--remote", argv)
+        self.assertNotIn("--local-proxy", argv)
 
     def test_build_unshackle_argv_vrt_local_without_proxy_flags(self):
         url = "https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a1/"
@@ -6634,7 +6630,7 @@ class UnshackleJobTests(unittest.TestCase):
         info = response.get_json()
         self.assertEqual(info["kind"], "ndl")
         self.assertEqual(info["engine"], "unshackle")
-        self.assertIn("--local-proxy", info["command"])
+        self.assertNotIn("--local-proxy", info["command"])
         self.assertEqual(info["unshackle"]["service"], "NF")
 
     def test_unshackle_list_job_starts_probe_and_sets_needs_selection(self):
@@ -6802,15 +6798,15 @@ class UnshackleJobTests(unittest.TestCase):
 
     def test_parse_unshackle_command_from_streamhub(self):
         options = app_module.parse_unshackle_command(
-            'unshackle dl -q 720p -al nl -sl en,nl,fr --skip-subtitle-errors --remote --local-proxy -w S02E05 --display-name "Percy Jackson S01E01 The Lightning Thief" NF 80218003'
+            'unshackle dl -q 720p -al nl -sl en,nl,fr --skip-subtitle-errors -w S02E05 --display-name "Percy Jackson S01E01 The Lightning Thief" NF 80218003'
         )
         self.assertEqual(
             options,
             {
                 "service": "NF",
                 "title": "80218003",
-                "remote": True,
-                "local_proxy": True,
+                "remote": None,
+                "local_proxy": None,
                 "wanted": "S02E05",
                 "audio_langs": "nl",
                 "subtitle_langs": "en,nl,fr",
@@ -6850,7 +6846,7 @@ class UnshackleJobTests(unittest.TestCase):
             response = app_module.app.test_client().post(
                 "/api/jobs",
                 json={
-                    "command": "unshackle dl -q 720p -al nl -sl en,nl,fr --remote --local-proxy -w S02E05 NF 80218003"
+                    "command": "unshackle dl -q 720p -al nl -sl en,nl,fr -w S02E05 NF 80218003"
                 },
             )
         self.assertEqual(response.status_code, 201)
@@ -6858,8 +6854,8 @@ class UnshackleJobTests(unittest.TestCase):
             queue=None,
             service="NF",
             title="80218003",
-            remote=True,
-            local_proxy=True,
+            remote=None,
+            local_proxy=None,
             wanted="S02E05",
             audio_langs="nl",
             subtitle_langs="en,nl,fr",
@@ -6954,8 +6950,6 @@ class UnshackleJobTests(unittest.TestCase):
                 "-q",
                 "720p",
                 "--skip-subtitle-errors",
-                "--remote",
-                "--local-proxy",
                 "--output",
                 "/downloads",
                 "NF",
@@ -8064,8 +8058,8 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
                 self.assertEqual(job.argv[-2:], ["NF", "81666228"])
                 self.assertNotIn("--debug", job.argv)
-                self.assertIn("--remote", job.argv)
-                self.assertIn("--local-proxy", job.argv)
+                self.assertNotIn("--remote", job.argv)
+                self.assertNotIn("--local-proxy", job.argv)
                 self.assertEqual(job.phase, "streams controleren")
                 self._wait(job)
                 self.assertEqual(job.status, "needs_selection")
