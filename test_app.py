@@ -7913,6 +7913,88 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 job.status = "cancelled"
                 job.close_log()
 
+    def test_skip_dl_rich_tree_redraws_do_not_duplicate_tracks(self):
+        frame = [
+            "1 Video\n",
+            "└── [H.264, SDR] | en | 1280x720 @ 1705 kb/s, 23.976 FPS |\n",
+            "playready-h264mpl31-dash\n",
+            "1 Audio\n",
+            "└── [DD+] | en | 5.1 | 640 kb/s | English\n",
+            "2 Subtitles\n",
+            "├── [VTT] | nl | Dutch\n",
+            "└── [VTT] | en | English\n",
+            "2 Chapters\n",
+            "├── 00:00:00.000\n",
+            "└── 00:42:25.000 | Credits\n",
+            "1 Attachment\n",
+            "└── thumbnail | image/jpeg | 81666228\n",
+            "00:01 • SKIPPED\n",
+        ]
+        output = frame * 9 + [
+            "Skipped downloads as --skip-dl was used...\n",
+            "Processed all titles in 0m6s\n",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(output),
+                ),
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "pump_queue_once"),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.enqueue_unshackle_job(
+                    "NF",
+                    "81666228",
+                    remote=True,
+                    local_proxy=True,
+                    wanted="S04E05",
+                    audio_langs="orig,nl-be,en,lol",
+                    subtitle_langs="nl,en",
+                    quality="720p",
+                    video_bitrate="0-2500",
+                )
+                self.addCleanup(job.close_log)
+                self._wait(job)
+                info = job.info()
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["video"]], ["v1"]
+                )
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["audio"]], ["a1"]
+                )
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["subtitle"]], ["s1", "s2"]
+                )
+                available = info["streams"]["available_streams"]
+                self.assertEqual([item["track"] for item in available["video"]], ["v1"])
+                self.assertEqual([item["track"] for item in available["audio"]], ["a1"])
+                self.assertEqual(
+                    [item["track"] for item in available["subtitle"]], ["s1", "s2"]
+                )
+                self.assertEqual(job.list_track_map["audio"]["a1"]["bitrate"], 640.0)
+                client = app_module.app.test_client()
+                response = client.post(
+                    f"/api/jobs/{job.id}/streams",
+                    json={"tracks": {"video": ["v1"], "audio": ["a1"], "subtitle": ["s1", "s2"]}},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(job.argv[job.argv.index("-q") + 1], "720")
+                self.assertEqual(job.argv[job.argv.index("-al") + 1], "en")
+                self.assertEqual(job.argv[job.argv.index("-sl") + 1], "nl,en")
+                self.assertEqual(job.argv[job.argv.index("-ab") + 1], "640")
+                self.assertEqual(job.argv[job.argv.index("-c") + 1], "5.1")
+                job.close_log()
+
     def test_frontend_more_streams_button_uses_endpoint_for_unshackle(self):
         js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
         self.assertIn("job.engine === 'unshackle'", js)

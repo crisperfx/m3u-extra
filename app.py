@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.69-dev"
-APP_DISPLAY_VERSION = "2.0.3.69-dev"
+APP_VERSION = "2.0.3.70-dev"
+APP_DISPLAY_VERSION = "2.0.3.70-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8171,22 +8171,28 @@ class UnshackleJob(Job):
             group = self._unshackle_group
             if group:
                 available_bucket = self.streams.available.setdefault(group, [])
-                prefix = {"video": "v", "audio": "a", "subtitle": "s"}.get(group, group[0])
-                track = f"{prefix}{len(available_bucket) + 1}"
-                parsed = parse_unshackle_stream_line(cleaned, group, track=track)
-                if parsed:
-                    bucket = self.streams.buckets()[group]
-                    if any(item.get("requested") or item.get("track") is None for item in bucket):
-                        bucket[:] = [item for item in bucket if not item.get("requested") and item.get("track") is not None]
-                        changed = True
-                    if parsed not in available_bucket:
+                bucket = self.streams.buckets()[group]
+                # Rich hertekent dezelfde boom bij elke progress-frame; één
+                # trackregel mag maar één keer een synthetisch track-ID krijgen.
+                parsed = next(
+                    (item for item in available_bucket if item.get("raw") == cleaned), None
+                )
+                if parsed is None:
+                    prefix = {"video": "v", "audio": "a", "subtitle": "s"}.get(group, group[0])
+                    track = f"{prefix}{len(available_bucket) + 1}"
+                    parsed = parse_unshackle_stream_line(cleaned, group, track=track)
+                    if parsed:
+                        if any(item.get("requested") or item.get("track") is None for item in bucket):
+                            bucket[:] = [item for item in bucket if not item.get("requested") and item.get("track") is not None]
+                            changed = True
                         available_bucket.append(dict(parsed))
                         self.list_track_map.setdefault(group, {})[track] = dict(parsed)
                         changed = True
+                if parsed:
                     # --list toont alle beschikbare tracks; die worden niet
                     # automatisch als geselecteerd gemarkeerd.
                     if not self.list_mode and parsed not in bucket:
-                        bucket.append(parsed)
+                        bucket.append(dict(parsed))
                         changed = True
                     if group in self.progress_streams:
                         item = self._unshackle_items.get(parsed["raw"])
@@ -8328,7 +8334,7 @@ class UnshackleJob(Job):
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
-        env["COLUMNS"] = "80"
+        env["COLUMNS"] = "200"
         env["LINES"] = "50"
         master_fd = None
         slave_fd = None
