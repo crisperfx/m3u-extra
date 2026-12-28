@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.67-dev"
-APP_DISPLAY_VERSION = "2.0.3.67-dev"
+APP_VERSION = "2.0.3.68-dev"
+APP_DISPLAY_VERSION = "2.0.3.68-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6804,6 +6804,7 @@ class Job:
                         if self.list_mode:
                             self._apply_list_selectors()
                         self.status = "needs_selection"
+                        self.phase = "queued"
                     else:
                         if missing_audio_selection:
                             self.status = "failed"
@@ -7176,12 +7177,15 @@ class ArchivedJob:
 def get_job(job_id):
     if not valid_job_id(job_id):
         abort(404)
-    info = read_archived_info(job_id)
-    if info is not None:
-        return ArchivedJob(info)
+    # Een live taak heeft voorrang op archived metadata: bij enqueue wordt
+    # al metadata geschreven, en een archieflezing zou een lopende taak
+    # anders als "interrupted" presenteren (stop/delete faalt dan).
     job = _jobs.get(job_id)
     if job is not None:
         return job
+    info = read_archived_info(job_id)
+    if info is not None:
+        return ArchivedJob(info)
     abort(404)
 
 
@@ -8166,9 +8170,10 @@ class UnshackleJob(Job):
             if self.status != "cancelled":
                 if self.returncode == 0:
                     if self.list_mode:
-                        # --list probe: tracklijst is opgebouwd, wacht op selectie.
+                        # --list probe: tracklijst is opgebouwd, terug naar
+                        # wachtrij voor streamselectie.
                         self.status = "needs_selection"
-                        self.phase = "streams controleren"
+                        self.phase = "queued"
                         self.progress = None
                     else:
                         self.apply_unshackle_tags()
@@ -8227,6 +8232,8 @@ def enqueue_unshackle_job(
         quality=quality,
         video_bitrate=video_bitrate,
     )
+    if queue is None:
+        queue = not bool(load_settings().get("auto_start", True))
     service_upper = str(service or "").strip().upper()
     # --list alleen wanneer de taak naar de wachtrij gaat (auto_start uit),
     # zodat de tracklijst eerst wordt opgesomd (dry-run) voor stream-edit.
@@ -8248,8 +8255,6 @@ def enqueue_unshackle_job(
     local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
     if local_proxy:
         remote = True
-    if queue is None:
-        queue = not bool(load_settings().get("auto_start", True))
     # --list draait altijd als probe in de wachtrij (tracklijst opslaan),
     # dus forceer queue-pad en start niet direct.
     if list_mode:

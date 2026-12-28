@@ -6603,10 +6603,102 @@ class UnshackleJobTests(unittest.TestCase):
                 time.sleep(0.05)
 
             self.assertEqual(job.status, "needs_selection")
+            self.assertEqual(job.phase, "queued")
             self.assertTrue(job.needs_stream_selection)
             self.assertGreater(len(job.streams.available.get("video", [])), 0)
             self.assertGreater(len(job.streams.available.get("audio", [])), 0)
             self.assertIn("--list", job.command)
+            self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
+
+    def test_extension_submit_without_queue_runs_list_probe_and_returns_to_queued(self):
+        import time
+
+        class FakeStdout:
+            def __iter__(self):
+                return iter([
+                    "1 Video\n",
+                    "  ├── 1080p | 5000 Kbps | avc1.640028 | eng | 358 Segments | Main | ~22m52s\n",
+                    "2 Audio\n",
+                    "  ├── Nederlands | nl | 128 Kbps | 15 | aac | 358 Segments | Main\n",
+                    "  └── English | en | 128 Kbps | 16 | aac | 358 Segments | Main\n",
+                ])
+
+        class FakeProc:
+            stdout = FakeStdout()
+
+            def wait(self):
+                return 0
+
+        jobs = {}
+        with (
+            mock.patch.object(app_module, "_jobs", jobs),
+            mock.patch.object(app_module.subprocess, "Popen", return_value=FakeProc()),
+            mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+            mock.patch.object(app_module, "pump_queue_once"),
+            mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+            mock.patch.object(app_module, "pty", None),
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+        ):
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "NF",
+                        "title": "80218003",
+                        "wanted": "S01E01",
+                        "audio_langs": "nl,en",
+                        "subtitle_langs": "nl,en",
+                        "quality": "720p",
+                        "remote": True,
+                        "local_proxy": True,
+                    },
+                },
+            )
+            self.assertEqual(response.status_code, 201)
+            job = jobs[response.get_json()["id"]]
+            self.addCleanup(job.close_log)
+            self.addCleanup(
+                lambda: app_module.log_file_path(job.id).unlink(missing_ok=True)
+            )
+            self.addCleanup(
+                lambda: app_module.metadata_file_path(job.id).unlink(missing_ok=True)
+            )
+            self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
+            for _ in range(200):
+                if job.status in ("needs_selection", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(job.status, "needs_selection")
+            self.assertEqual(job.phase, "queued")
+            self.assertTrue(job.needs_stream_selection)
+            self.assertGreater(len(job.streams.available.get("video", [])), 0)
+            self.assertGreater(len(job.streams.available.get("audio", [])), 0)
+            self.assertEqual(
+                app_module.app.test_client().get(f"/api/jobs/{job.id}").get_json()["phase"],
+                "queued",
+            )
+
+    def test_cancel_and_delete_live_job_with_archived_metadata(self):
+        argv = ["/usr/local/bin/unshackle", "dl", "https://example.com/watch"]
+        job = app_module.Job("unshackle dl https://example.com/watch", argv)
+        job.status = "running"
+        job.phase = "downloaden"
+        with (
+            mock.patch.object(app_module, "_jobs", {job.id: job}),
+            mock.patch.object(app_module, "pump_queue_once"),
+        ):
+            app_module.write_archived_info(job)
+            client = app_module.app.test_client()
+            self.assertEqual(
+                client.post(f"/api/jobs/{job.id}/cancel").status_code, 200
+            )
+            self.assertEqual(job.status, "cancelled")
+            self.assertEqual(
+                client.delete(f"/api/jobs/{job.id}").status_code, 200
+            )
+            self.assertNotIn(job.id, app_module._jobs)
 
     def test_index_has_no_separate_unshackle_tab(self):
         html = app_module.app.test_client().get("/").get_data(as_text=True)
