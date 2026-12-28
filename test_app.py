@@ -8073,6 +8073,74 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.assertEqual(job.argv[job.argv.index("-c") + 1], "5.1")
                 job.close_log()
 
+    def test_amzn_key_pair_branch_is_not_parsed_as_audio_stream(self):
+        frame = [
+            "1 Video\n",
+            "└── [H.264, SDR] | nl | 640x480 @ 2000 kb/s, 23.976 FPS\n",
+            "1 Audio\n",
+            "└── [AAC] | nl | 2.0 | 128 kb/s | Dutch\n",
+            "00:03 • SKIPPED\n",
+            "AGgAdAB0AHAAOgAvAC8AcwBjAGgAZQBtAGEAcwAuAG0AaQBjAHIAbwBzAG8AZgB0AC4AYw\n",
+            "└── 9a4e53ab34d943b49e9044d7b9514858:862f54675741e1dfd6b3e50d2e58cb81\n",
+            "from vault API\n",
+            "Skipped downloads as --skip-dl was used...\n",
+            "Processed all titles in 0m11s \n",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(frame * 3),
+                ),
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "pump_queue_once"),
+                mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.enqueue_unshackle_job(
+                    "AMZN",
+                    "0OWMXTUQYUJ377LA3BK7F2QGJ2",
+                    remote=True,
+                    local_proxy=True,
+                    wanted="S01E10",
+                    audio_langs="orig,nl-be,en,lol",
+                    subtitle_langs="nl,en",
+                    quality="720p",
+                    video_bitrate="0-2500",
+                )
+                self.addCleanup(job.close_log)
+                self._wait(job)
+                info = job.info()
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["video"]], ["v1"]
+                )
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["audio"]], ["a1"]
+                )
+                self.assertEqual(
+                    [
+                        item["track"]
+                        for item in info["streams"]["subtitle"]
+                        if item["track"] is not None
+                    ],
+                    [],
+                )
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["available_streams"]["audio"]],
+                    ["a1"],
+                )
+                self.assertEqual(
+                    job.decryption_keys.get("9a4e53ab34d943b49e9044d7b9514858"),
+                    "862f54675741e1dfd6b3e50d2e58cb81",
+                )
+                job.close_log()
+
     def test_finished_and_cancelled_unshackle_jobs_clear_progress_state(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

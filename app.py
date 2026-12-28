@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.73-dev"
-APP_DISPLAY_VERSION = "2.0.3.73-dev"
+APP_VERSION = "2.0.3.74-dev"
+APP_DISPLAY_VERSION = "2.0.3.74-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8174,17 +8174,17 @@ class UnshackleJob(Job):
                 changed = True
         elif (branch := UNSHACKLE_BRANCH_PATTERN.match(cleaned)):
             group = self._unshackle_group
-            if group:
+            branch_content = branch.group(1).strip().rstrip("│┃ ").strip()
+            # KID:KEY-regels staan in dezelfde Rich-boom onder de laatste
+            # trackgroep (AMZN/PlayReady) en zijn geen audiotrack.
+            if group and not KEY_PAIR_PATTERN.search(branch_content):
                 available_bucket = self.streams.available.setdefault(group, [])
                 bucket = self.streams.buckets()[group]
                 # Rich hertekent dezelfde boom bij elke progress-frame; één
                 # trackregel mag maar één keer een synthetisch track-ID krijgen.
                 key = (
                     group,
-                    re.sub(
-                        r"\s+", " ",
-                        branch.group(1).strip().rstrip("│┃ ").strip(),
-                    ).lower(),
+                    re.sub(r"\s+", " ", branch_content).lower(),
                 )
                 parsed = self._unshackle_branch_map.get(key)
                 if parsed is None:
