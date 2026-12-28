@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.70-dev"
-APP_DISPLAY_VERSION = "2.0.3.70-dev"
+APP_VERSION = "2.0.3.71-dev"
+APP_DISPLAY_VERSION = "2.0.3.71-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7882,6 +7882,7 @@ class UnshackleJob(Job):
         self._unshackle_items = {}
         self._unshackle_original_language = None
         self.list_track_map = {}
+        self._unshackle_branch_map = {}
         self._before_paths = set()
         if quality:
             self.streams.video.append(
@@ -8167,21 +8168,27 @@ class UnshackleJob(Job):
                 )
                 self.active_stream = dict(item)
                 changed = True
-        elif UNSHACKLE_BRANCH_PATTERN.match(cleaned):
+        elif (branch := UNSHACKLE_BRANCH_PATTERN.match(cleaned)):
             group = self._unshackle_group
             if group:
                 available_bucket = self.streams.available.setdefault(group, [])
                 bucket = self.streams.buckets()[group]
                 # Rich hertekent dezelfde boom bij elke progress-frame; één
                 # trackregel mag maar één keer een synthetisch track-ID krijgen.
-                parsed = next(
-                    (item for item in available_bucket if item.get("raw") == cleaned), None
+                key = (
+                    group,
+                    re.sub(
+                        r"\s+", " ",
+                        branch.group(1).strip().rstrip("│┃ ").strip(),
+                    ).lower(),
                 )
+                parsed = self._unshackle_branch_map.get(key)
                 if parsed is None:
                     prefix = {"video": "v", "audio": "a", "subtitle": "s"}.get(group, group[0])
                     track = f"{prefix}{len(available_bucket) + 1}"
                     parsed = parse_unshackle_stream_line(cleaned, group, track=track)
                     if parsed:
+                        self._unshackle_branch_map[key] = parsed
                         if any(item.get("requested") or item.get("track") is None for item in bucket):
                             bucket[:] = [item for item in bucket if not item.get("requested") and item.get("track") is not None]
                             changed = True
@@ -9646,6 +9653,7 @@ def more_job_streams(job_id):
         job.active_stream = None
         job.streams = StreamCollector()
         job.list_track_map = {}
+        job._unshackle_branch_map = {}
         job._unshackle_group = None
         job._unshackle_current = None
         job._unshackle_items = {}

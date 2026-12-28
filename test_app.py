@@ -7930,7 +7930,12 @@ class UnshackleProbeFlowTests(unittest.TestCase):
             "└── thumbnail | image/jpeg | 81666228\n",
             "00:01 • SKIPPED\n",
         ]
-        output = frame * 9 + [
+        variant = [
+            ("│   " + line if line.startswith(("├", "└")) else line).replace("\n", " │\n")
+            if line.startswith(("├", "└")) else line
+            for line in frame
+        ]
+        output = frame * 9 + variant * 2 + [
             "Skipped downloads as --skip-dl was used...\n",
             "Processed all titles in 0m6s\n",
         ]
