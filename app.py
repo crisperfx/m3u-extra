@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.75-dev"
-APP_DISPLAY_VERSION = "2.0.3.75-dev"
+APP_VERSION = "2.0.3.76-dev"
+APP_DISPLAY_VERSION = "2.0.3.76-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -724,6 +724,7 @@ UNSHACKLE_GROUP_PATTERN = re.compile(
 UNSHACKLE_BRANCH_PATTERN = re.compile(
     r"^\s*[│┃\s]*[├└][─═-]{1,}\s*(.+?)\s*[│┃]?\s*$"
 )
+UNSHACKLE_BOX_GLYPH_PATTERN = re.compile(r"^[\s│┃┌┐└┘├┤┬┴┼─═╭╮╰╯]+$")
 UNSHACKLE_LIST_BITRATE_PATTERN = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:kbps|kb/s)", re.I
 )
@@ -1893,7 +1894,9 @@ def parse_unshackle_stream_line(raw, kind, track=None):
     match = UNSHACKLE_BRANCH_PATTERN.match(line)
     if not match:
         return None
-    text = match.group(1).strip()
+    text = match.group(1).strip().rstrip("│┃┘└┐┌├┤┬┴┼─═╭╮╰╯ ").strip()
+    if UNSHACKLE_BOX_GLYPH_PATTERN.fullmatch(text) or not re.search(r"[A-Za-z0-9]", text):
+        return None
     parts = [part.strip() for part in text.split("|") if part.strip()]
     code, language = stream_language(text)
     resolution_match = RESOLUTION_PATTERN.search(text)
@@ -6466,7 +6469,13 @@ class Job:
                 {"kid": kid, "key": key}
                 for kid, key in sorted(self.decryption_keys.items())
             ],
-            "streams": self.streams.info(),
+            "streams": {
+                **self.streams.info(),
+                "list_selection": bool(
+                    getattr(self, "list_mode", False)
+                    and has_unshackle_selection_flags(self.argv)
+                ),
+            },
             "progress_streams": {
                 kind: [dict(item) for item in items]
                 for kind, items in self.progress_streams.items()
@@ -6734,7 +6743,18 @@ class Job:
         return self.info()
 
     def _apply_list_selectors(self):
-        if not self.list_mode or not self.list_selectors:
+        if not self.list_mode:
+            return
+        if has_unshackle_selection_flags(self.argv):
+            chosen = unshackle_list_selection(
+                self.argv,
+                self.streams.available,
+                getattr(self, "_unshackle_original_language", None),
+            )
+            for kind in ("video", "audio", "subtitle"):
+                setattr(self.streams, kind, [dict(item) for item in chosen.get(kind, [])])
+            return
+        if not self.list_selectors:
             return
         available = self.streams.available
         for kind in ("video", "audio", "subtitle"):
@@ -7761,6 +7781,231 @@ def strip_unshackle_selection_flags(argv):
     return strip_unshackle_selectors(tokens)
 
 
+UNSHACKLE_LIST_SELECTION_OPTIONS = (
+    ("-q", "--quality"),
+    ("-vb-range", "--vbitrate-range"),
+    ("-al", "--a-lang"),
+    ("-sl", "--s-lang"),
+    ("-l", "--lang"),
+    ("-vl", "--v-lang"),
+    ("-fsl", "--forced-s-lang"),
+    ("-ab-range", "--abitrate-range"),
+    ("-c", "--channels"),
+    ("-a", "--acodec"),
+    ("-v", "--vcodec"),
+    ("-r", "--range"),
+)
+
+
+def _unshackle_option_values(argv, options):
+    for option in options:
+        value = option_value(argv, option)
+        if value is not None:
+            return value
+    return None
+
+
+def has_unshackle_selection_flags(argv):
+    return any(
+        _unshackle_option_values(argv, options) is not None
+        for options in UNSHACKLE_LIST_SELECTION_OPTIONS
+    ) or has_option(
+        argv,
+        {"-ad", "--audio-description", "-fs", "--forced-subs", "-fso", "--forced-subs-only"},
+    )
+
+
+def _unshackle_track_text(item):
+    return " ".join(
+        str(item.get(key) or "")
+        for key in ("language_code", "language", "name", "details", "raw")
+    )
+
+
+def _unshackle_track_language_codes(item):
+    text = _unshackle_track_text(item)
+    codes = set()
+    for pattern in (LANGUAGE_REGION_PATTERN, LANGUAGE_CODE_PATTERN, LANGUAGE_NAME_PATTERN):
+        for match in pattern.finditer(text):
+            code = canonical_language_code(match.group(1))
+            if code:
+                codes.add(code)
+    code = canonical_language_code(item.get("language_code") or item.get("language"))
+    if code:
+        codes.add(code)
+    return codes
+
+
+def _unshackle_track_resolution(item):
+    text = " ".join(str(item.get(key) or "") for key in ("resolution", "details", "raw"))
+    match = RESOLUTION_PATTERN.search(text)
+    if not match:
+        return None, None
+    width, height = match.group(1).lower().split("x")
+    return int(height), int(width)
+
+
+def _unshackle_track_rank(item):
+    return (
+        _unshackle_track_bitrate(item) or 0,
+        _unshackle_track_resolution(item)[0] or 0,
+        _unshackle_track_resolution(item)[1] or 0,
+    )
+
+
+def _unshackle_language_tokens(value):
+    return [token.strip().lower() for token in str(value or "").split(",") if token.strip()]
+
+
+def _resolve_unshackle_language_token(token, original_language):
+    if token == "orig":
+        return canonical_language_code(original_language)
+    if token in ("all", "best"):
+        return token
+    return canonical_language_code(token) or token
+
+
+def _unshackle_language_match(item, tokens, original_language=None):
+    codes = _unshackle_track_language_codes(item)
+    for token in tokens:
+        if not token.startswith("-"):
+            continue
+        resolved = _resolve_unshackle_language_token(token[1:], original_language)
+        if resolved and any(
+            code == resolved or code.split("-")[0] == resolved.split("-")[0]
+            for code in codes
+        ):
+            return False
+    positive = [
+        _resolve_unshackle_language_token(token, original_language)
+        for token in tokens
+        if not token.startswith("-")
+    ]
+    if not positive or "all" in positive:
+        return True
+    positive = [token for token in positive if token not in ("all", "best")]
+    if not positive:
+        return True
+    for token in positive:
+        base = token.split("-")[0]
+        for code in codes:
+            if (
+                code == token
+                or code.split("-")[0] == base
+                or (len(token) <= 2 and code.startswith(token + "-"))
+            ):
+                return True
+    return False
+
+
+def _unshackle_is_descriptive(item):
+    text = _unshackle_track_text(item).lower()
+    return "descriptive" in text or "audio description" in text
+
+
+def _unshackle_is_forced(item):
+    text = _unshackle_track_text(item).lower()
+    return "forced" in text or "sdh" in text
+
+
+def unshackle_list_selection(argv, available, original_language=None):
+    """Map stored unshackle dl flags onto the tracks reported by an unfiltered --list.
+
+    --list probes run with selection flags stripped, so the effective selection
+    has to be reconstructed from the stored command before the user edits it.
+    """
+    argv = list(argv or [])
+    available = available or {}
+    result = {"video": [], "audio": [], "subtitle": []}
+
+    quality = _unshackle_option_values(argv, ("-q", "--quality"))
+    vb_range = _unshackle_option_values(argv, ("-vb-range", "--vbitrate-range"))
+    a_lang = _unshackle_option_values(argv, ("-al", "--a-lang"))
+    s_lang = _unshackle_option_values(argv, ("-sl", "--s-lang"))
+    lang = _unshackle_option_values(argv, ("-l", "--lang"))
+    best_available = has_option(argv, {"--warn-only", "--best-available"})
+    forced_subs = has_option(argv, {"-fs", "--forced-subs", "-fso", "--forced-subs-only"})
+    audio_description = has_option(argv, {"-ad", "--audio-description"})
+
+    videos = [
+        item for item in (available.get("video") or [])
+        if isinstance(item, dict) and item.get("track") is not None
+    ]
+    if quality is not None or vb_range is not None:
+        pool = videos
+        bounds = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", str(vb_range or ""))
+        if vb_range is not None and bounds:
+            low, high = int(bounds.group(1)), int(bounds.group(2))
+            pool = [
+                item for item in pool
+                if (bitrate := _unshackle_track_bitrate(item)) is not None
+                and low <= bitrate <= high
+            ]
+        heights = [int(value) for value in re.findall(r"\d{3,4}", str(quality or ""))]
+        if heights:
+            chosen = []
+            for height in heights:
+                hits = [item for item in pool if _unshackle_track_resolution(item)[0] == height]
+                if hits:
+                    best = max(hits, key=_unshackle_track_rank)
+                    if best not in chosen:
+                        chosen.append(best)
+            if not chosen and best_available and pool:
+                chosen = [max(pool, key=_unshackle_track_rank)]
+        elif pool:
+            chosen = [max(pool, key=_unshackle_track_rank)]
+        else:
+            chosen = []
+        result["video"] = [dict(item) for item in chosen]
+
+    if a_lang is not None or lang is not None or audio_description:
+        pool = [
+            item for item in (available.get("audio") or [])
+            if isinstance(item, dict) and item.get("track") is not None
+        ]
+        if not audio_description:
+            pool = [item for item in pool if not _unshackle_is_descriptive(item)]
+        tokens = _unshackle_language_tokens(a_lang or lang or "best")
+        pool = [item for item in pool if _unshackle_language_match(item, tokens, original_language)]
+        groups = {}
+        for item in pool:
+            codes = _unshackle_track_language_codes(item)
+            key = min(codes) if codes else str(item.get("track"))
+            if key not in groups or _unshackle_track_rank(item) > _unshackle_track_rank(groups[key]):
+                groups[key] = item
+        result["audio"] = [dict(groups[key]) for key in sorted(groups)]
+
+    if s_lang is not None:
+        pool = [
+            item for item in (available.get("subtitle") or [])
+            if isinstance(item, dict) and item.get("track") is not None
+        ]
+        if not forced_subs:
+            pool = [item for item in pool if not _unshackle_is_forced(item)]
+        tokens = _unshackle_language_tokens(s_lang)
+        result["subtitle"] = [
+            dict(item) for item in pool
+            if _unshackle_language_match(item, tokens, original_language)
+        ]
+
+    if has_option(argv, {"-nv", "--no-video"}):
+        result["video"] = []
+    if has_option(argv, {"-na", "--no-audio"}):
+        result["audio"] = []
+    if has_option(argv, {"-ns", "--no-subs"}):
+        result["subtitle"] = []
+    if has_option(argv, {"-V", "--video-only"}):
+        result["audio"] = []
+        result["subtitle"] = []
+    if has_option(argv, {"-A", "--audio-only"}):
+        result["video"] = []
+        result["subtitle"] = []
+    if has_option(argv, {"-S", "--subs-only"}):
+        result["video"] = []
+        result["audio"] = []
+    return result
+
+
 def unshackle_probe_command(argv, flag="--list"):
     tokens = strip_unshackle_selection_flags(argv)
     dl_index = next((index for index, token in enumerate(tokens) if token == "dl"), None)
@@ -7801,10 +8046,7 @@ def build_unshackle_argv(
     subtitle_langs = clean_unshackle_option(subtitle_langs)
     quality = clean_unshackle_option(quality)
     video_bitrate = clean_unshackle_option(video_bitrate)
-    argv = [UNSHACKLE_BINARY]
-    if str(service or "").upper() in {"NF", "AMZN", "VRT"}:
-        argv.append("--debug")
-    argv.append("dl")
+    argv = [UNSHACKLE_BINARY, "dl"]
     if wanted:
         argv.extend(["-w", wanted])
         argv.append("--no-folder")
@@ -8174,10 +8416,21 @@ class UnshackleJob(Job):
                 changed = True
         elif (branch := UNSHACKLE_BRANCH_PATTERN.match(cleaned)):
             group = self._unshackle_group
-            branch_content = branch.group(1).strip().rstrip("│┃ ").strip()
-            # KID:KEY-regels staan in dezelfde Rich-boom onder de laatste
-            # trackgroep (AMZN/PlayReady) en zijn geen audiotrack.
-            if group and not KEY_PAIR_PATTERN.search(branch_content):
+            branch_content = (
+                branch.group(1)
+                .strip()
+                .rstrip("│┃┘└┐┌├┤┬┴┼─═╭╮╰╯ ")
+                .strip()
+            )
+            # Rich hertekent de boom bij elke frame; een losse hoek/vertical
+            # (bijv. "┘") is geen track, en KID:KEY-regels onder de laatste
+            # trackgroep (AMZN/PlayReady) zijn geen audiotrack.
+            if (
+                group
+                and not UNSHACKLE_BOX_GLYPH_PATTERN.fullmatch(branch_content)
+                and re.search(r"[A-Za-z0-9]", branch_content)
+                and not KEY_PAIR_PATTERN.search(branch_content)
+            ):
                 available_bucket = self.streams.available.setdefault(group, [])
                 bucket = self.streams.buckets()[group]
                 # Rich hertekent dezelfde boom bij elke progress-frame; één
@@ -8456,6 +8709,8 @@ class UnshackleJob(Job):
             self.clear_progress_state()
             if self.status != "cancelled":
                 if self.returncode == 0:
+                    if self.list_mode:
+                        self._apply_list_selectors()
                     if is_probe_job(self):
                         # --list / --skip-dl probe: tracklijst is opgebouwd,
                         # terug naar wachtrij voor streamselectie.

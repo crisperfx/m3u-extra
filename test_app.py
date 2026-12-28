@@ -6487,7 +6487,6 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
-                "--debug",
                 "dl",
                 "--skip-subtitle-errors",
                 "--remote",
@@ -6510,7 +6509,6 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
-                "--debug",
                 "dl",
                 "-w",
                 "S02E05",
@@ -6554,7 +6552,6 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
-                "--debug",
                 "dl",
                 "-w",
                 "S01E01",
@@ -6945,7 +6942,6 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 "/usr/local/bin/unshackle",
-                "--debug",
                 "dl",
                 "-w",
                 "S02E05",
@@ -7101,7 +7097,6 @@ class UnshackleJobTests(unittest.TestCase):
             argv,
             [
                 app_module.UNSHACKLE_BINARY,
-                "--debug",
                 "dl",
                 "--skip-subtitle-errors",
                 "--output",
@@ -8014,8 +8009,7 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.assertEqual(job.argv[job.argv.index("-q") + 1], "1080")
                 self.assertEqual(job.argv[job.argv.index("-ab") + 1], "640")
                 self.assertEqual(job.argv[job.argv.index("-c") + 1], "6")
-                self.assertNotIn("--debug", [])
-                self.assertIn("--debug", job.argv)
+                self.assertNotIn("--debug", job.argv)
                 with mock.patch.object(job, "launch") as launch:
                     started, remaining = app_module.activate_queue("ndl")
                     self.assertEqual(started, 1)
@@ -8069,7 +8063,7 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                     self.assertNotIn(flag, job.argv, flag)
                 self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
                 self.assertEqual(job.argv[-2:], ["NF", "81666228"])
-                self.assertIn("--debug", job.argv)
+                self.assertNotIn("--debug", job.argv)
                 self.assertIn("--remote", job.argv)
                 self.assertIn("--local-proxy", job.argv)
                 self.assertEqual(job.phase, "streams controleren")
@@ -8279,6 +8273,79 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                     "862f54675741e1dfd6b3e50d2e58cb81",
                 )
                 job.close_log()
+
+    def test_vrt_list_probe_applies_stored_selection_flags(self):
+        url = "https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a5/"
+        argv = [
+            "/usr/local/bin/unshackle", "dl", "--list",
+            "-w", "S01E05", "--no-folder",
+            "-al", "orig,nl-be,en,lol", "--warn-only",
+            "-sl", "nl,en", "-q", "720p", "-vb-range", "0-2500",
+            "--skip-subtitle-errors", "--output", "/downloads", "VRT", url,
+        ]
+        output = [
+            "│ 6 Videos │\n",
+            "│ ├── [H.264, SDR] | 1920x1080 @ 4995 kb/s, 50.000 FPS │\n",
+            "│ ├── [H.264, SDR] | 1280x720 @ 3298 kb/s, 50.000 FPS │\n",
+            "│ ├── [H.264, SDR] | 960x540 @ 2196 kb/s, 25.000 FPS │\n",
+            "│ ├── [H.264, SDR] | 768x432 @ 1299 kb/s, 25.000 FPS │\n",
+            "│ ├── [H.264, SDR] | 640x360 @ 899 kb/s, 25.000 FPS │\n",
+            "│ ├── [H.264, SDR] | 480x270 @ 550 kb/s, 25.000 FPS │\n",
+            "│ 2 Audio │\n",
+            "│ ├── [AAC] | nl | 2.0 · 96 kb/s · Dutch │\n",
+            "│ ├── [AAC] | nl | 2.0 · 96 kb/s · Dutch (Descriptive) │\n",
+            "│ 2 Subtitles │\n",
+            "│ ├── [STPP] | nl | Dutch │\n",
+            "│ └── ┘\n",
+            "Processed all titles in 0m4s\n",
+            "+ Original language: nl\n",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(output * 3),
+                ) as popen,
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "pump_queue_once"),
+                mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.UnshackleJob(
+                    argv, "VRT", url, False, False,
+                    wanted="S01E05", audio_langs="orig,nl-be,en,lol",
+                    subtitle_langs="nl,en", quality="720p",
+                    video_bitrate="0-2500", list_mode=True,
+                )
+                self.addCleanup(job.close_log)
+                job.run_probe()
+                self._wait(job, wanted=("needs_selection", "failed"))
+                info = job.info()
+                streams = info["streams"]
+                available = streams["available_streams"]
+                run_argv = popen.call_args.args[0]
+                self.assertEqual(run_argv[run_argv.index("dl") + 1], "--list")
+                self.assertEqual(run_argv[run_argv.index("-w") + 1], "S01E05")
+                self.assertNotIn("--debug", run_argv)
+                self.assertEqual(run_argv[-2:], ["VRT", url])
+                self.assertEqual(len(available["video"]), 6)
+                self.assertEqual([item["track"] for item in available["audio"]], ["a1", "a2"])
+                self.assertEqual([item["track"] for item in available["subtitle"]], ["s1"])
+                self.assertEqual([item["track"] for item in streams["video"]], ["v3"])
+                self.assertEqual([item["track"] for item in streams["audio"]], ["a1"])
+                self.assertEqual([item["track"] for item in streams["subtitle"]], ["s1"])
+                self.assertTrue(streams["list_selection"])
+                job.close_log()
+
+    def test_box_drawing_corner_is_not_parsed_as_stream(self):
+        for line in ("│ └── ┘", "└──┘", "│ └── │", "┘"):
+            self.assertIsNone(app_module.parse_unshackle_stream_line(line, "subtitle", "s2"))
 
     def test_finished_and_cancelled_unshackle_jobs_clear_progress_state(self):
         with tempfile.TemporaryDirectory() as directory:

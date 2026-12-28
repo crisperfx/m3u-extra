@@ -35,7 +35,7 @@
       const real = selected.filter(
         (stream) => stream && stream.track != null && String(stream.track).trim() !== ''
       );
-      if (real.length) return real;
+      if (real.length || streams.list_selection) return real;
       const avail = Array.isArray(available[key]) ? available[key] : [];
       return avail.filter(
         (stream) => stream && stream.track != null && String(stream.track).trim() !== ''
