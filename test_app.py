@@ -8284,21 +8284,20 @@ class UnshackleProbeFlowTests(unittest.TestCase):
             "--skip-subtitle-errors", "--output", "/downloads", "VRT", url,
         ]
         output = [
-            "│ 6 Videos │\n",
-            "│ ├── [H.264, SDR] | 1920x1080 @ 4995 kb/s, 50.000 FPS │\n",
-            "│ ├── [H.264, SDR] | 1280x720 @ 3298 kb/s, 50.000 FPS │\n",
-            "│ ├── [H.264, SDR] | 960x540 @ 2196 kb/s, 25.000 FPS │\n",
-            "│ ├── [H.264, SDR] | 768x432 @ 1299 kb/s, 25.000 FPS │\n",
-            "│ ├── [H.264, SDR] | 640x360 @ 899 kb/s, 25.000 FPS │\n",
-            "│ ├── [H.264, SDR] | 480x270 @ 550 kb/s, 25.000 FPS │\n",
-            "│ 2 Audio │\n",
-            "│ ├── [AAC] | nl | 2.0 · 96 kb/s · Dutch │\n",
-            "│ ├── [AAC] | nl | 2.0 · 96 kb/s · Dutch (Descriptive) │\n",
-            "│ 2 Subtitles │\n",
-            "│ ├── [STPP] | nl | Dutch │\n",
-            "│ └── ┘\n",
-            "Processed all titles in 0m4s\n",
-            "+ Original language: nl\n",
+            "│ 6 Videos                                                           │\n",
+            "│ ├── [H.264, SDR] | nl | 1920x1080 @ 4995 kb/s, 50.000 FPS          │\n",
+            "│ ├── [H.264, SDR] | nl | 1280x720 @ 3298 kb/s, 50.000 FPS           │\n",
+            "│ ├── [H.264, SDR] | nl | 960x540 @ 2196 kb/s, 25.000 FPS            │\n",
+            "│ ├── [H.264, SDR] | nl | 768x432 @ 1299 kb/s, 25.000 FPS            │\n",
+            "│ ├── [H.264, SDR] | nl | 640x360 @ 899 kb/s, 25.000 FPS             │\n",
+            "│ └── [H.264, SDR] | nl | 480x270 @ 550 kb/s, 25.000 FPS             │\n",
+            "│ 2 Audio                                                            │\n",
+            "│ ├── [AAC] | nl | 2.0 | 96 kb/s | Dutch                             │\n",
+            "│ └── [AAC] | nl | 2.0 | 96 kb/s | Dutch (Descriptive)               │\n",
+            "│ 1 Subtitle                                                         │\n",
+            "│ └── [STPP] | nl | Dutch                                            │\n",
+            "Nothing was exported\n",
+            "Processed all titles in 0m1s\n",
         ]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -8326,6 +8325,7 @@ class UnshackleProbeFlowTests(unittest.TestCase):
                 self.addCleanup(job.close_log)
                 job.run_probe()
                 self._wait(job, wanted=("needs_selection", "failed"))
+                self.assertEqual(job.status, "needs_selection")
                 info = job.info()
                 streams = info["streams"]
                 available = streams["available_streams"]

@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.76-dev"
-APP_DISPLAY_VERSION = "2.0.3.76-dev"
+APP_VERSION = "2.0.3.77-dev"
+APP_DISPLAY_VERSION = "2.0.3.77-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7876,10 +7876,14 @@ def _unshackle_language_match(item, tokens, original_language=None):
             for code in codes
         ):
             return False
+    # "orig" is unresolved when the service did not report an original
+    # language; dropping it lets explicit tokens decide, and an empty list
+    # falls through to all tracks instead of selecting nothing.
     positive = [
-        _resolve_unshackle_language_token(token, original_language)
+        resolved
         for token in tokens
         if not token.startswith("-")
+        and (resolved := _resolve_unshackle_language_token(token, original_language)) is not None
     ]
     if not positive or "all" in positive:
         return True
