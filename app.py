@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.77-dev"
-APP_DISPLAY_VERSION = "2.0.3.77-dev"
+APP_VERSION = "2.0.3.78-dev"
+APP_DISPLAY_VERSION = "2.0.3.78-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -7444,6 +7444,25 @@ def load_unshackle_config():
     return {"path": str(path), "exists": True, "data": data, "sections": sections, "descriptions": descriptions, "metadata": metadata}
 
 
+def unshackle_remote_enabled():
+    try:
+        data = (load_unshackle_config().get("data") or {})
+    except Exception:
+        data = {}
+    if "remote" in data:
+        return bool(data.get("remote"))
+    return bool(UNSHACKLE_REMOTE)
+
+
+def unshackle_local_proxy_enabled():
+    try:
+        data = (load_unshackle_config().get("data") or {})
+    except Exception:
+        data = {}
+    if "local-proxy" in data:
+        return bool(data.get("local-proxy"))
+    return bool(UNSHACKLE_LOCAL_PROXY)
+
 def save_unshackle_config(data):
     if not isinstance(data, dict):
         raise ValueError("Configuratie moet een YAML-object zijn")
@@ -7538,8 +7557,8 @@ def health():
             ),
             "youtube_proxy": bool(YOUTUBE_PROXY),
             "unshackle_binary": UNSHACKLE_BINARY,
-            "unshackle_remote": bool(UNSHACKLE_REMOTE),
-            "unshackle_local_proxy": bool(UNSHACKLE_LOCAL_PROXY),
+            "unshackle_remote": unshackle_remote_enabled(),
+            "unshackle_local_proxy": unshackle_local_proxy_enabled(),
             "shaka_packager": bool(
                 Path(SHAKA_PACKAGER_BINARY).is_file() or shutil.which("shaka-packager")
             ),
@@ -8041,8 +8060,14 @@ def build_unshackle_argv(
         raise ValueError("Ongeldige unshackle-service")
     if not title or len(title) > 300 or title.startswith("-") or re.search(r"\s", title):
         raise ValueError("Ongeldige unshackle-titel of -ID")
-    remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
-    local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
+    if remote is None:
+        remote = unshackle_remote_enabled()
+    else:
+        remote = bool(remote) and unshackle_remote_enabled()
+    if local_proxy is None:
+        local_proxy = unshackle_local_proxy_enabled()
+    else:
+        local_proxy = bool(local_proxy) and unshackle_local_proxy_enabled()
     if local_proxy:
         remote = True
     wanted = clean_unshackle_option(wanted)
@@ -8816,8 +8841,14 @@ def enqueue_unshackle_job(
             argv.append(probe_flag)
     service = str(service or "").strip()
     title = str(title or "").strip()
-    remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
-    local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
+    if remote is None:
+        remote = unshackle_remote_enabled()
+    else:
+        remote = bool(remote) and unshackle_remote_enabled()
+    if local_proxy is None:
+        local_proxy = unshackle_local_proxy_enabled()
+    else:
+        local_proxy = bool(local_proxy) and unshackle_local_proxy_enabled()
     if local_proxy:
         remote = True
     with _jobs_lock:
