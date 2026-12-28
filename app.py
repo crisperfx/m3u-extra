@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.74-dev"
-APP_DISPLAY_VERSION = "2.0.3.74-dev"
+APP_VERSION = "2.0.3.75-dev"
+APP_DISPLAY_VERSION = "2.0.3.75-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -64,7 +64,7 @@ UNSHACKLE_CONFIG_FILE = Path(
 UNSHACKLE_COOKIES_DIR = Path(
     os.environ.get("UNSHACKLE_COOKIES_DIR", "/unshackle/Cookies")
 )
-UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN"}
+UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN", "VRT"}
 EXT_COOKIE_MAX_BYTES = 2 * 1024 * 1024
 SHAKA_PACKAGER_BINARY = os.environ.get(
     "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
@@ -7802,7 +7802,7 @@ def build_unshackle_argv(
     quality = clean_unshackle_option(quality)
     video_bitrate = clean_unshackle_option(video_bitrate)
     argv = [UNSHACKLE_BINARY]
-    if str(service or "").upper() in {"NF", "AMZN"}:
+    if str(service or "").upper() in {"NF", "AMZN", "VRT"}:
         argv.append("--debug")
     argv.append("dl")
     if wanted:
@@ -8545,7 +8545,7 @@ def enqueue_unshackle_job(
     # Beide flags staan meteen na 'dl'.
     probe_flag = None
     if queue:
-        if list_mode:
+        if list_mode or service_upper == "VRT":
             probe_flag = "--list"
         elif service_upper in ("NF", "AMZN"):
             probe_flag = "--skip-dl"

@@ -6535,6 +6535,84 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("--remote", argv)
         self.assertIn("--local-proxy", argv)
 
+    def test_build_unshackle_argv_vrt_local_without_proxy_flags(self):
+        url = "https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a1/"
+        with mock.patch.object(
+            app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"
+        ), mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"):
+            argv = app_module.build_unshackle_argv(
+                "VRT",
+                url,
+                remote=False,
+                local_proxy=False,
+                wanted="S01E01",
+                audio_langs="orig,nl,en,lol",
+                subtitle_langs="nl,en,fr",
+                quality="720p",
+            )
+        self.assertEqual(
+            argv,
+            [
+                "/usr/local/bin/unshackle",
+                "--debug",
+                "dl",
+                "-w",
+                "S01E01",
+                "--no-folder",
+                "-al",
+                "orig,nl,en,lol",
+                "--warn-only",
+                "-sl",
+                "nl,en,fr",
+                "-q",
+                "720p",
+                "--skip-subtitle-errors",
+                "--output",
+                "/downloads",
+                "VRT",
+                url,
+            ],
+        )
+
+    def test_enqueue_vrt_queue_probe_uses_list_without_proxy(self):
+        url = "https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a1/"
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+            mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+            mock.patch.object(app_module, "write_archived_info"),
+            mock.patch.object(app_module.threading, "Thread"),
+        ):
+            job = app_module.enqueue_unshackle_job(
+                "VRT",
+                url,
+                remote=False,
+                local_proxy=False,
+                queue=True,
+                wanted="S01E01",
+                audio_langs="orig,nl,en,lol",
+                subtitle_langs="nl,en,fr",
+                quality="720p",
+            )
+        self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
+        self.assertNotIn("--remote", job.argv)
+        self.assertNotIn("--local-proxy", job.argv)
+        self.assertIn("-w", job.argv)
+        self.assertIn("--skip-subtitle-errors", job.argv)
+        self.assertEqual(job.argv[-1], url)
+        self.assertTrue(job.list_mode)
+        self.assertEqual(job.status, "queued")
+
+    def test_vrt_cookies_service_is_allowed(self):
+        with mock.patch.object(
+            app_module, "UNSHACKLE_COOKIES_DIR", Path(tempfile.mkdtemp())
+        ) as cookie_dir:
+            target, count = app_module.save_extension_cookies(
+                "VRT", "# Netscape HTTP Cookie File\n.vrt.be\tTRUE\t/\tTRUE\t0\tsid\tabc\n"
+            )
+        self.assertEqual(count, 1)
+        self.assertEqual(target, cookie_dir / "VRT" / "default.txt")
+
     def test_build_unshackle_argv_rejects_unsafe_title(self):
         with self.assertRaises(ValueError):
             app_module.build_unshackle_argv("NF", "--help")
@@ -7005,7 +7083,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.42")
+        self.assertEqual(manifest["version"], "2.0.3.43")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -7112,6 +7190,67 @@ class UnshackleJobTests(unittest.TestCase):
             local_proxy=None,
             queue=None,
             wanted=None,
+            audio_langs=None,
+            subtitle_langs=None,
+            quality=None,
+            video_bitrate=None,
+            display_title="",
+        )
+
+    def test_vrt_extension_submits_local_url_without_proxy(self):
+        root = Path(app_module.__file__).resolve().parent / "extension" / "src"
+        vrt = root.joinpath("ui/vrt.js").read_text(encoding="utf-8")
+        popup = root.joinpath("ui/popup.html").read_text(encoding="utf-8")
+        cookies = root.joinpath("ui/cookies.js").read_text(encoding="utf-8")
+        i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
+        url = "https://www.vrt.be/vrtmax/a-z/altijd-welkom/1/altijd-welkom-s1a1/"
+        self.assertIn('id="vrt-section"', popup)
+        self.assertIn('id="vrt-title"', popup)
+        self.assertIn('id="vrt-episode"', popup)
+        self.assertIn('id="vrt-unshackle" class="kv-copy" data-i18n="vrt.action"', popup)
+        self.assertIn('id="vrt-save-cookies"', popup)
+        self.assertIn('id="vrt-status"', popup)
+        self.assertIn('<script src="vrt.js"></script>', popup)
+        self.assertLess(popup.index('id="vrt-section"'), popup.index('id="key-container"'))
+        self.assertIn('VRT: /(^|\\.)(?:[a-z0-9-]+\\.)*vrt\\.be$/i', cookies)
+        self.assertIn('["VRT", "vrt-save-cookies", "vrt-status"]', cookies)
+        self.assertIn('service: "VRT"', vrt)
+        self.assertIn("remote: false,", vrt)
+        self.assertIn("local_proxy: false", vrt)
+        self.assertIn("parts.parsed.origin + path", vrt)
+        self.assertIn("/s(\\d+)a(\\d+)/i", vrt)
+        self.assertIn('audio_langs: langCodes(cfg.select_audio).join(",")', vrt)
+        self.assertIn('subtitle_langs: langCodes(cfg.select_subtitle).join(",")', vrt)
+        self.assertIn("quality: qualityFromSelection(cfg.select_video)", vrt)
+        self.assertEqual(i18n.count('"popup.vrt": "VRT MAX"'), 3)
+        self.assertEqual(i18n.count('"vrt.action":'), 3)
+        with (
+            mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "enqueue_unshackle_job") as enqueue,
+        ):
+            enqueue.return_value.id = "vrt-job"
+            response = app_module.app.test_client().post(
+                "/api/extension/submit",
+                json={
+                    "token": "token",
+                    "kind": "unshackle",
+                    "unshackle": {
+                        "service": "VRT",
+                        "title": url,
+                        "wanted": "S01E01",
+                        "remote": False,
+                        "local_proxy": False,
+                    },
+                },
+            )
+        self.assertEqual(response.status_code, 201)
+        enqueue.assert_called_once_with(
+            "VRT",
+            url,
+            remote=False,
+            local_proxy=False,
+            queue=None,
+            wanted="S01E01",
             audio_langs=None,
             subtitle_langs=None,
             quality=None,
