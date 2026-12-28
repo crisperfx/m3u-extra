@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.72-dev"
-APP_DISPLAY_VERSION = "2.0.3.72-dev"
+APP_VERSION = "2.0.3.73-dev"
+APP_DISPLAY_VERSION = "2.0.3.73-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8459,7 +8459,21 @@ class UnshackleJob(Job):
                     if is_probe_job(self):
                         # --list / --skip-dl probe: tracklijst is opgebouwd,
                         # terug naar wachtrij voor streamselectie.
-                        self.status = "needs_selection"
+                        if self.skip_dl_mode:
+                            # --skip-dl liet unshackle zelf de streams kiezen;
+                            # het oorspronkelijke download-commando is direct
+                            # klaar voor Start queue zonder opnieuw op te slaan.
+                            self.command = strip_probe_flags(self.command or "")
+                            self.argv = [
+                                token for token in self.argv
+                                if token not in UNSHACKLE_PROBE_FLAGS
+                            ]
+                            self.skip_dl_mode = False
+                            self.list_mode = False
+                            self.needs_stream_selection = False
+                            self.status = "queued"
+                        else:
+                            self.status = "needs_selection"
                         self.phase = "queued"
                         self.progress = None
                     else:
@@ -9655,6 +9669,7 @@ def more_job_streams(job_id):
         job.detail = ""
         job.selected_streams_seen = False
         job.no_matched_streams = False
+        job.finished = None
         job.clear_progress_state()
         job.streams = StreamCollector()
         job.list_track_map = {}
