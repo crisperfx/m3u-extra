@@ -584,7 +584,30 @@ function buildQueueEditor(job) {
   quick.className = 'track-quick';
   const availableTotal = QUEUE_FIELDS.reduce((total, [kind]) => total + availableQueueStreamItems(job, kind).length, 0);
   const configuredTotal = QUEUE_FIELDS.reduce((total, [kind]) => total + configuredQueueStreamItems(job, kind).length, 0);
-  if (draft.mode === 'tracks' && availableTotal > configuredTotal) {
+  if (job.engine === 'unshackle' && availableTotal > configuredTotal) {
+    draft.showAll = true;
+  }
+  if (job.engine === 'unshackle') {
+    if (job.status === 'queued' || job.status === 'needs_selection') {
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'btn tiny subtle';
+      moreBtn.textContent = T('action.moreStreams');
+      moreBtn.onclick = async () => {
+        moreBtn.disabled = true;
+        try {
+          await api(`/api/jobs/${job.id}/more-streams`, { method: 'POST' });
+          delete queueDrafts[job.id];
+          editingJobId = null;
+          await refreshJobs();
+        } catch (e) {
+          showError(e.message);
+          moreBtn.disabled = false;
+        }
+      };
+      quick.append(moreBtn);
+    }
+  } else if (draft.mode === 'tracks' && availableTotal > configuredTotal) {
     const moreBtn = document.createElement('button');
     moreBtn.type = 'button';
     moreBtn.className = `btn tiny subtle${draft.showAll ? ' active' : ''}`;

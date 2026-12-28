@@ -6561,11 +6561,11 @@ class UnshackleJobTests(unittest.TestCase):
         class FakeStdout:
             def __iter__(self):
                 return iter([
-                    "1 Video\n",
-                    "  ├── 1080p | 5000 Kbps | avc1.640028 | eng | 358 Segments | Main | ~22m52s\n",
-                    "2 Audio\n",
-                    "  ├── Nederlands | nl | 128 Kbps | 15 | aac | 358 Segments | Main\n",
-                    "  └── English | en | 128 Kbps | 16 | aac | 358 Segments | Main\n",
+                    "Vid *CENC 1920x1080 | 5644 Kbps | 2 | 25 | avc1.640028 | eng | 358 Segments\n",
+                    "Aud *CENC 7 | 640 Kbps | 6 | nl | ec-3 | 358 Segments\n",
+                    "Aud *CENC 9 | 640 Kbps | 6 | en | ec-3 | 358 Segments\n",
+                    "Sub 8 | nld | Nederlands | 358 Segments\n",
+                    "Processed all titles in 0m12s\n",
                 ])
 
         class FakeProc:
@@ -6584,6 +6584,7 @@ class UnshackleJobTests(unittest.TestCase):
             mock.patch.object(app_module, "write_archived_info"),
             mock.patch.object(app_module, "load_settings", return_value={"auto_start": True}),
             mock.patch.object(app_module, "pty", None),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", Path(_TEST_DOWNLOAD_DIR)),
         ):
             job = app_module.enqueue_unshackle_job(
                 "NF", "80218003", remote=True, local_proxy=True, queue=True
@@ -6607,20 +6608,21 @@ class UnshackleJobTests(unittest.TestCase):
             self.assertTrue(job.needs_stream_selection)
             self.assertGreater(len(job.streams.available.get("video", [])), 0)
             self.assertGreater(len(job.streams.available.get("audio", [])), 0)
-            self.assertIn("--list", job.command)
-            self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
+            self.assertIn("--skip-dl", job.command)
+            self.assertNotIn("--list", job.command)
+            self.assertEqual(job.argv[job.argv.index("dl") + 1], "--skip-dl")
 
-    def test_extension_submit_without_queue_runs_list_probe_and_returns_to_queued(self):
+    def test_extension_submit_without_queue_runs_skip_dl_probe_and_returns_to_queued(self):
         import time
 
         class FakeStdout:
             def __iter__(self):
                 return iter([
-                    "1 Video\n",
-                    "  ├── 1080p | 5000 Kbps | avc1.640028 | eng | 358 Segments | Main | ~22m52s\n",
-                    "2 Audio\n",
-                    "  ├── Nederlands | nl | 128 Kbps | 15 | aac | 358 Segments | Main\n",
-                    "  └── English | en | 128 Kbps | 16 | aac | 358 Segments | Main\n",
+                    "Vid *CENC 1920x1080 | 5644 Kbps | 2 | 25 | avc1.640028 | eng | 358 Segments\n",
+                    "Aud *CENC 7 | 640 Kbps | 6 | nl | ec-3 | 358 Segments\n",
+                    "Aud *CENC 9 | 640 Kbps | 6 | en | ec-3 | 358 Segments\n",
+                    "Sub 8 | nld | Nederlands | 358 Segments\n",
+                    "Processed all titles in 0m12s\n",
                 ])
 
         class FakeProc:
@@ -6638,6 +6640,7 @@ class UnshackleJobTests(unittest.TestCase):
             mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
             mock.patch.object(app_module, "pty", None),
             mock.patch.object(app_module, "EXT_TOKEN", "token"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", Path(_TEST_DOWNLOAD_DIR)),
         ):
             response = app_module.app.test_client().post(
                 "/api/extension/submit",
@@ -6665,7 +6668,10 @@ class UnshackleJobTests(unittest.TestCase):
             self.addCleanup(
                 lambda: app_module.metadata_file_path(job.id).unlink(missing_ok=True)
             )
-            self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
+            self.assertEqual(job.argv[job.argv.index("dl") + 1], "--skip-dl")
+            self.assertEqual(job.argv[job.argv.index("-al") + 1], "nl,en")
+            self.assertEqual(job.argv[job.argv.index("-sl") + 1], "nl,en")
+            self.assertEqual(job.argv[job.argv.index("-q") + 1], "720p")
             for _ in range(200):
                 if job.status in ("needs_selection", "failed"):
                     break
@@ -7657,3 +7663,258 @@ class ExtensionCookieSyncTests(unittest.TestCase):
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertFalse(list(Path(directory).glob("**/default.txt")))
+
+
+class UnshackleProbeFlowTests(unittest.TestCase):
+    SKIP_DL_OUTPUT = [
+        "Vid *CENC 1920x1080 | 5644 Kbps | 2 | 25 | avc1.640028 | eng | 358 Segments\n",
+        "Aud *CENC 7 | 640 Kbps | 6 | nl | ec-3 | 358 Segments\n",
+        "Aud *CENC 9 | 640 Kbps | 6 | en | ec-3 | 358 Segments\n",
+        "Sub 8 | nld | Nederlands | 358 Segments\n",
+        "Processed all titles in 0m12s\n",
+    ]
+    LIST_OUTPUT = [
+        "│ 7 Videos │\n",
+        "│ ├── [H.264, SDR] | en | 1280x720 @ 1705 kb/s, 23.976 FPS | │\n",
+        "│ 27 Audio │\n",
+        "│ ├── [DD+] | en | 5.1 | 640 kb/s | English │\n",
+        "│ ├── [DD+] | nl | 5.1 | 640 kb/s | Dutch │\n",
+        "│ 8 Subtitles │\n",
+        "│ ├── [VTT] | nl | Dutch │\n",
+        "│ 2 Chapters │\n",
+        "│ 1 Attachment │\n",
+        "Processed all titles in 0m4s\n",
+        "+ Original language: en\n",
+    ]
+
+    @staticmethod
+    def _fake_popen(lines):
+        class FakeStdout:
+            def __iter__(self):
+                return iter(lines)
+
+        class FakeProc:
+            stdout = FakeStdout()
+
+            def wait(self):
+                return 0
+
+        return FakeProc()
+
+    def _wait(self, job, wanted=("needs_selection", "failed")):
+        import time
+
+        for _ in range(200):
+            if job.status in wanted and job.log_file is None:
+                return
+            time.sleep(0.05)
+        self.fail(f"job bleef in {job.status} ({job.phase})")
+
+    def test_queue_add_uses_skip_dl_and_parses_selected_streams(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(self.SKIP_DL_OUTPUT),
+                ),
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "pump_queue_once"),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.enqueue_unshackle_job(
+                    "NF",
+                    "81666228",
+                    remote=True,
+                    local_proxy=True,
+                    wanted="S04E05",
+                    audio_langs="orig,nl-be,en,lol",
+                    subtitle_langs="nl,en",
+                    quality="720p",
+                    video_bitrate="0-2500",
+                )
+                self.addCleanup(job.close_log)
+                self.assertEqual(job.argv[job.argv.index("dl") + 1], "--skip-dl")
+                self.assertNotIn("--list", job.argv)
+                self.assertEqual(job.argv[job.argv.index("-al") + 1], "orig,nl-be,en,lol")
+                self.assertEqual(job.argv[job.argv.index("-sl") + 1], "nl,en")
+                self.assertEqual(job.argv[job.argv.index("-q") + 1], "720p")
+                self.assertEqual(job.argv[job.argv.index("-vb-range") + 1], "0-2500")
+                self._wait(job)
+                self.assertEqual(job.phase, "queued")
+                self.assertEqual(job.progress, None)
+                info = job.info()
+                streams = info["streams"]
+                self.assertEqual([item["track"] for item in streams["video"]], ["2"])
+                self.assertEqual([item["track"] for item in streams["audio"]], ["7", "9"])
+                self.assertEqual([item["track"] for item in streams["subtitle"]], ["8"])
+                self.assertEqual(
+                    [item["track"] for item in info["streams"]["available_streams"]["video"]],
+                    ["2"],
+                )
+                job.close_log()
+
+    def test_skip_dl_save_removes_probe_flags_and_runs_real_download(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(self.SKIP_DL_OUTPUT),
+                ),
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.enqueue_unshackle_job(
+                    "NF",
+                    "81666228",
+                    remote=True,
+                    local_proxy=True,
+                    wanted="S04E05",
+                    audio_langs="nl,en",
+                    subtitle_langs="nl",
+                    quality="720p",
+                )
+                self.addCleanup(job.close_log)
+                self._wait(job)
+                client = app_module.app.test_client()
+                response = client.post(
+                    f"/api/jobs/{job.id}/streams",
+                    json={"tracks": {"video": ["2"], "audio": ["7"], "subtitle": ["8"]}},
+                )
+                self.assertEqual(response.status_code, 200)
+                info = response.get_json()
+                self.assertEqual(info["status"], "queued")
+                self.assertEqual(info["phase"], "queued")
+                self.assertFalse(info["needs_stream_selection"])
+                for flag in ("--list", "--skip-dl", "--skip-download"):
+                    self.assertNotIn(flag, info["command"])
+                    self.assertNotIn(flag, job.argv)
+                self.assertEqual(job.argv[job.argv.index("-al") + 1], "nl")
+                self.assertEqual(job.argv[job.argv.index("-sl") + 1], "nld")
+                self.assertEqual(job.argv[job.argv.index("-q") + 1], "1080")
+                self.assertEqual(job.argv[job.argv.index("-ab") + 1], "640")
+                self.assertEqual(job.argv[job.argv.index("-c") + 1], "6")
+                self.assertNotIn("--debug", [])
+                self.assertIn("--debug", job.argv)
+                with mock.patch.object(job, "launch") as launch:
+                    started, remaining = app_module.activate_queue("ndl")
+                    self.assertEqual(started, 1)
+                    self.assertEqual(remaining, 0)
+                    launch.assert_called_once()
+                self.assertNotIn("--skip-dl", job.argv)
+                self.assertNotIn("--list", job.argv)
+                job.status = "cancelled"
+                job.close_log()
+
+    def test_more_streams_strips_languages_and_uses_list(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                mock.patch.object(app_module, "_jobs", {}),
+                mock.patch.object(app_module, "_queue_pump_active", {"ndl": False, "youtube": False}),
+                mock.patch.object(app_module, "DOWNLOAD_DIR", root),
+                mock.patch.object(app_module, "LOG_DIR", root),
+                mock.patch.object(
+                    app_module.subprocess,
+                    "Popen",
+                    return_value=self._fake_popen(self.LIST_OUTPUT),
+                ),
+                mock.patch.object(app_module, "fetch_manifest_text", return_value=None),
+                mock.patch.object(app_module, "write_archived_info"),
+                mock.patch.object(app_module, "load_settings", return_value={"auto_start": False}),
+                mock.patch.object(app_module, "pty", None),
+            ):
+                job = app_module.enqueue_unshackle_job(
+                    "NF",
+                    "81666228",
+                    remote=True,
+                    local_proxy=True,
+                    wanted="S04E05",
+                    audio_langs="orig,nl-be,en,lol",
+                    subtitle_langs="nl,en",
+                    quality="720p",
+                    video_bitrate="0-2500",
+                )
+                self.addCleanup(job.close_log)
+                self._wait(job)
+                client = app_module.app.test_client()
+                response = client.post(f"/api/jobs/{job.id}/more-streams")
+                self.assertEqual(response.status_code, 200)
+                for flag in (
+                    "-l", "--lang", "-vl", "-al", "-sl", "-fsl", "--forced-s-lang",
+                    "--require-audio", "--require-video", "--require-subs",
+                    "-q", "--quality", "-vb-range", "-ab", "-c", "-fs", "-fso",
+                    "--skip-dl", "--skip-download",
+                ):
+                    self.assertNotIn(flag, job.argv, flag)
+                self.assertEqual(job.argv[job.argv.index("dl") + 1], "--list")
+                self.assertEqual(job.argv[-2:], ["NF", "81666228"])
+                self.assertIn("--debug", job.argv)
+                self.assertIn("--remote", job.argv)
+                self.assertIn("--local-proxy", job.argv)
+                self.assertEqual(job.phase, "streams controleren")
+                self._wait(job)
+                self.assertEqual(job.status, "needs_selection")
+                self.assertEqual(job.phase, "queued")
+                info = job.info()
+                available = info["streams"]["available_streams"]
+                self.assertEqual(len(available["video"]), 1)
+                self.assertEqual(len(available["audio"]), 2)
+                self.assertEqual(len(available["subtitle"]), 1)
+                self.assertEqual(available["video"][0]["track"], "v1")
+                self.assertEqual(available["audio"][0]["track"], "a1")
+                self.assertEqual(available["subtitle"][0]["track"], "s1")
+                self.assertEqual(info["streams"]["audio"], [])
+                self.assertEqual(info["streams"]["subtitle"], [])
+                self.assertEqual(job._unshackle_original_language, "en")
+                self.assertEqual(
+                    job.list_track_map["audio"]["a1"]["language_code"], "en"
+                )
+
+                save = client.post(
+                    f"/api/jobs/{job.id}/streams",
+                    json={"tracks": {"video": ["v1"], "audio": ["a1"], "subtitle": ["s1"]}},
+                )
+                self.assertEqual(save.status_code, 200)
+                saved = save.get_json()
+                self.assertEqual(saved["status"], "queued")
+                self.assertEqual(saved["phase"], "queued")
+                self.assertFalse(saved["needs_stream_selection"])
+                self.assertNotIn("--list", job.command)
+                self.assertNotIn("--skip-dl", job.command)
+                self.assertEqual(job.argv[job.argv.index("-al") + 1], "en")
+                self.assertEqual(job.argv[job.argv.index("-sl") + 1], "nl")
+                self.assertEqual(job.argv[job.argv.index("-q") + 1], "720")
+                self.assertEqual(job.argv[job.argv.index("-vb") + 1], "1705")
+                self.assertEqual(job.argv[job.argv.index("-ab") + 1], "640")
+                self.assertEqual(job.argv[job.argv.index("-c") + 1], "5.1")
+                self.assertEqual(job.argv[-2:], ["NF", "81666228"])
+                with mock.patch.object(job, "launch") as launch:
+                    started, remaining = app_module.activate_queue("ndl")
+                    self.assertEqual(started, 1)
+                    self.assertEqual(remaining, 0)
+                    launch.assert_called_once()
+                job.status = "cancelled"
+                job.close_log()
+
+    def test_frontend_more_streams_button_uses_endpoint_for_unshackle(self):
+        js = app_module.STATIC_DIR.joinpath("app.js").read_text(encoding="utf-8")
+        self.assertIn("job.engine === 'unshackle'", js)
+        self.assertIn("`/api/jobs/${job.id}/more-streams`", js)
+        self.assertIn("T('action.moreStreams')", js)

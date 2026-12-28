@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.68-dev"
-APP_DISPLAY_VERSION = "2.0.3.68-dev"
+APP_VERSION = "2.0.3.69-dev"
+APP_DISPLAY_VERSION = "2.0.3.69-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -718,9 +718,29 @@ PROGRESS_PATTERN = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*%")
 ANSI_PATTERN = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 ANSI_TOKEN_PATTERN = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|.", re.S)
 UNSHACKLE_GROUP_PATTERN = re.compile(
-    r"^\s*\d+\s+(Video|Audio|Subtitles?|Closed Captions?|Chapters?|Attachments?)\s*$", re.I
+    r"^\s*[│┃\s]*\d+\s+(Videos?|Audios?|Subtitles?|Closed Captions?|Chapters?|Attachments?)\s*[│┃]?\s*$",
+    re.I,
 )
-UNSHACKLE_BRANCH_PATTERN = re.compile(r"^\s*(?:[│┃\s]*[├└][─═-]{1,}\s*)(.+)$")
+UNSHACKLE_BRANCH_PATTERN = re.compile(
+    r"^\s*[│┃\s]*[├└][─═-]{1,}\s*(.+?)\s*[│┃]?\s*$"
+)
+UNSHACKLE_LIST_BITRATE_PATTERN = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:kbps|kb/s)", re.I
+)
+UNSHACKLE_CHANNELS_PATTERN = re.compile(r"^(?:[1-8](?:\.[0-9])?)$")
+
+
+def _unshackle_track_bitrate(item):
+    text = " ".join(str(item.get(key) or "") for key in ("details", "name"))
+    match = UNSHACKLE_LIST_BITRATE_PATTERN.search(text)
+    return int(round(float(match.group(1)))) if match else None
+
+
+def _unshackle_track_channels(item):
+    for part in str(item.get("details") or "").split(" · "):
+        if UNSHACKLE_CHANNELS_PATTERN.fullmatch(part.strip()):
+            return part.strip()
+    return None
 UNSHACKLE_TRACK_PROGRESS_PATTERN = re.compile(
     r"([━╸╺\-─]{6,})\s*•\s*([^•]+?)\s*•\s*(.+)$"
 )
@@ -1868,7 +1888,7 @@ def ansi_bar_percent(raw):
     return min(100.0, max(0.0, score * 100 / len(values)))
 
 
-def parse_unshackle_stream_line(raw, kind):
+def parse_unshackle_stream_line(raw, kind, track=None):
     line = clean_log_line(raw)
     match = UNSHACKLE_BRANCH_PATTERN.match(line)
     if not match:
@@ -1878,6 +1898,8 @@ def parse_unshackle_stream_line(raw, kind):
     code, language = stream_language(text)
     resolution_match = RESOLUTION_PATTERN.search(text)
     resolution = resolution_match.group(1) if resolution_match else None
+    bitrate_match = UNSHACKLE_LIST_BITRATE_PATTERN.search(text)
+    bitrate = float(bitrate_match.group(1)) if bitrate_match else None
     aliases = {alias.lower() for alias, label in LANGUAGE_LABELS.items() if label == language}
     details = []
     for part in parts:
@@ -1892,9 +1914,10 @@ def parse_unshackle_stream_line(raw, kind):
         "label": STREAM_LABELS.get(kind, kind.title()),
         "name": name,
         "resolution": resolution,
+        "bitrate": bitrate,
         "language": language,
         "language_code": code,
-        "track": None,
+        "track": track,
         "details": " · ".join(details),
         "raw": line,
     }
@@ -2192,43 +2215,51 @@ def has_option(tokens, names):
 
 def probe_argv(argv):
     tokens = list(argv or [])
-    if has_option(tokens, {"--list"}):
-        # --list enumerateert tracks zonder download; --skip-download zou de
-        # list-uitvoer kunnen onderdrukken, dus niet toevoegen in list-mode.
+    is_unshackle = tokens and Path(tokens[0]).name.lower().startswith("unshackle")
+    if has_option(tokens, {"--list", "--skip-dl"}):
+        # --list en --skip-dl zijn al probe-vormen; --skip-download mag de
+        # track-uitvoer niet onderdrukken.
         pass
     elif not has_option(tokens, {"--skip-download"}):
         tokens.append("--skip-download")
     if has_option(tokens, {"--list"}):
         # --list mode enumerates every available track: drop stream selectors so
         # the list is not narrowed down to the originally requested audio/subtitles.
-        for option in STREAM_OPTIONS["audio"] + STREAM_OPTIONS["subtitle"] + STREAM_OPTIONS["video"]:
-            tokens, _ = strip_option(tokens, option)
+        if is_unshackle:
+            tokens = strip_unshackle_selectors(tokens)
+        else:
+            for option in STREAM_OPTIONS["audio"] + STREAM_OPTIONS["subtitle"] + STREAM_OPTIONS["video"]:
+                tokens, _ = strip_option(tokens, option)
     has_selectors = any(
         has_option(tokens, set(options)) for options in STREAM_OPTIONS.values()
     )
     if not has_selectors and not has_option(tokens, {"--auto-select"}):
-        if not has_option(tokens, {"--list"}):
+        if not (is_unshackle or has_option(tokens, {"--list"})):
             for options in STREAM_OPTIONS.values():
                 tokens += [options[0], "all"]
     return tokens
 
 
-_LIST_FLAG_RE = re.compile(r"(?<!\S)--list(?!\S)")
-
-
-def strip_list_flag(command):
+def strip_probe_flags(command):
     try:
         tokens = shlex.split(command or "", posix=True)
     except ValueError:
         return command
-    return shlex.join([token for token in tokens if token != "--list"])
+    return shlex.join([token for token in tokens if token not in UNSHACKLE_PROBE_FLAGS])
 
 
 def prepare_real_download(job):
-    if not getattr(job, "list_mode", False):
+    if not is_probe_job(job):
         return
-    job.command = strip_list_flag(job.command or "")
+    job.command = strip_probe_flags(job.command or "")
     job.list_mode = False
+    job.skip_dl_mode = False
+    if getattr(job, "engine", None) == "unshackle":
+        try:
+            job.argv = shlex.split(job.command)
+        except ValueError:
+            pass
+        return
     try:
         job.argv = parse_command(job.command, title_override=job.title_override)
     except ValueError:
@@ -6347,6 +6378,7 @@ class Job:
         self.title_override = title_override
         self.license_auth = None
         self.list_mode = has_option(self.argv, {"--list"})
+        self.skip_dl_mode = has_option(self.argv, {"--skip-dl"})
         self.list_selectors = {
             kind: value
             for kind, value in stream_selectors(self.argv).items()
@@ -7682,6 +7714,62 @@ def parse_unshackle_command(command):
     return result
 
 
+# "Meer streams" verwijdert alle taal-/kwaliteitsfilters zodat --list elke track
+# van de titel opsomt; de gebruiker kiest daarna expliciet in Edit streams.
+UNSHACKLE_PROBE_FLAGS = {"--list", "--skip-dl", "--skip-download"}
+UNSHACKLE_LIST_VALUE_OPTIONS = (
+    "-l", "--lang", "-vl", "--v-lang", "-al", "--a-lang", "-sl", "--s-lang",
+    "-fsl", "--forced-s-lang", "--require-audio", "--require-video", "--require-subs",
+    "-q", "--quality", "-v", "--vcodec", "-a", "--acodec",
+    "-vb", "--vbitrate", "-ab", "--abitrate",
+    "-vb-range", "--vbitrate-range", "-ab-range", "--abitrate-range",
+    "-r", "--range", "-c", "--channels",
+)
+UNSHACKLE_LIST_FLAG_OPTIONS = (
+    "--exact-lang", "-fs", "--forced-subs", "-fso", "--forced-subs-only",
+    "-naa", "--noatmos", "--worst", "-ad", "--audio-description",
+    "-V", "--video-only", "-A", "--audio-only", "-S", "--subs-only", "-C", "--chapters-only",
+    "-nv", "--no-video", "-na", "--no-audio", "-ns", "--no-subs",
+    "-nc", "--no-chapters", "-nt", "--no-attachments",
+)
+
+
+def insert_unshackle_option(argv, *option):
+    """Plaats opties vóór de laatste twee positionele args (service, title)."""
+    tokens = list(argv or [])
+    at = max(0, len(tokens) - 2)
+    tokens[at:at] = list(option)
+    return tokens
+
+
+def strip_unshackle_selectors(argv):
+    tokens = list(argv or [])
+    for option in UNSHACKLE_LIST_VALUE_OPTIONS:
+        tokens, _ = strip_option(tokens, option)
+    for option in UNSHACKLE_LIST_FLAG_OPTIONS:
+        tokens, _ = strip_option(tokens, option, has_value=False)
+    return tokens
+
+
+def strip_unshackle_selection_flags(argv):
+    tokens = [token for token in list(argv or []) if token not in UNSHACKLE_PROBE_FLAGS]
+    return strip_unshackle_selectors(tokens)
+
+
+def unshackle_probe_command(argv, flag="--list"):
+    tokens = strip_unshackle_selection_flags(argv)
+    dl_index = next((index for index, token in enumerate(tokens) if token == "dl"), None)
+    if dl_index is not None:
+        tokens.insert(dl_index + 1, flag)
+    else:
+        tokens.insert(0, flag)
+    return tokens
+
+
+def is_probe_job(job):
+    return bool(getattr(job, "list_mode", False) or getattr(job, "skip_dl_mode", False))
+
+
 def build_unshackle_argv(
     service,
     title,
@@ -7779,7 +7867,10 @@ class UnshackleJob(Job):
         self.title = display_title
         self.title_override = display_title
         self.list_mode = list_mode or self.list_mode
-        if not self.list_mode:
+        self.skip_dl_mode = has_option(argv, {"--skip-dl"})
+        if self.list_mode or self.skip_dl_mode:
+            self.needs_stream_selection = True
+        else:
             self.needs_stream_selection = False
         self.key_kids = set()
         self.key_value_kids = {}
@@ -7789,6 +7880,8 @@ class UnshackleJob(Job):
         self._unshackle_group = None
         self._unshackle_current = None
         self._unshackle_items = {}
+        self._unshackle_original_language = None
+        self.list_track_map = {}
         self._before_paths = set()
         if quality:
             self.streams.video.append(
@@ -7802,6 +7895,7 @@ class UnshackleJob(Job):
                     "track": None,
                     "details": "",
                     "raw": quality,
+                    "requested": True,
                 }
             )
         for kind, value, label in (
@@ -7837,6 +7931,166 @@ class UnshackleJob(Job):
         data["unshackle"] = dict(self.unshackle)
         return data
 
+    def observe_skip_dl_stream(self, raw):
+        parsed = parse_stream_line(raw)
+        if not parsed:
+            return False
+        kind = parsed["kind"]
+        available = self.streams.available.setdefault(kind, [])
+        bucket = self.streams.buckets()[kind]
+        if any(item.get("requested") or item.get("track") is None for item in bucket):
+            bucket[:] = [item for item in bucket if not item.get("requested") and item.get("track") is not None]
+        changed = False
+        if parsed not in available:
+            available.append(dict(parsed))
+            changed = True
+        if parsed not in bucket:
+            bucket.append(dict(parsed))
+            changed = True
+        if parsed.get("track") is not None:
+            self.list_track_map.setdefault(kind, {})[str(parsed["track"])] = dict(parsed)
+        return changed
+
+    def _unshackle_selected_items(self, kind, ids):
+        lookup = {}
+        for item in (self.list_track_map.get(kind) or {}).values():
+            if item.get("track") is not None:
+                lookup[str(item["track"])] = item
+        for item in self.streams.available.get(kind) or []:
+            if item.get("track") is not None:
+                lookup.setdefault(str(item["track"]), item)
+        selected = []
+        for raw in ids:
+            item = lookup.get(str(raw))
+            if item is not None and item not in selected:
+                selected.append(item)
+        return selected
+
+    def _unshackle_flags_for_tracks(self, kind, items):
+        if not items:
+            return [{"video": "-nv", "audio": "-na", "subtitle": "-ns"}[kind]]
+        flags = []
+        if kind == "video":
+            heights = []
+            for item in items:
+                match = re.search(r"[xX](\d{3,4})", str(item.get("resolution") or ""))
+                if match:
+                    heights.append(str(int(match.group(1))))
+            if heights:
+                flags += ["-q", ",".join(dict.fromkeys(heights))]
+            if len(items) == 1:
+                bitrate = _unshackle_track_bitrate(items[0])
+                if bitrate:
+                    flags += ["-vb", str(bitrate)]
+        elif kind == "audio":
+            codes = []
+            for item in items:
+                code = str(item.get("language_code") or "").strip().lower()
+                if code and code not in codes:
+                    codes.append(code)
+            flags += ["-al", ",".join(codes) if codes else "all"]
+            if len(items) == 1:
+                bitrate = _unshackle_track_bitrate(items[0])
+                if bitrate:
+                    flags += ["-ab", str(bitrate)]
+                channels = _unshackle_track_channels(items[0])
+                if channels:
+                    flags += ["-c", channels]
+        else:
+            codes = []
+            forced = False
+            for item in items:
+                code = str(item.get("language_code") or "").strip().lower()
+                if code and code not in codes:
+                    codes.append(code)
+                if "forced" in str(item.get("details") or "").lower():
+                    forced = True
+            if codes:
+                flags += ["-sl", ",".join(codes)]
+            if forced:
+                flags += ["-fs"]
+        return flags
+
+    def _unshackle_flags_from_selector(self, kind, text):
+        text = str(text or "").strip()
+        lowered = text.lower()
+        if lowered.startswith("for=all") or not text:
+            if not text or lowered.startswith("for=all"):
+                if lowered.startswith("for=all"):
+                    return {"video": ["-vl", "all"], "audio": ["-al", "all"], "subtitle": ["-sl", "all"]}[kind], list(
+                        self.streams.available.get(kind) or []
+                    )
+                return [{"video": "-nv", "audio": "-na", "subtitle": "-ns"}[kind]], []
+        ids = selected_track_ids(text)
+        if ids:
+            items = self._unshackle_selected_items(kind, ids)
+            return self._unshackle_flags_for_tracks(kind, items), items
+        lang_match = re.search(r"(?:^|:)lang=(?:\^)?([A-Za-z0-9_,|-]+)", text, re.I)
+        if lang_match:
+            codes = ",".join(dict.fromkeys(
+                code.strip().lower()
+                for code in lang_match.group(1).strip("$").split(",")
+                if code.strip()
+            ))
+            if codes:
+                return [{"video": "-vl", "audio": "-al", "subtitle": "-sl"}[kind], codes], list(
+                    self.streams.available.get(kind) or []
+                )
+        res_match = re.search(r"res=\^?(\d{3,4})[xX](\d{3,4})", text, re.I)
+        if res_match and kind == "video":
+            return ["-q", str(int(res_match.group(2)))], list(self.streams.available.get("video") or [])
+        return [], list(self.streams.available.get(kind) or [])
+
+    def update_unshackle_streams(self, data):
+        if self.status == "running":
+            raise RuntimeError("Taak is bezig")
+        data = data or {}
+        try:
+            base = shlex.split(self.command or shlex.join(self.argv))
+        except ValueError as exc:
+            raise ValueError("Ongeldig commando") from exc
+        tokens = strip_unshackle_selection_flags(base)
+        selectors = data.get("selectors") if isinstance(data.get("selectors"), dict) else {}
+        tracks = data.get("tracks") if isinstance(data.get("tracks"), dict) else {}
+        chosen = {}
+        handled = False
+        for kind in ("video", "audio", "subtitle"):
+            if kind in selectors:
+                if not isinstance(selectors[kind], str):
+                    continue
+                flags, items = self._unshackle_flags_from_selector(kind, selectors[kind])
+                handled = True
+            elif kind in tracks and isinstance(tracks[kind], list):
+                items = self._unshackle_selected_items(kind, tracks[kind])
+                flags = self._unshackle_flags_for_tracks(kind, items)
+                handled = True
+            elif kind in data and isinstance(data[kind], str):
+                flags, items = self._unshackle_flags_from_selector(kind, data[kind])
+                handled = True
+            else:
+                continue
+            tokens = insert_unshackle_option(tokens, *flags)
+            chosen[kind] = items
+        if handled:
+            tokens = [token for token in tokens if token not in UNSHACKLE_PROBE_FLAGS]
+            self.argv = tokens
+            self.command = shlex.join(tokens)
+            self.list_mode = False
+            self.skip_dl_mode = False
+            self.needs_stream_selection = False
+            self.status = "queued"
+            self.phase = "queued"
+            self.progress = None
+            self.detail = ""
+            self.selected_streams_seen = False
+            self.no_matched_streams = False
+            self.progress_streams = {"video": [], "audio": [], "subtitle": []}
+            self.active_stream = None
+            for kind in ("video", "audio", "subtitle"):
+                if kind in chosen:
+                    self.streams.buckets()[kind][:] = [dict(item) for item in chosen[kind]]
+        return self.info()
+
     def observe_unshackle(self, raw):
         line = ANSI_PATTERN.sub("", raw).strip()
         if not line:
@@ -7844,7 +8098,15 @@ class UnshackleJob(Job):
         is_key_pair = bool(KEY_PAIR_PATTERN.fullmatch(line))
         cleaned = clean_log_line(raw)
         lowered = line.lower()
+        original = re.search(
+            r"original language:\s*([A-Za-z]{2,3}(?:-[A-Za-z0-9]+)?)", line, re.I
+        )
+        if original:
+            self._unshackle_original_language = original.group(1).lower()
         changed = False
+        if self.skip_dl_mode and parse_stream_line(line):
+            if self.observe_skip_dl_stream(line):
+                changed = True
         progress_match = UNSHACKLE_TRACK_PROGRESS_PATTERN.search(cleaned)
         phase = None
         if "processed all titles" in lowered or "title downloaded" in lowered:
@@ -7857,10 +8119,10 @@ class UnshackleJob(Job):
             phase = "decrypteren"
         elif progress_match or "download" in lowered or "%" in line:
             phase = "downloaden"
-        if phase and phase != self.phase:
+        if phase and phase != self.phase and not is_probe_job(self):
             self.phase = phase
             changed = True
-        if phase == "klaar" and self.progress != 100:
+        if phase == "klaar" and self.progress != 100 and not is_probe_job(self):
             self.progress = 100
             changed = True
 
@@ -7908,17 +8170,23 @@ class UnshackleJob(Job):
         elif UNSHACKLE_BRANCH_PATTERN.match(cleaned):
             group = self._unshackle_group
             if group:
-                parsed = parse_unshackle_stream_line(cleaned, group)
+                available_bucket = self.streams.available.setdefault(group, [])
+                prefix = {"video": "v", "audio": "a", "subtitle": "s"}.get(group, group[0])
+                track = f"{prefix}{len(available_bucket) + 1}"
+                parsed = parse_unshackle_stream_line(cleaned, group, track=track)
                 if parsed:
                     bucket = self.streams.buckets()[group]
-                    if any(item.get("requested") for item in bucket):
-                        bucket[:] = [item for item in bucket if not item.get("requested")]
+                    if any(item.get("requested") or item.get("track") is None for item in bucket):
+                        bucket[:] = [item for item in bucket if not item.get("requested") and item.get("track") is not None]
                         changed = True
-                    if parsed not in bucket:
+                    if parsed not in available_bucket:
+                        available_bucket.append(dict(parsed))
+                        self.list_track_map.setdefault(group, {})[track] = dict(parsed)
+                        changed = True
+                    # --list toont alle beschikbare tracks; die worden niet
+                    # automatisch als geselecteerd gemarkeerd.
+                    if not self.list_mode and parsed not in bucket:
                         bucket.append(parsed)
-                        available_bucket = self.streams.available.setdefault(group, [])
-                        if parsed not in available_bucket:
-                            available_bucket.append(dict(parsed))
                         changed = True
                     if group in self.progress_streams:
                         item = self._unshackle_items.get(parsed["raw"])
@@ -8055,7 +8323,8 @@ class UnshackleJob(Job):
         command_text = str(self.command or "").strip()
         if command_text:
             self.append_log(f"[webserver] Commando: {command_text}\n")
-        self._before_paths = set(DOWNLOAD_DIR.rglob("*")) if DOWNLOAD_DIR.exists() else set()
+        download_root = Path(DOWNLOAD_DIR)
+        self._before_paths = set(download_root.rglob("*")) if download_root.exists() else set()
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
@@ -8169,9 +8438,9 @@ class UnshackleJob(Job):
             self.returncode = self.proc.wait()
             if self.status != "cancelled":
                 if self.returncode == 0:
-                    if self.list_mode:
-                        # --list probe: tracklijst is opgebouwd, terug naar
-                        # wachtrij voor streamselectie.
+                    if is_probe_job(self):
+                        # --list / --skip-dl probe: tracklijst is opgebouwd,
+                        # terug naar wachtrij voor streamselectie.
                         self.status = "needs_selection"
                         self.phase = "queued"
                         self.progress = None
@@ -8234,31 +8503,31 @@ def enqueue_unshackle_job(
     )
     if queue is None:
         queue = not bool(load_settings().get("auto_start", True))
+    if list_mode:
+        queue = True
     service_upper = str(service or "").strip().upper()
-    # --list alleen wanneer de taak naar de wachtrij gaat (auto_start uit),
-    # zodat de tracklijst eerst wordt opgesomd (dry-run) voor stream-edit.
-    # --list meteen na 'dl' (unshackle verwacht de flag daar).
-    if (service_upper in ("NF", "AMZN") or list_mode) and queue:
-        dl_index = None
-        for i, tok in enumerate(argv):
-            if tok == "dl":
-                dl_index = i
-                break
+    # NF/AMZN in de wachtrij: --skip-dl haalt sleutels en de geselecteerde
+    # tracks op zonder te downloaden, met de taal-/kwaliteitsflags van de
+    # extensie (unshackle filtert zelf). --list is alleen voor "Meer streams".
+    # Beide flags staan meteen na 'dl'.
+    probe_flag = None
+    if queue:
+        if list_mode:
+            probe_flag = "--list"
+        elif service_upper in ("NF", "AMZN"):
+            probe_flag = "--skip-dl"
+    if probe_flag:
+        dl_index = next((index for index, tok in enumerate(argv) if tok == "dl"), None)
         if dl_index is not None:
-            argv.insert(dl_index + 1, "--list")
+            argv.insert(dl_index + 1, probe_flag)
         else:
-            argv.append("--list")
-        list_mode = True
+            argv.append(probe_flag)
     service = str(service or "").strip()
     title = str(title or "").strip()
     remote = UNSHACKLE_REMOTE if remote is None else bool(remote)
     local_proxy = UNSHACKLE_LOCAL_PROXY if local_proxy is None else bool(local_proxy)
     if local_proxy:
         remote = True
-    # --list draait altijd als probe in de wachtrij (tracklijst opslaan),
-    # dus forceer queue-pad en start niet direct.
-    if list_mode:
-        queue = True
     with _jobs_lock:
         if not queue and running_count("ndl") >= MAX_CONCURRENT:
             return None
@@ -8275,12 +8544,12 @@ def enqueue_unshackle_job(
             video_bitrate=video_bitrate,
             display_title=display_title,
             provider=UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()),
-            list_mode=list_mode,
+            list_mode=(probe_flag == "--list"),
         )
         if not queue:
             job.status = "running"
             job.phase = "initialiseren"
-        elif list_mode:
+        elif probe_flag:
             job.status = "queued"
             job.phase = "streams controleren"
             job.needs_stream_selection = True
@@ -8291,9 +8560,9 @@ def enqueue_unshackle_job(
         pass
     if not queue:
         job.launch()
-    elif list_mode:
-        # --list probe draait direct in de achtergrond zodat de tracklijst
-        # meteen beschikbaar is voor stream-edit.
+    elif probe_flag:
+        # Probe draait direct in de achtergrond zodat de tracklijst meteen
+        # beschikbaar is voor stream-edit.
         threading.Thread(
             target=job.run_probe, daemon=True, name=f"job-{job.id}-probe"
         ).start()
@@ -9257,9 +9526,9 @@ def pump_queue_once(kind="ndl"):
                         and getattr(job, "auto_selection_retry", False)
                     ):
                         continue
-                    if getattr(job, "list_mode", False):
-                        # --list wordt al als probe gelanceerd bij enqueue_job;
-                        # pump_queue_once slaat het over (dubbele lancering voorkomen).
+                    if is_probe_job(job):
+                        # --list / --skip-dl worden al als probe gelanceerd;
+                        # pump_queue_once slaat ze over (dubbele lancering voorkomen).
                         continue
                     job.needs_stream_selection = False
                     job.status = "running"
@@ -9304,6 +9573,8 @@ def update_job_streams(job_id):
         return jsonify({"error": "VideoHub-taken hebben geen streamselectie"}), 400
     data = request.get_json(silent=True) or {}
     try:
+        if getattr(job, "engine", None) == "unshackle":
+            return jsonify(job.update_unshackle_streams(data))
         if isinstance(data.get("tracks"), dict):
             selectors = {
                 kind: selector_for_tracks(data["tracks"][kind])
@@ -9338,6 +9609,44 @@ def update_job_streams(job_id):
         return jsonify({"error": str(exc)}), 409
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@app.post("/api/jobs/<job_id>/more-streams")
+def more_job_streams(job_id):
+    job = get_live_job(job_id)
+    if getattr(job, "engine", None) != "unshackle":
+        return jsonify({"error": "Meer streams is alleen voor unshackle-taken"}), 400
+    if job.status == "running":
+        return jsonify({"error": "Taak is bezig"}), 409
+    try:
+        argv = unshackle_probe_command(
+            shlex.split(job.command or shlex.join(job.argv)), "--list"
+        )
+    except ValueError:
+        return jsonify({"error": "Ongeldig commando"}), 400
+    with _jobs_lock:
+        job.argv = argv
+        job.command = shlex.join(argv)
+        job.list_mode = True
+        job.skip_dl_mode = False
+        job.needs_stream_selection = True
+        job.status = "queued"
+        job.phase = "streams controleren"
+        job.progress = None
+        job.detail = ""
+        job.selected_streams_seen = False
+        job.no_matched_streams = False
+        job.progress_streams = {"video": [], "audio": [], "subtitle": []}
+        job.active_stream = None
+        job.streams = StreamCollector()
+        job.list_track_map = {}
+        job._unshackle_group = None
+        job._unshackle_current = None
+        job._unshackle_items = {}
+    threading.Thread(
+        target=job.run_probe, daemon=True, name=f"job-{job.id}-probe"
+    ).start()
+    return jsonify(job.info())
 
 
 @app.post("/api/jobs/<job_id>/youtube")
