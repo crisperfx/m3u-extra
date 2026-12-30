@@ -6877,6 +6877,34 @@ class UnshackleJobTests(unittest.TestCase):
             display_title=None,
         )
 
+    def test_unshackle_detects_netflix_tv_otp(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        job.observe_unshackle("+ Go to: https://www.netflix.com/tv2")
+        otp = job.info()["otp"]
+        self.assertTrue(otp["required"])
+        self.assertIsNone(otp["code"])
+        job.observe_unshackle("+ Enter code: 1371-6201")
+        otp = job.info()["otp"]
+        self.assertTrue(otp["required"])
+        self.assertEqual(otp["code"], "1371-6201")
+        self.assertEqual(otp["url"], "https://www.netflix.com/tv2")
+        self.assertIsNotNone(otp["detected_at"])
+
+    def test_unshackle_otp_requires_full_code(self):
+        with (
+            mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),
+            mock.patch.object(app_module, "DOWNLOAD_DIR", "/downloads"),
+        ):
+            argv = app_module.build_unshackle_argv("NF", "80218003")
+            job = app_module.UnshackleJob(argv, "NF", "80218003", True, True)
+        job.observe_unshackle("Enter code: 1234")
+        self.assertIsNone(job.info()["otp"])
+
     def test_unshackle_job_exposes_active_stream(self):
         with (
             mock.patch.object(app_module, "UNSHACKLE_BINARY", "/usr/local/bin/unshackle"),

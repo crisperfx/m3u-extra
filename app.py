@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.81-dev"
-APP_DISPLAY_VERSION = "2.0.3.81-dev"
+APP_VERSION = "2.0.3.82-dev"
+APP_DISPLAY_VERSION = "2.0.3.82-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -1857,6 +1857,34 @@ def clean_log_line(raw):
     text = TIMESTAMP_LINE_PATTERN.sub("", text)
     text = LOG_LEVEL_PATTERN.sub("", text)
     return text.strip()
+
+
+# Netflix TV-OTP: unshackle prints a tv2 URL and then an "Enter code" prompt.
+# Keep the code out of the stream parser and expose it on the job so the UI
+# can show a badge instead of making the user read the log.
+OTP_CODE_PATTERN = re.compile(
+    r"\b(?:enter\s+(?:the\s+)?code(?:\s+shown\s+on\s+your\s+TV)?\s*:?\s*)"
+    r"(\d{4})\s*[- ]\s*(\d{4})\b",
+    re.I,
+)
+OTP_URL_PATTERN = re.compile(r"https?://(?:www\.)?netflix\.com/tv2\b", re.I)
+NETFLIX_TV_URL = "https://www.netflix.com/tv2"
+
+
+def detect_otp_line(raw):
+    line = clean_log_line(raw)
+    url_match = OTP_URL_PATTERN.search(line)
+    code_match = OTP_CODE_PATTERN.search(line)
+    code = None
+    if code_match:
+        code = f"{code_match.group(1)}-{code_match.group(2)}"
+    if not code and not url_match:
+        return None
+    return {
+        "required": True,
+        "code": code,
+        "url": url_match.group(0) if url_match else None,
+    }
 
 
 def ansi_bar_percent(raw):
@@ -6436,6 +6464,10 @@ class Job:
         self.created = time.time()
         self.started = None
         self.finished = None
+        self.otp_required = False
+        self.otp_code = None
+        self.otp_url = None
+        self.otp_detected_at = None
 
     def add_decryption_key(self, kid, key):
         kid = normalize_kid(kid)
@@ -6471,6 +6503,7 @@ class Job:
             "needs_stream_selection": self.needs_stream_selection,
             "progress": self.progress,
             "detail": self.detail,
+            "otp": self.otp_info(),
             "drm": dict(self.drm_info) if getattr(self, "drm_info", None) else None,
             "keys": [
                 {"kid": kid, "key": key}
@@ -6493,6 +6526,36 @@ class Job:
             "started": self.started,
             "finished": self.finished,
         }
+
+    def otp_info(self):
+        if not self.otp_required and not self.otp_code:
+            return None
+        return {
+            "required": True,
+            "code": self.otp_code,
+            "url": self.otp_url,
+            "detected_at": self.otp_detected_at,
+        }
+
+    def observe_otp(self, raw):
+        detected = detect_otp_line(raw)
+        if not detected:
+            return False
+        changed = False
+        if detected["url"] and self.otp_url != detected["url"]:
+            self.otp_url = detected["url"]
+            changed = True
+        if detected["code"] and self.otp_code != detected["code"]:
+            self.otp_code = detected["code"]
+            self.otp_detected_at = time.time()
+            changed = True
+        if not self.otp_required:
+            self.otp_required = True
+            changed = True
+        if not self.otp_url and self.otp_code:
+            self.otp_url = NETFLIX_TV_URL
+            changed = True
+        return changed
 
     def observe_progress(self, raw):
         parsed = parse_progress_line(raw)
@@ -8383,6 +8446,8 @@ class UnshackleJob(Job):
         if original:
             self._unshackle_original_language = original.group(1).lower()
         changed = False
+        if self.observe_otp(line):
+            changed = True
         if self.skip_dl_mode and parse_stream_line(line):
             if self.observe_skip_dl_stream(line):
                 changed = True

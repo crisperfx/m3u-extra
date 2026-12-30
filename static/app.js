@@ -55,6 +55,8 @@ const youtubeStartBtn = document.getElementById('youtube-start');
 const youtubeQueueBtn = document.getElementById('youtube-queueJob');
 const youtubeErrorEl = document.getElementById('youtube-error');
 
+const NETFLIX_TV_URL = "https://www.netflix.com/tv2";
+
 const T = (key, vars) => (window.t ? window.t(key, vars) : key);
 const TP = value => (window.tp ? window.tp(value) : value);
 const TR = value => (window.tr ? window.tr(value) : value);
@@ -115,6 +117,73 @@ function providerBadge(job) {
   badge.textContent = label;
   badge.title = label;
   return badge;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (e) {
+      // Fall through to the legacy copy path for plain http LAN access.
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  area.remove();
+  if (!ok) throw new Error(T('action.copyFailed'));
+}
+
+function otpBadge(job) {
+  const otp = job && job.otp;
+  if (!otp || !otp.required) return null;
+  if (job.status === 'done') return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'otp-badge';
+  wrap.setAttribute('role', 'status');
+
+  const label = document.createElement('span');
+  label.className = 'otp-label';
+  label.textContent = T('job.otpRequired');
+
+  const code = document.createElement('code');
+  code.className = 'otp-code';
+  code.textContent = otp.code || T('job.otpWaiting');
+
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'btn tiny';
+  copy.textContent = T('action.copy');
+  copy.onclick = async () => {
+    if (!otp.code) return;
+    try {
+      await copyText(otp.code);
+      copy.textContent = T('action.copied');
+      setTimeout(() => { copy.textContent = T('action.copy'); }, 1500);
+    } catch (e) {
+      showError(e.message);
+    }
+  };
+
+  const link = document.createElement('a');
+  link.className = 'btn tiny';
+  link.href = otp.url || NETFLIX_TV_URL;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = T('job.otpOpen');
+
+  const hint = document.createElement('span');
+  hint.className = 'otp-hint';
+  hint.textContent = otp.code ? T('job.otpHint') : T('job.otpWaiting');
+
+  wrap.append(label, code, copy, link, hint);
+  return wrap;
 }
 
 function formatBytes(bytes) {
@@ -315,6 +384,8 @@ function renderJobItem(job, isFinishedList) {
   if (activeBlock) details.append(activeBlock);
   const progressBlock = window.renderStreamProgress ? window.renderStreamProgress(job) : null;
   if (progressBlock) details.append(progressBlock);
+  const otpBlock = otpBadge(job);
+  if (otpBlock) li.append(otpBlock);
   li.append(top, details);
   return li;
 }
@@ -950,6 +1021,8 @@ function renderQueueList(jobs, kind, panel, listEl, countEl) {
     row.append(editBtn);
     row.append(removeBtn);
     li.append(row);
+    const otpBlock = otpBadge(job);
+    if (otpBlock) li.append(otpBlock);
     if (editingJobId === job.id) {
       li.append(kind === 'youtube' ? buildYoutubeQueueEditor(job) : buildQueueEditor(job));
     }

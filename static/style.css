@@ -291,6 +291,33 @@ pre {
 .job-toggle:hover { color: var(--accent-2); }
 .job-details[hidden] { display: none; }
 
+.otp-badge {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(251, 191, 36, .45);
+  border-radius: 10px;
+  background: rgba(251, 191, 36, .08);
+  color: var(--text);
+  font-size: 12px;
+}
+.otp-label { color: var(--warn); font-weight: 600; }
+.otp-code {
+  padding: 2px 7px;
+  border: 1px solid rgba(148, 163, 184, .4);
+  border-radius: 7px;
+  background: rgba(6, 10, 20, .6);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 15px;
+  letter-spacing: .08em;
+}
+.otp-hint { flex-basis: 100%; color: var(--muted); }
+.otp-badge .btn { flex: 0 0 auto; }
+
 .drm-status-row {
   display: flex;
   flex-wrap: wrap;
