@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.79-dev"
-APP_DISPLAY_VERSION = "2.0.3.79-dev"
+APP_VERSION = "2.0.3.80-dev"
+APP_DISPLAY_VERSION = "2.0.3.80-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -4960,21 +4960,28 @@ def _augment_command_with_netflix(command, license_auth, tokens, args, existing)
         notes.append("Netflix: geen title ID gevonden in command of pagina.")
         return command, added, notes
     devices = _netflix_device_paths(license_auth)
+    remote_enabled = os.environ.get("NETFLIX_REMOTE_CDM", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
     if not devices:
         notes.append(
             "Netflix: geen device gevonden. Zet NETFLIX_DRM_SYSTEM en mount "
             "een .wvd of .prd in /settings."
         )
-        return command, added, notes
+        if not remote_enabled:
+            return command, added, notes
     resolution = None
-    for device_path in devices:
+    for device_path in devices or [None]:
         try:
             resolution = resolve_netflix_keys(
-                args, license_auth, device_path, str(SETTINGS_DIR)
+                args, license_auth, device_path or "", str(SETTINGS_DIR)
             )
             break
         except Exception as exc:
-            suffix = Path(device_path).suffix.lstrip(".").upper() or "CDM"
+            suffix = Path(device_path).suffix.lstrip(".").upper() if device_path else "REMOTE"
             notes.append(f"Netflix ({suffix}): {exc}")
     if resolution is None:
         return command, added, notes

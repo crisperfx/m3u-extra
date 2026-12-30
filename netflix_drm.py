@@ -10,7 +10,7 @@ import uuid
 import zlib
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from Crypto.Cipher import AES, PKCS1_OAEP
@@ -249,7 +249,82 @@ def _select_drm(device_path, config):
     return "widevine"
 
 
-def _select_esn(drm, config, headers=None):
+def _esn_from_mapping_lines(text, stem):
+    result = None
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = re.split(r"\s*(?:->|=>|:|=|\t)\s*", line, maxsplit=1)
+        if len(parts) != 2:
+            continue
+        left, right = (part.strip().strip("'\"") for part in parts)
+        if re.match(r"^NF[A-Z0-9-]{10,}$", left):
+            esn, other = left, right
+        else:
+            esn, other = right, left
+        if not re.match(r"^NF[A-Z0-9-]{10,}$", esn):
+            continue
+        other_name = other.lower()
+        for ext in (".wvd", ".prd", ".json"):
+            if other_name.endswith(ext):
+                other_name = other_name[: -len(ext)]
+                break
+        if other_name == stem.lower() or other_name.startswith(stem.lower()):
+            result = esn
+    return result
+
+
+def _per_wvd_esn(device_path):
+    if not device_path:
+        return ""
+    path = Path(device_path)
+    stem = path.stem
+    sidecars = [
+        path.with_suffix(".esn"),
+        path.with_name(stem + "_esn.txt"),
+        path.with_name(stem + ".esn.txt"),
+    ]
+    mappings = [
+        path.parent / "wvd-esp.txt",
+        Path("/settings/wvd-esp.txt"),
+    ]
+    generics = [
+        path.parent / "esn.txt",
+        Path("/settings/esn.txt"),
+        Path("/unshackle/WVDs/esn.txt"),
+    ]
+
+    def read_texts(paths):
+        seen = set()
+        for candidate in paths:
+            key = str(candidate).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                yield candidate.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+
+    for text in read_texts(sidecars):
+        for line in text.splitlines():
+            value = line.strip().strip("'\"")
+            if re.match(r"^NF[A-Z0-9-]{10,}$", value):
+                return value
+    for text in read_texts(mappings):
+        found = _esn_from_mapping_lines(text, stem)
+        if found:
+            return found
+    for text in read_texts(generics):
+        for line in text.splitlines():
+            value = line.strip().strip("'\"")
+            if re.match(r"^NF[A-Z0-9-]{10,}$", value):
+                return value
+    return ""
+
+
+def _select_esn(drm, config, headers=None, device_path=None):
     env = (os.environ.get("NETFLIX_ESN") or "").strip()
     if env:
         return env
@@ -257,6 +332,9 @@ def _select_esn(drm, config, headers=None):
         value = _pick_header(headers, name)
         if isinstance(value, str) and value.strip().startswith("NF"):
             return value.strip()
+    per_wvd = _per_wvd_esn(device_path)
+    if per_wvd:
+        return per_wvd
     if drm == "playready":
         esn = _deep_get(config, "PlayReady_Windows_CDM", "edge", "esn") or config.get("esn")
     else:
@@ -567,7 +645,7 @@ class MSLClient:
         return cookies
 
 
-def _handshake(session, endpoint, sender):
+def _handshake(session, endpoint, sender, user_auth=None):
     rsa_key = RSA.generate(2048)
     pub = rsa_key.publickey().export_key(format="DER")
     keyrequest = {
@@ -625,7 +703,7 @@ def _handshake(session, endpoint, sender):
     cipher = PKCS1_OAEP.new(rsa_key)
     encryption_key = _safe_b64decode(json.loads(cipher.decrypt(_safe_b64decode(keydata["encryptionkey"])).decode("utf-8"))["k"])
     sign_key = _safe_b64decode(json.loads(cipher.decrypt(_safe_b64decode(keydata["hmackey"])).decode("utf-8"))["k"])
-    return MSLClient(session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=message_id)
+    return MSLClient(session, endpoint, sender, rsa_key, mastertoken, encryption_key, sign_key, message_id=message_id, user_auth=user_auth)
 
 
 def _normalize_kid(hex_or_bytes, drm):
@@ -1193,10 +1271,11 @@ def _fetch_manifest(client, title_id, esn, drm, config, challenge):
 
 def _request_license(client, config, track, drm, challenge_bytes):
     endpoint = track.get("license_url") or _deep_get(config, "endpoints", "license", default=DEFAULTS["endpoints"]["license"])
+    endpoint = urljoin("https://www.netflix.com", str(endpoint))
     session_id = base64.b64encode(get_random_bytes(16)).decode("utf-8")
     app_data = {
         "version": 2,
-        "url": track.get("license_url") or endpoint,
+        "url": endpoint,
         "id": int(time.time() * 10000),
         "esn": client.sender,
         "languages": ["en-US"],
@@ -1988,6 +2067,18 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
     title_id = detect_title_id(*command_values, page_url, title_hint)
     if not title_id:
         raise RuntimeError("Netflix title id was not found")
+    if os.environ.get("NETFLIX_REMOTE_CDM", "1").strip().lower() not in ("0", "false", "no", "off"):
+        try:
+            from netflix_remote import resolve_remote_netflix_keys
+        except ImportError:
+            pass
+        else:
+            try:
+                return NetflixResolution(resolve_remote_netflix_keys(str(title_id), device_path))
+            except Exception as exc:
+                if os.environ.get("NETFLIX_REMOTE_CDM_STRICT", "0").strip().lower() in ("1", "true", "yes", "on"):
+                    raise RuntimeError(f"Netflix remote server_cdm failed: {exc}")
+                failures.append(f"Remote server_cdm: {exc}")
     if not device_path:
         raise RuntimeError("Netflix device path is required")
     drm = _select_drm(device_path, config)
@@ -2007,11 +2098,19 @@ def resolve_netflix_keys(command, license_auth, device_path, settings_dir):
         except Exception as exc:
             raise RuntimeError(f"Netflix phone MSL failed: {str(exc)}")
     auth_headers = _get_auth_value(license_auth, "headers") or {}
-    esn = _select_esn(drm, config, auth_headers)
+    esn = _select_esn(drm, config, auth_headers, device_path=device_path)
     session = _build_session(cookies, auth_headers)
     endpoint = _deep_get(config, "endpoints", "manifest", default=DEFAULTS["endpoints"]["manifest"])
+    msl_user_auth = (
+        {
+            "NetflixId": cookies.get("NetflixId"),
+            "SecureNetflixId": cookies.get("SecureNetflixId"),
+        }
+        if cookies.get("NetflixId") and cookies.get("SecureNetflixId")
+        else None
+    )
     try:
-        client = _handshake(session, endpoint, esn)
+        client = _handshake(session, endpoint, esn, user_auth=msl_user_auth)
     except Exception as exc:
         raise RuntimeError(f"Netflix MSL handshake failed: {str(exc)}")
     challenge = _select_challenge(drm, config)
