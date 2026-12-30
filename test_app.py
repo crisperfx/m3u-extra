@@ -6051,6 +6051,20 @@ class NetflixResolverTests(unittest.TestCase):
                 "NFCDIE-03-CAPTURED",
             )
 
+    def test_select_esn_filters_android_esn_for_browser_msl(self):
+        import netflix_drm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wvd = Path(tmp) / "chrome.wvd"
+            wvd.write_bytes(b"")
+            (Path(tmp) / "wvd-esp.txt").write_text(
+                "chrome.wvd -> NFANDROID1-PRV-P-SAMSUSM-F711N-12063-ABCDEF\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"NETFLIX_ESN": ""}):
+                esn = netflix_drm._select_esn("widevine", {}, {}, device_path=str(wvd))
+        self.assertTrue(esn.startswith("NFCDIE-03-"), esn)
+
     def test_merge_cookie_text_preserves_extra_cookies(self):
         self.assertEqual(
             app_module._merge_cookie_text(

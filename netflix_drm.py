@@ -324,6 +324,13 @@ def _per_wvd_esn(device_path):
     return ""
 
 
+def _browser_esn(value):
+    text = str(value or "").strip()
+    if not text.startswith("NF"):
+        return ""
+    return "" if text.startswith(("NFANDROID", "NFPH", "NFCRT", "NFBG")) else text
+
+
 def _select_esn(drm, config, headers=None, device_path=None):
     env = (os.environ.get("NETFLIX_ESN") or "").strip()
     if env:
@@ -333,12 +340,16 @@ def _select_esn(drm, config, headers=None, device_path=None):
         if isinstance(value, str) and value.strip().startswith("NF"):
             return value.strip()
     per_wvd = _per_wvd_esn(device_path)
+    if drm == "widevine":
+        # ASYMMETRIC_WRAPPED browser MSL rejects Android-derived ESNs.
+        per_wvd = _browser_esn(per_wvd)
     if per_wvd:
         return per_wvd
     if drm == "playready":
         esn = _deep_get(config, "PlayReady_Windows_CDM", "edge", "esn") or config.get("esn")
     else:
         esn = _deep_get(config, "Chrome_CDM", "chrome", "esn") or _deep_get(config, "Chrome_CDM", "chromeos", "esn") or config.get("esn")
+        esn = _browser_esn(esn)
     if isinstance(esn, str) and esn.strip():
         return esn.strip()
     return _random_esn(drm)
