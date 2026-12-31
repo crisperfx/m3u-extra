@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.83-dev"
-APP_DISPLAY_VERSION = "2.0.3.83-dev"
+APP_VERSION = "2.0.3.84-dev"
+APP_DISPLAY_VERSION = "2.0.3.84-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -6659,7 +6659,13 @@ class Job:
             if delta > 0 and item.get("percent", 100) < 100
         ]
         if advancing:
-            self.active_stream = max(advancing, key=lambda pair: pair[1])[0]
+            # Prioritize video/audio over subtitles for active stream display
+            def _stream_priority(pair):
+                item = pair[0]
+                kind = item.get("kind", "")
+                kind_rank = 2 if kind == "video" else 1 if kind == "audio" else 0
+                return (kind_rank, pair[1])
+            self.active_stream = max(advancing, key=_stream_priority)[0]
         elif self.active_stream is None:
             self.active_stream = next(
                 (item for items in self.progress_streams.values() for item in items),
@@ -8618,7 +8624,9 @@ class UnshackleJob(Job):
                 "percent": progress,
                 "tail": "",
             }
-            self.progress_streams["video"] = [dict(self.active_stream)]
+            # Synthetic fallback stream must NOT be added to progress_streams,
+            # otherwise it shows up as a bogus "video 81948313 · Fetching
+            # missing audio and text tracks 100%" entry in the UI list.
 
         if phase != "klaar":
             aggregate = aggregate_stream_progress(self.progress_streams)
