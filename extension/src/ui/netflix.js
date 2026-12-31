@@ -119,6 +119,16 @@
     statusEl.classList.toggle("error", Boolean(isError));
   }
 
+  function parseManualEpisode(value) {
+    const text = String(value || "").trim();
+    if (!text) return { season: "", episode: "" };
+    const m = text.match(/\bS\s*(\d{1,3})\s*[:\-]?\s*E\s*(\d{1,4})\b/i);
+    if (m) return { season: pad(parseInt(m[1], 10)), episode: pad(parseInt(m[2], 10)) };
+    const m2 = text.match(/\bE\s*(\d{1,4})\b/i);
+    if (m2) return { season: "", episode: pad(parseInt(m2[1], 10)) };
+    return { season: "", episode: text };
+  }
+
   function pad(value) {
     return String(value).padStart(2, "0");
   }
@@ -471,7 +481,17 @@
       }
       const meta = await pageMeta(tab);
       lastMeta = meta;
-      const wanted = String((episodeEl && episodeEl.value.trim()) || meta.episodeLabel || "");
+      const manualWanted = episodeEl && episodeEl.value.trim();
+      if (manualWanted) {
+        const parsed = parseManualEpisode(manualWanted);
+        if (parsed.season) meta.season = parsed.season;
+        if (parsed.episode) meta.episode = parsed.episode;
+        meta.episodeLabel = parsed.season && parsed.episode
+          ? "S" + parsed.season + "E" + parsed.episode
+          : manualWanted;
+        meta.isEpisodic = Boolean(parsed.season && parsed.episode);
+      }
+      const wanted = String(manualWanted || meta.episodeLabel || "");
       setPreview(meta, wanted);
       const response = await fetch(endpoint(cfg.server_url), {
         method: "POST",

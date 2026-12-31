@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Crisperfx StreamStudio",
-  "version": "2.0.3.43",
-  "version_name": "2.0.3.43-dev",
+  "version": "2.0.3.44",
+  "version_name": "2.0.3.44-dev",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0noe2GObJSHptI2EE8ndNYj9KTM+pinsUssjlqWApyifShm9l00kUh/nrpPQ7qz9RvQtHdiY+nRmQQvskZ37e+RSWRGSTPx4P6dcs/6j9OGFskK6mxxM8abwm4beQYFCnnATICrkvQsqaadp6blXqltWq0f6hghhNSVbCWrZhkgvjMQf6ppWsDWtkeGmgwtPWI6k7ETwLjAVQugTAYW2k1uBsRZBiKfBwIyPckcoottc6S25W2Fo+Y/3EegITYHGChGA2w5TVwYCS748vl3rznn8H1T/iqvupxZnWvcUbolNTlF1RRlRoG5OnVpxrmnGqQGqJOJiha7CBs/MYkFdbwIDAQAB",
   "permissions": [
     "activeTab",
@@ -14,7 +14,9 @@
     "clipboardWrite",
     "scripting"
   ],
-  "host_permissions": ["*://*/*"],
+  "host_permissions": [
+    "*://*/*"
+  ],
   "action": {
     "default_popup": "ui/popup.html",
     "default_icon": {
@@ -29,7 +31,9 @@
     "open_in_tab": true
   },
   "sandbox": {
-    "pages": ["ui/options-live.html"]
+    "pages": [
+      "ui/options-live.html"
+    ]
   },
   "icons": {
     "16": "images/icon-16.png",
@@ -50,7 +54,9 @@
         "*://*.amazon.de/*",
         "*://*.amazon.co.uk/*"
       ],
-      "js": ["library/content/amazon-customer-hook.js"],
+      "js": [
+        "library/content/amazon-customer-hook.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true,
@@ -65,7 +71,9 @@
         "*://*.amazon.de/*",
         "*://*.amazon.co.uk/*"
       ],
-      "js": ["library/content/amazon-customer-bridge.js"],
+      "js": [
+        "library/content/amazon-customer-bridge.js"
+      ],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true,
@@ -76,7 +84,9 @@
     "gecko": {
       "id": "DevLARLEY@larley.dev",
       "data_collection_permissions": {
-        "required": ["none"]
+        "required": [
+          "none"
+        ]
       }
     }
   }
