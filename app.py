@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.84-dev"
-APP_DISPLAY_VERSION = "2.0.3.84-dev"
+APP_VERSION = "2.0.3.85-dev"
+APP_DISPLAY_VERSION = "2.0.3.85-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8465,10 +8465,15 @@ class UnshackleJob(Job):
             phase = "muxen"
         elif "licens" in lowered:
             phase = "licentie"
-        elif "decrypt" in lowered or "shaka" in lowered:
+        elif "decrypt" in lowered or "shaka" in lowered or "decrypting" in lowered or "decryption" in lowered:
             phase = "decrypteren"
         elif progress_match or "download" in lowered or "%" in line:
             phase = "downloaden"
+        # Zodra we in decrypteren zitten, val niet meteen terug naar downloaden
+        # alleen omdat een volgende regel alleen een %-teken bevat. Blijf in
+        # decrypteren tot er een duidelijke volgende fase (klaar/muxen/licentie) komt.
+        if phase == "downloaden" and self.phase == "decrypteren":
+            phase = self.phase
         if phase and phase != self.phase and not is_probe_job(self):
             self.phase = phase
             changed = True
@@ -8515,7 +8520,27 @@ class UnshackleJob(Job):
                 item["text"] = " · ".join(
                     part for part in (item["label"], progress_match.group(2).strip(), status) if part
                 )
-                self.active_stream = dict(item)
+                # Active stream met prioriteit: video > audio > subtitle.
+                # Zodra video bezig is, mag subtitle niet als actieve stream
+                # worden getoond, ook niet als subtitle de laatste branch was.
+                _candidates = [
+                    it
+                    for kind_items in self.progress_streams.values()
+                    for it in kind_items
+                    if it.get("percent", 100) < 100
+                ]
+                if _candidates:
+
+                    def _stream_prio(it):
+                        k = it.get("kind", "")
+                        return (
+                            2 if k == "video" else 1 if k == "audio" else 0,
+                            it.get("percent", 0),
+                        )
+
+                    self.active_stream = max(_candidates, key=_stream_prio)
+                else:
+                    self.active_stream = dict(item)
                 changed = True
         elif (branch := UNSHACKLE_BRANCH_PATTERN.match(cleaned)):
             group = self._unshackle_group
