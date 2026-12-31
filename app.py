@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.82-dev"
-APP_DISPLAY_VERSION = "2.0.3.82-dev"
+APP_VERSION = "2.0.3.83-dev"
+APP_DISPLAY_VERSION = "2.0.3.83-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -8950,6 +8950,7 @@ def enqueue_unshackle_job(
     except Exception:
         pass
     if not queue:
+        restore_extension_cookies(service)
         job.launch()
     elif probe_flag:
         # Probe draait direct in de achtergrond zodat de tracklijst meteen
@@ -9451,7 +9452,34 @@ def save_extension_cookies(service, text):
     finally:
         if os.path.exists(temp):
             os.unlink(temp)
+    # Backup the original cookies into default.orig.txt, so they can be restored
+    # before each unshackle job launch to prevent "Invalid device state for renewal".
+    orig = target_dir / "default.orig.txt"
+    with open(orig, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines) + "\n")
     return target, count
+
+
+def restore_extension_cookies(service):
+    """Restore the original extension cookies into the service cookie file.
+
+    After unshackle overwrites ``Cookies/<SERVICE>/default.txt`` with rotated session
+    cookies, this restores the user-supplied cookies from ``default.orig.txt`` so that
+    every job launch sees the same device state Netflix expects.
+    """
+    service = str(service or "").strip().upper()
+    if service not in UNSHACKLE_COOKIE_SERVICES:
+        return
+    base = UNSHACKLE_COOKIES_DIR.resolve()
+    target_dir = base / service
+    orig_path = target_dir / "default.orig.txt"
+    dest_path = target_dir / "default.txt"
+    if not orig_path.exists():
+        return
+    try:
+        shutil.copy2(orig_path, dest_path)
+    except OSError:
+        pass
 
 
 @app.post("/api/extension/cookies")
@@ -9892,6 +9920,7 @@ def start_queued_job(job):
                 return 0
             job.status = "running"
             job.phase = "initialiseren"
+    restore_extension_cookies(getattr(job, "unshackle", {}).get("service", "NF"))
     job.launch()
     return 1
 
@@ -9924,6 +9953,7 @@ def pump_queue_once(kind="ndl"):
                     job.needs_stream_selection = False
                     job.status = "running"
                     job.phase = "initialiseren"
+                    restore_extension_cookies(getattr(job, "unshackle", {}).get("service", "NF"))
                     prepare_real_download(job)
                     capacity -= 1
                     to_start.append(job)
