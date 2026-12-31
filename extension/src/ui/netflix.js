@@ -491,7 +491,7 @@
           : manualWanted;
         meta.isEpisodic = Boolean(parsed.season && parsed.episode);
       }
-      const wanted = String(manualWanted || meta.episodeLabel || "");
+      const wanted = String(manualWanted || "");
       setPreview(meta, wanted);
       const response = await fetch(endpoint(cfg.server_url), {
         method: "POST",
