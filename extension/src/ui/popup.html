@@ -150,6 +150,25 @@
         </div>
     </section>
 
+    <!-- STRMZ -->
+    <section class="section" id="strmz-section" hidden>
+        <h2 data-i18n="popup.strmz">STRMZ</h2>
+        <div class="youtube-form">
+            <p class="field-preview" id="strmz-preview"></p>
+            <div class="field-split">
+                <label class="field-col">
+                    <span class="minilabel" data-i18n="strmz.titleId">Streamz URL</span>
+                    <input type="text" class="text-box" id="strmz-title" readonly>
+                </label>
+            </div>
+            <div class="opt-row">
+                <button type="button" id="strmz-unshackle" class="kv-copy" data-i18n="strmz.action">Verzend Streamz</button>
+                <button type="button" id="strmz-save-cookies" class="kv-copy subtle" data-i18n="strmz.saveCookies">Sla cookies op</button>
+            </div>
+            <p class="minilabel" id="strmz-status"></p>
+        </div>
+    </section>
+
     <!-- Keys -->
     <section class="section" id="keys-section">
         <h2><span data-i18n="popup.keysTitle">Keys (past 5 min.)</span>
@@ -290,6 +309,7 @@
 <script src="prime.js"></script>
 <script src="vrt.js"></script>
 <script src="vtmgo.js"></script>
+<script src="strmz.js"></script>
 <script src="cookies.js"></script>
 </body>
 </html>

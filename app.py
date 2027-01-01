@@ -64,7 +64,7 @@ UNSHACKLE_CONFIG_FILE = Path(
 UNSHACKLE_COOKIES_DIR = Path(
     os.environ.get("UNSHACKLE_COOKIES_DIR", "/unshackle/Cookies")
 )
-UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN", "VRT", "VTMGO"}
+UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN", "VRT", "VTMGO", "STRMZ"}
 EXT_COOKIE_MAX_BYTES = 2 * 1024 * 1024
 SHAKA_PACKAGER_BINARY = os.environ.get(
     "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
@@ -8932,7 +8932,7 @@ def enqueue_unshackle_job(
     if queue:
         if list_mode or service_upper == "VRT":
             probe_flag = "--list"
-        elif service_upper in ("NF", "AMZN", "VTMGO"):
+        elif service_upper in ("NF", "AMZN", "VTMGO", "STRMZ"):
             probe_flag = "--skip-dl"
     if probe_flag:
         dl_index = next((index for index, tok in enumerate(argv) if tok == "dl"), None)

@@ -7115,7 +7115,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.47")
+        self.assertEqual(manifest["version"], "2.0.3.48")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -7846,7 +7846,7 @@ class ExtensionCookieSyncTests(unittest.TestCase):
         cookies_js = root.joinpath("ui/cookies.js").read_text(encoding="utf-8")
         i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
         manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "2.0.3.47")
+        self.assertEqual(manifest["version"], "2.0.3.48")
         self.assertEqual(app_module.detect_provider(service="VTMGO"), "vtm-go")
         self.assertEqual(app_module.detect_provider(meta={"provider": "vtm-go"}), "vtm-go")
         self.assertIn("VTMGO", app_module.UNSHACKLE_COOKIE_SERVICES)
@@ -7871,7 +7871,7 @@ class ExtensionCookieSyncTests(unittest.TestCase):
             ],
         )
         enqueue_src = inspect.getsource(app_module.enqueue_unshackle_job)
-        self.assertIn('elif service_upper in ("NF", "AMZN", "VTMGO"):', enqueue_src)
+        self.assertIn('elif service_upper in ("NF", "AMZN", "VTMGO", "STRMZ"):', enqueue_src)
         self.assertIn('service: "VTMGO"', vtmgo)
         self.assertIn('kind: "unshackle"', vtmgo)
         self.assertIn("titleIdFromUrl(tab && tab.url)", vtmgo)
@@ -7888,6 +7888,55 @@ class ExtensionCookieSyncTests(unittest.TestCase):
         self.assertIn('"vtmgo.action": "Verzend VTM GO"', i18n)
         self.assertIn('"vtmgo.action": "Send VTM GO"', i18n)
         self.assertIn('"vtmgo.action": "Envoyer VTM GO"', i18n)
+
+        # STRMZ extension assertions (mirror VTMGO)
+        strmz = root.joinpath("ui/strmz.js").read_text(encoding="utf-8")
+        self.assertIn('tr("strmz.action"', strmz)
+        self.assertIn('titleIdFromUrl(tab && tab.url)', strmz)
+        self.assertIn('provider: "streamz"', strmz)
+        self.assertIn("streamz\\.be", cookies_js)
+        self.assertIn('["STRMZ", "strmz-save-cookies", "strmz-status"]', cookies_js)
+        self.assertIn('id="strmz-section"', popup)
+        self.assertIn('id="strmz-unshackle" class="kv-copy" data-i18n="strmz.action"', popup)
+        self.assertIn('id="strmz-save-cookies" class="kv-copy subtle" data-i18n="strmz.saveCookies"', popup)
+        self.assertIn('<script src="strmz.js"></script>', popup)
+        self.assertEqual(i18n.count('"popup.strmz": "Streamz"'), 3)
+        self.assertEqual(i18n.count('"strmz.action":'), 3)
+        self.assertIn('"strmz.action": "Verzend Streamz"', i18n)
+        self.assertIn('"strmz.action": "Send Streamz"', i18n)
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            text = (
+                ".streamz.be\tTRUE\t/\tTRUE\t1893456000\tlfvp_streamz_auth\tTOK123\n"
+                "www.streamz.be\tFALSE\t/\tTRUE\t1893456000\tlfvp_device_id\tDEV456\n"
+            )
+            with mock.patch.object(app_module, "EXT_TOKEN", "token"), mock.patch.object(
+                app_module, "UNSHACKLE_COOKIES_DIR", base
+            ):
+                client = app_module.app.test_client()
+                response = client.post(
+                    "/api/extension/cookies",
+                    json={"token": "token", "service": "STRMZ", "cookies": text},
+                )
+                self.assertEqual(response.status_code, 200)
+                body = response.get_json()
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["count"], 2)
+                target = base / "STRMZ" / "default.txt"
+                orig = base / "STRMZ" / "default.orig.txt"
+                self.assertEqual(Path(body["path"]), target)
+                self.assertTrue(target.exists())
+                self.assertTrue(orig.exists())
+                saved = target.read_text(encoding="utf-8")
+                self.assertIn("lfvp_streamz_auth\tTOK123", saved)
+                self.assertEqual(saved, orig.read_text(encoding="utf-8"))
+                target.write_text("stale\n", encoding="utf-8")
+                app_module.restore_extension_cookies("STRMZ")
+                self.assertEqual(
+                    target.read_text(encoding="utf-8"),
+                    orig.read_text(encoding="utf-8"),
+                )
 
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

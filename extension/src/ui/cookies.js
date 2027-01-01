@@ -3,7 +3,8 @@
     NF: /(^|\.)(?:[a-z0-9-]+\.)*netflix\.com$/i,
     AMZN: /(^|\.)(?:[a-z0-9-]+\.)*(?:primevideo\.com|amazon\.[a-z.]+)$/i,
     VRT: /(^|\.)(?:[a-z0-9-]+\.)*vrt\.be$/i,
-    VTMGO: /(^|\.)(?:[a-z0-9-]+\.)*vtmgo\.be$/i
+    VTMGO: /(^|\.)(?:[a-z0-9-]+\.)*vtmgo\.be$/i,
+    STRMZ: /(^|\.)(?:[a-z0-9-]+\.)*streamz\.be$/i
   };
   const KEYS = ["server_url", "ext_token"];
 
@@ -144,7 +145,8 @@
       ["NF", "netflix-save-cookies", "netflix-status"],
       ["AMZN", "prime-save-cookies", "prime-status"],
       ["VRT", "vrt-save-cookies", "vrt-status"],
-      ["VTMGO", "vtmgo-save-cookies", "vtmgo-status"]
+      ["VTMGO", "vtmgo-save-cookies", "vtmgo-status"],
+      ["STRMZ", "strmz-save-cookies", "strmz-status"]
     ];
     for (const [service, buttonId, statusId] of pairs) {
       const button = document.getElementById(buttonId);
