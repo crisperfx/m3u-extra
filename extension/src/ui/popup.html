@@ -131,6 +131,25 @@
         </div>
     </section>
 
+    <!-- VTM GO -->
+    <section class="section" id="vtmgo-section" hidden>
+        <h2 data-i18n="popup.vtmgo">VTM GO</h2>
+        <div class="youtube-form">
+            <p class="field-preview" id="vtmgo-preview"></p>
+            <div class="field-split">
+                <label class="field-col">
+                    <span class="minilabel" data-i18n="vtmgo.titleId">VTM GO URL</span>
+                    <input type="text" class="text-box" id="vtmgo-title" readonly>
+                </label>
+            </div>
+            <div class="opt-row">
+                <button type="button" id="vtmgo-unshackle" class="kv-copy" data-i18n="vtmgo.action">Verzend VTM GO</button>
+                <button type="button" id="vtmgo-save-cookies" class="kv-copy subtle" data-i18n="vtmgo.saveCookies">Sla cookies op</button>
+            </div>
+            <p class="minilabel" id="vtmgo-status"></p>
+        </div>
+    </section>
+
     <!-- Keys -->
     <section class="section" id="keys-section">
         <h2><span data-i18n="popup.keysTitle">Keys (past 5 min.)</span>
@@ -270,6 +289,7 @@
 <script src="netflix.js"></script>
 <script src="prime.js"></script>
 <script src="vrt.js"></script>
+<script src="vtmgo.js"></script>
 <script src="cookies.js"></script>
 </body>
 </html>

@@ -2,7 +2,8 @@
   const HOST_RE = {
     NF: /(^|\.)(?:[a-z0-9-]+\.)*netflix\.com$/i,
     AMZN: /(^|\.)(?:[a-z0-9-]+\.)*(?:primevideo\.com|amazon\.[a-z.]+)$/i,
-    VRT: /(^|\.)(?:[a-z0-9-]+\.)*vrt\.be$/i
+    VRT: /(^|\.)(?:[a-z0-9-]+\.)*vrt\.be$/i,
+    VTMGO: /(^|\.)(?:[a-z0-9-]+\.)*vtmgo\.be$/i
   };
   const KEYS = ["server_url", "ext_token"];
 
@@ -142,7 +143,8 @@
     const pairs = [
       ["NF", "netflix-save-cookies", "netflix-status"],
       ["AMZN", "prime-save-cookies", "prime-status"],
-      ["VRT", "vrt-save-cookies", "vrt-status"]
+      ["VRT", "vrt-save-cookies", "vrt-status"],
+      ["VTMGO", "vtmgo-save-cookies", "vtmgo-status"]
     ];
     for (const [service, buttonId, statusId] of pairs) {
       const button = document.getElementById(buttonId);

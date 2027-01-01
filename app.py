@@ -36,8 +36,8 @@ from netflix_drm import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
-APP_VERSION = "2.0.3.85-dev"
-APP_DISPLAY_VERSION = "2.0.3.85-dev"
+APP_VERSION = "2.0.3.86-dev"
+APP_DISPLAY_VERSION = "2.0.3.86-dev"
 STATIC_DIR = APP_DIR / "static"
 DOWNLOAD_DIR = Path(os.environ.get("DOWNLOAD_DIR", "/downloads")).resolve()
 NDL_BINARY = os.environ.get("NDL_BINARY", "/usr/local/bin/N_m3u8DL-RE")
@@ -64,7 +64,7 @@ UNSHACKLE_CONFIG_FILE = Path(
 UNSHACKLE_COOKIES_DIR = Path(
     os.environ.get("UNSHACKLE_COOKIES_DIR", "/unshackle/Cookies")
 )
-UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN", "VRT"}
+UNSHACKLE_COOKIE_SERVICES = {"NF", "AMZN", "VRT", "VTMGO"}
 EXT_COOKIE_MAX_BYTES = 2 * 1024 * 1024
 SHAKA_PACKAGER_BINARY = os.environ.get(
     "SHAKA_PACKAGER_BINARY", "/usr/local/bin/shaka-packager"
@@ -8932,7 +8932,7 @@ def enqueue_unshackle_job(
     if queue:
         if list_mode or service_upper == "VRT":
             probe_flag = "--list"
-        elif service_upper in ("NF", "AMZN"):
+        elif service_upper in ("NF", "AMZN", "VTMGO"):
             probe_flag = "--skip-dl"
     if probe_flag:
         dl_index = next((index for index, tok in enumerate(argv) if tok == "dl"), None)
