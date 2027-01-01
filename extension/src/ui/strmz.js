@@ -205,13 +205,13 @@
         return;
       }
 
-      // Read captured play-config from content script (if available)
+      // Read captured raw play-config from content script (if available)
       let playConfig = null;
       try {
         const stored = await chrome.storage.local.get("strmzPlayConfig");
         const captured = stored && stored.strmzPlayConfig;
-        if (captured && captured.uuid && captured.mpdUrl && Date.now() - (captured.timestamp || 0) < 300000) {
-          playConfig = captured;
+        if (captured && captured.uuid && captured.data && Date.now() - (captured.timestamp || 0) < 300000) {
+          playConfig = captured.data;
         }
       } catch (e) {}
       if (!cfg.server_url) {

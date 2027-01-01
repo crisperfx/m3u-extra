@@ -656,20 +656,16 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
     if (!message) return;
     if (message.type === "STRMZ_PLAY_CONFIG_CAPTURED") {
       const p = message.payload || {};
-      if (!p.uuid || !p.mpdUrl) return;
-      chrome.storage.local.set({
-        strmzPlayConfig: {
-          uuid: String(p.uuid),
-          mpdUrl: String(p.mpdUrl).slice(0, 4000),
-          authToken: p.authToken ? String(p.authToken).slice(0, 4000) : null,
-          showTitle: String(p.showTitle || "").slice(0, 200),
-          epTitle: String(p.epTitle || "").slice(0, 200),
-          season: parseInt(p.season) || 1,
-          number: parseInt(p.number) || 1,
-          subtitles: Array.isArray(p.subtitles) ? p.subtitles.slice(0, 50) : [],
-          timestamp: Date.now(),
-        },
-      });
+      if (!p.uuid || !p.data) return;
+      try {
+        chrome.storage.local.set({
+          strmzPlayConfig: {
+            uuid: String(p.uuid),
+            data: p.data,
+            timestamp: Date.now(),
+          },
+        });
+      } catch (e) {}
       return;
     }
     if (message.type === "amazonCustomerID") {

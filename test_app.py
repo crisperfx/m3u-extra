@@ -7116,7 +7116,7 @@ class UnshackleJobTests(unittest.TestCase):
         self.assertIn("getReleaseYear", netflix)
         self.assertIn("validYear(pageTitle)", netflix)
         self.assertIn('year: meta.year || ""', netflix)
-        self.assertEqual(manifest["version"], "2.0.3.48")
+        self.assertEqual(manifest["version"], "2.0.3.49")
 
     def test_prime_video_extension_submits_amzn_service(self):
         root = Path(app_module.__file__).resolve().parent / "extension" / "src"
@@ -7850,7 +7850,7 @@ class ExtensionCookieSyncTests(unittest.TestCase):
         cookies_js = root.joinpath("ui/cookies.js").read_text(encoding="utf-8")
         i18n = root.joinpath("ui/i18n.js").read_text(encoding="utf-8")
         manifest = json.loads(root.joinpath("manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["version"], "2.0.3.48")
+        self.assertEqual(manifest["version"], "2.0.3.49")
         self.assertEqual(app_module.detect_provider(service="VTMGO"), "vtm-go")
         self.assertEqual(app_module.detect_provider(meta={"provider": "vtm-go"}), "vtm-go")
         self.assertIn("VTMGO", app_module.UNSHACKLE_COOKIE_SERVICES)

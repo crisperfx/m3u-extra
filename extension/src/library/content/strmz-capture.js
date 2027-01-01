@@ -1,67 +1,80 @@
-// MAIN world: intercept fetch to capture play-config response
+// MAIN world: intercept fetch and XHR to capture the full play-config response
 (function () {
   if (window.__strmzCaptureInstalled) return;
   window.__strmzCaptureInstalled = true;
 
   const PLAY_CONFIG_RE = /videoplayer-service\.dpgmedia\.net\/play-config\//i;
 
+  function uuidFromUrl(url) {
+    const m = String(url || "").match(/play-config\/([0-9a-f-]{36})/i);
+    return m ? m[1] : null;
+  }
+
+  function emitCapture(url, data) {
+    const uuid = uuidFromUrl(url);
+    if (!uuid || !data) return;
+    console.info("[Crisperfx] STRMZ play-config captured", uuid);
+    window.postMessage(
+      {
+        type: "STRMZ_PLAY_CONFIG_CAPTURED",
+        payload: { uuid: uuid, data: data, timestamp: Date.now() },
+      },
+      "*"
+    );
+  }
+
+  // --- fetch patch ---
   const origFetch = window.fetch;
   window.fetch = async function (...args) {
     const url = (typeof args[0] === "string" ? args[0] : args[0]?.url) || "";
     const response = await origFetch.apply(this, args);
-
     if (PLAY_CONFIG_RE.test(url)) {
       try {
         const clone = response.clone();
         const data = await clone.json();
-        const uuidMatch = url.match(/play-config\/([0-9a-f-]{36})/i);
-        const uuid = uuidMatch ? uuidMatch[1] : null;
-
-        // Extract key info
-        const video = data.video || (data.headers || {}).video || {};
-        const streams = video.streams || [];
-        const dashStream = streams.find(s => s.type === "application/dash+xml" || s.type === "mpd" || (s.url || "").includes(".mpd"));
-        const mpdUrl = dashStream ? dashStream.url : null;
-
-        const meta = video.metadata || {};
-        const program = meta.program || {};
-        const showTitle = (typeof program === "object" ? program.title : program) || meta.title || "";
-        const epTitle = meta.title || "";
-        const epObj = meta.episode || {};
-        const seasonObj = epObj.season || {};
-        const season = seasonObj.order || epObj.season || 1;
-        const number = epObj.order || 1;
-
-        // Auth token from page __NEXT_DATA__ (fallback)
-        let authToken = null;
-        try {
-          const nd = document.getElementById("__NEXT_DATA__");
-          if (nd) {
-            const parsed = JSON.parse(nd.textContent);
-            const us = (parsed.props || {}).pageProps || {};
-            authToken = (us.userSession || {}).accessToken || null;
-          }
-        } catch (e) {}
-
-        const capture = {
-          uuid,
-          mpdUrl,
-          authToken,
-          showTitle,
-          epTitle,
-          season: parseInt(season) || 1,
-          number: parseInt(number) || 1,
-          subtitles: video.subtitles || [],
-          timestamp: Date.now(),
-        };
-
-        // Send to isolated world via postMessage
-        window.postMessage({ type: "STRMZ_PLAY_CONFIG_CAPTURED", payload: capture }, "*");
+        emitCapture(url, data);
       } catch (e) {
-        // Silently fail — don't break the page
+        // ignore
       }
     }
-
     return response;
   };
+
+  // --- XHR patch ---
+  const OrigXHR = window.XMLHttpRequest;
+  if (OrigXHR && OrigXHR.prototype) {
+    const origOpen = OrigXHR.prototype.open;
+    OrigXHR.prototype.open = function (method, url, ...rest) {
+      try {
+        this.__strmzUrl = String(url || "");
+      } catch (e) {}
+      return origOpen.call(this, method, url, ...rest);
+    };
+    const origSend = OrigXHR.prototype.send;
+    OrigXHR.prototype.send = function (...args) {
+      try {
+        const url = this.__strmzUrl || "";
+        if (PLAY_CONFIG_RE.test(url)) {
+          this.addEventListener("load", () => {
+            try {
+              let data = null;
+              if (this.responseType === "" || this.responseType === "text") {
+                try {
+                  data = JSON.parse(this.responseText);
+                } catch (e) {
+                  data = this.responseText;
+                }
+              } else if (this.responseType === "json") {
+                data = this.response;
+              } else {
+                data = this.response;
+              }
+              if (data) emitCapture(url, data);
+            } catch (e) {}
+          });
+        }
+      } catch (e) {}
+      return origSend.apply(this, args);
+    };
+  }
 })();
