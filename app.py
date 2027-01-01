@@ -6861,6 +6861,24 @@ class Job:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         env["TERM"] = "xterm"
+        # If a pre-captured play-config was supplied (e.g. from the browser
+        # extension), persist it to a temp file and expose it to the unshackle
+        # STRMZ service so it can skip the play-config HTTP call (which counts
+        # against Streamz's concurrent-stream limit).
+        _play_config = None
+        _unshackle = getattr(self, "unshackle", None)
+        if isinstance(_unshackle, dict):
+            _play_config = _unshackle.get("play_config")
+        if _play_config and isinstance(_play_config, dict):
+            try:
+                import tempfile, json as _json
+                _fd, _path = tempfile.mkstemp(prefix="strmz_play_config_", suffix=".json")
+                with os.fdopen(_fd, "w", encoding="utf-8") as _f:
+                    _json.dump(_play_config, _f)
+                env["STRMZ_PLAY_CONFIG_CACHE"] = _path
+                self._strmz_play_config_cache_path = _path
+            except Exception:
+                pass
         run_argv = probe_argv(self.argv) if self.needs_stream_selection else self.argv
         run_argv = expand_language_selectors(run_argv)
         try:
@@ -8184,6 +8202,7 @@ class UnshackleJob(Job):
         display_title=None,
         provider=None,
         list_mode=False,
+        play_config=None,
     ):
         display_title = clean_display_title(display_title)
         if not display_title:
@@ -8211,6 +8230,7 @@ class UnshackleJob(Job):
             "video_bitrate": video_bitrate,
             "display_title": display_title,
             "list_mode": list_mode,
+            "play_config": play_config,
         }
         self.title = display_title
         self.title_override = display_title
@@ -8907,6 +8927,7 @@ def enqueue_unshackle_job(
     video_bitrate=None,
     display_title=None,
     list_mode=False,
+    play_config=None,
 ):
     argv = build_unshackle_argv(
         service,
@@ -8969,6 +8990,7 @@ def enqueue_unshackle_job(
             display_title=display_title,
             provider=UNSHACKLE_SERVICE_PROVIDERS.get(str(service or "").strip().upper()),
             list_mode=(probe_flag == "--list"),
+            play_config=play_config,
         )
         if not queue:
             job.status = "running"
@@ -9554,6 +9576,7 @@ def extension_submit():
                 quality=unshackle.get("quality") or unshackle.get("q"),
                 video_bitrate=unshackle.get("video_bitrate") or unshackle.get("v"),
                 display_title=meta_title or unshackle.get("display_title") or "",
+                play_config=data.get("play_config"),
             )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400

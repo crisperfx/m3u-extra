@@ -654,6 +654,24 @@ if (typeof chrome !== "undefined" && chrome.webRequest && chrome.webRequest.onCo
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((message) => {
     if (!message) return;
+    if (message.type === "STRMZ_PLAY_CONFIG_CAPTURED") {
+      const p = message.payload || {};
+      if (!p.uuid || !p.mpdUrl) return;
+      chrome.storage.local.set({
+        strmzPlayConfig: {
+          uuid: String(p.uuid),
+          mpdUrl: String(p.mpdUrl).slice(0, 4000),
+          authToken: p.authToken ? String(p.authToken).slice(0, 4000) : null,
+          showTitle: String(p.showTitle || "").slice(0, 200),
+          epTitle: String(p.epTitle || "").slice(0, 200),
+          season: parseInt(p.season) || 1,
+          number: parseInt(p.number) || 1,
+          subtitles: Array.isArray(p.subtitles) ? p.subtitles.slice(0, 50) : [],
+          timestamp: Date.now(),
+        },
+      });
+      return;
+    }
     if (message.type === "amazonCustomerID") {
       const customerID = String(message.customerID || "").trim();
       if (!customerID) return;

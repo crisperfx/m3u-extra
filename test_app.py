@@ -7082,6 +7082,7 @@ class UnshackleJobTests(unittest.TestCase):
             quality="720p",
             video_bitrate=None,
             display_title="",
+            play_config=None,
         )
 
     def test_netflix_extension_submits_page_details(self):
@@ -7226,6 +7227,7 @@ class UnshackleJobTests(unittest.TestCase):
             quality=None,
             video_bitrate=None,
             display_title="",
+            play_config=None,
         )
 
     def test_vrt_extension_submits_local_url_without_proxy(self):
@@ -7287,6 +7289,7 @@ class UnshackleJobTests(unittest.TestCase):
             quality=None,
             video_bitrate=None,
             display_title="",
+            play_config=None,
         )
 
     def test_extension_submit_uses_meta_display_title(self):
@@ -7327,6 +7330,7 @@ class UnshackleJobTests(unittest.TestCase):
             quality=None,
             video_bitrate=None,
             display_title="Percy Jackson and the Olympians S01E01 The Lightning Thief",
+            play_config=None,
         )
 
     def test_extension_submit_meta_year_wins_over_short_display_title(self):

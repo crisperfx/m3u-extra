@@ -204,6 +204,16 @@
         setStatus(tr("strmz.noTitle", "geen Streamz aflevering-URL gevonden"), true);
         return;
       }
+
+      // Read captured play-config from content script (if available)
+      let playConfig = null;
+      try {
+        const stored = await chrome.storage.local.get("strmzPlayConfig");
+        const captured = stored && stored.strmzPlayConfig;
+        if (captured && captured.uuid && captured.mpdUrl && Date.now() - (captured.timestamp || 0) < 300000) {
+          playConfig = captured;
+        }
+      } catch (e) {}
       if (!cfg.server_url) {
         setStatus(tr("strmz.serverNotConfigured", "server niet ingesteld"), true);
         return;
@@ -220,6 +230,16 @@
         body: JSON.stringify({
           token: cfg.ext_token,
           kind: "unshackle",
+          play_config: playConfig ? {
+            uuid: playConfig.uuid,
+            mpdUrl: playConfig.mpdUrl,
+            authToken: playConfig.authToken,
+            showTitle: playConfig.showTitle,
+            epTitle: playConfig.epTitle,
+            season: playConfig.season,
+            number: playConfig.number,
+            subtitles: playConfig.subtitles,
+          } : null,
           unshackle: {
             service: "STRMZ",
             title,

@@ -78,6 +78,27 @@
       "all_frames": true,
       "match_about_blank": true,
       "match_origin_as_fallback": true
+    },
+    {
+      "matches": [
+        "*://*.streamz.be/*"
+      ],
+      "js": [
+        "library/content/strmz-capture.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.streamz.be/*"
+      ],
+      "js": [
+        "library/content/strmz-bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
     }
   ],
   "browser_specific_settings": {
