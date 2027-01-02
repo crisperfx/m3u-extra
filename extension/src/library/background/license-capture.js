@@ -662,6 +662,7 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
           strmzPlayConfig: {
             uuid: String(p.uuid),
             data: p.data,
+            keys: Array.isArray(p.keys) ? p.keys : [],
             timestamp: Date.now(),
           },
         });

@@ -230,16 +230,7 @@
         body: JSON.stringify({
           token: cfg.ext_token,
           kind: "unshackle",
-          play_config: playConfig ? {
-            uuid: playConfig.uuid,
-            mpdUrl: playConfig.mpdUrl,
-            authToken: playConfig.authToken,
-            showTitle: playConfig.showTitle,
-            epTitle: playConfig.epTitle,
-            season: playConfig.season,
-            number: playConfig.number,
-            subtitles: playConfig.subtitles,
-          } : null,
+          play_config: playConfig || null,
           unshackle: {
             service: "STRMZ",
             title,
