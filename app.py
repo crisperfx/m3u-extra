@@ -8180,9 +8180,23 @@ def build_unshackle_argv(
     if quality:
         argv.extend(["-q", quality])
     if video_bitrate:
-        argv.extend(["-vb-range", video_bitrate])
+        # STRMZ's play-config/DRMtoday caps 540p on Widevine L3 WVDs; PlayReady
+        # (mtc_mtc_atv_atv_sl3000) serves the full-quality DASH renditions.
+        # A low bitrate ceiling from the extension would clamp those anyway.
+        if service.upper() == "STRMZ":
+            try:
+                _hi = int(str(video_bitrate).split("-")[-1])
+                if _hi < 6000:
+                    video_bitrate = ""
+            except ValueError:
+                pass
+        if video_bitrate:
+            argv.extend(["-vb-range", video_bitrate])
     argv.append("--skip-subtitle-errors")
-    argv.extend(["--output", str(DOWNLOAD_DIR), service, title])
+    argv.extend(["--output", str(DOWNLOAD_DIR), service])
+    if service.upper() == "STRMZ":
+        argv.extend(["--drm-system", "playready"])
+    argv.append(title)
     return argv
 
 
