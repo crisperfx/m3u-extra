@@ -8750,6 +8750,19 @@ class UnshackleJob(Job):
         env["TERM"] = "xterm"
         env["COLUMNS"] = "200"
         env["LINES"] = "50"
+        # UnshackleJob overrides Job._run, so the play-config cache file must be
+        # written here as well; STRMZ reads STRMZ_PLAY_CONFIG_CACHE in __init__.
+        _play_config = (getattr(self, "unshackle", None) or {}).get("play_config")
+        if isinstance(_play_config, dict) and _play_config:
+            try:
+                import tempfile, json as _json
+                _fd, _path = tempfile.mkstemp(prefix="strmz_play_config_", suffix=".json")
+                with os.fdopen(_fd, "w", encoding="utf-8") as _f:
+                    _json.dump(_play_config, _f)
+                env["STRMZ_PLAY_CONFIG_CACHE"] = _path
+                self._strmz_play_config_cache_path = _path
+            except Exception as _e:
+                self.append_log(f"[webserver] STRMZ play-config cache write failed: {_e}\n")
         master_fd = None
         slave_fd = None
         try:
